@@ -1,6 +1,5 @@
 //! Render the deterministic results and the slots for prose into a standalone overview.
 
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -33,76 +32,186 @@ fn citations<'a>(cites: impl IntoIterator<Item = &'a Cite>) -> String {
         .join(", ")
 }
 
-fn trace_table(md: &mut String, group: &Group, trace: &[TraceStep]) {
-    md.push_str(
-        "| Step | Action | Code at head | Variables changed |\n| --- | --- | --- | --- |\n",
-    );
-    let mut previous = None;
-    for (index, step) in trace.iter().enumerate() {
-        let label = step.action.as_deref().unwrap_or(if index == 0 {
-            "Initial state"
-        } else {
-            "Unlabelled step"
-        });
-        let action = label.split(['(', ' ', '[']).next().unwrap_or(label);
-        // Failure and timeout steps belong to their process; cite the step they interrupt.
-        let cites = group
-            .actions
-            .iter()
-            .find(|a| a.name == action)
-            .map_or_else(String::new, |a| citations([&a.cite]));
-        let code = if cites.is_empty() { "—" } else { &cites };
-        let changed = state_changes(previous, &step.state);
-        let _ = writeln!(
-            md,
-            "| {} | {} | {code} | {changed} |",
-            index + 1,
-            cell(label)
-        );
-        previous = Some(&step.state);
+/// Splits `s` at `sep` outside quotes and brackets (`()`, `[]`, `{}`, `<<>>`).
+fn split_top<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
+    let (mut depth, mut quoted, mut start, mut out) = (0i32, false, 0, Vec::new());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &s[i..];
+        match bytes[i] {
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            _ if rest.starts_with("<<") => {
+                depth += 1;
+                i += 1;
+            }
+            _ if rest.starts_with(">>") => {
+                depth -= 1;
+                i += 1;
+            }
+            _ if depth == 0 && rest.starts_with(sep) => {
+                out.push(&s[start..i]);
+                start = i + sep.len();
+                i = start;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(&s[start..]);
+    out
+}
+
+/// The entries of a TLA+ function value `(k1 :> v1 @@ k2 :> v2)`, if `text` is one.
+fn entries(text: &str) -> Option<Vec<(&str, &str)>> {
+    let inner = text.strip_prefix('(')?.strip_suffix(')')?;
+    split_top(inner, " @@ ")
+        .into_iter()
+        .map(|e| match split_top(e, " :> ").as_slice() {
+            [k, v] => Some((*k, *v)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `<<"name", 2>>` as `name #2`, or `name` when the process has one copy.
+fn who(key: &str, keys: &[&str]) -> String {
+    let inner = key.trim_start_matches("<<").trim_end_matches(">>");
+    let Some((name, n)) = inner.rsplit_once(", ") else {
+        return key.to_owned();
+    };
+    let name = name.trim_matches('"');
+    let copies = keys
+        .iter()
+        .filter(|k| k.contains(&format!("\"{name}\"")))
+        .count();
+    if copies > 1 {
+        format!("{name} #{n}")
+    } else {
+        name.to_owned()
     }
 }
 
-fn state_changes(previous: Option<&Value>, state: &Value) -> String {
-    let old = previous.and_then(Value::as_object);
-    let value = |v: Option<&Value>| {
-        v.map_or_else(
-            || "—".to_owned(),
-            |v| {
-                let value = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-                format!("`{}`", cell(&value))
-            },
-        )
+fn text(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+}
+
+/// Variables the skeleton keeps for itself; the step's words already say what they show.
+const BOOKKEEPING: &[&str] = &["pc", "holder", "tries", "txStart"];
+
+/// The file and line of a cite, for a lane cell: `close-trades-at-price.ts:54`.
+fn short(c: &Cite) -> String {
+    format!(
+        "{}:{}",
+        c.path.rsplit('/').next().unwrap_or(&c.path),
+        c.line
+    )
+}
+
+/// A counterexample as lanes: one column per process copy, one row per step, and the model
+/// variables the step changed. The last row, where the promise breaks, is marked ✗.
+fn trace_lanes(md: &mut String, group: &Group, trace: &[TraceStep]) {
+    let Some(first) = trace.first().and_then(|s| s.state.as_object()) else {
+        return;
     };
-    let change = |before, after| {
-        if previous.is_none() {
-            value(after)
-        } else {
-            format!("{} → {}", value(before), value(after))
-        }
-    };
-    if let Some(new) = state.as_object() {
-        // The skeleton's own bookkeeping repeats the Action column; show the model's state.
-        let names: BTreeSet<_> = new
-            .keys()
-            .chain(old.into_iter().flat_map(|s| s.keys()))
-            .filter(|n| !matches!(n.as_str(), "pc" | "holder" | "tries" | "txStart"))
-            .collect();
-        let changes: Vec<_> = names
-            .into_iter()
-            .filter_map(|name| {
-                let before = old.and_then(|s| s.get(name));
-                let after = new.get(name);
-                (before != after).then(|| format!("`{}` {}", cell(name), change(before, after)))
-            })
-            .collect();
-        if !changes.is_empty() {
-            return changes.join(", ");
-        }
-    } else if previous != Some(state) {
-        return change(previous, Some(state));
+    let pc = first.get("pc").map(text).unwrap_or_default();
+    let keys: Vec<&str> = entries(&pc)
+        .map(|e| e.into_iter().map(|(k, _)| k).collect())
+        .unwrap_or_default();
+    let start: Vec<String> = first
+        .iter()
+        .filter(|(k, _)| !BOOKKEEPING.contains(&k.as_str()))
+        .map(|(k, v)| {
+            let v = text(v);
+            match entries(&v) {
+                Some(e) if !e.is_empty() && e.windows(2).all(|w| w[0].1 == w[1].1) => {
+                    format!("`{k}` `{}` for each", cell(e[0].1))
+                }
+                _ => format!("`{k}` `{}`", cell(&v)),
+            }
+        })
+        .collect();
+    let _ = writeln!(md, "Start: {}.\n", start.join(", "));
+    let ticks = trace.iter().any(|s| s.action.as_deref() == Some("Tick"));
+    let mut head: Vec<String> = keys.iter().map(|k| who(k, &keys)).collect();
+    if ticks {
+        head.push("clock".to_owned());
     }
-    "—".to_owned()
+    let _ = writeln!(md, "| # | {} | Changes |", head.join(" | "));
+    let _ = writeln!(md, "|---|{}---|", "---|".repeat(head.len()));
+    let last = trace.len().saturating_sub(2);
+    for (i, pair) in trace.windows(2).enumerate() {
+        let (before, after) = (&pair[0].state, &pair[1].state);
+        let action = pair[1].action.as_deref().unwrap_or("step");
+        let action = action.split(['(', ' ', '[']).next().unwrap_or(action);
+        let (pc_before, pc_after) = (
+            before.get("pc").map(text).unwrap_or_default(),
+            after.get("pc").map(text).unwrap_or_default(),
+        );
+        // The lane: the process whose program counter moved, or the clock.
+        let lane = entries(&pc_before)
+            .zip(entries(&pc_after))
+            .and_then(|(b, a)| b.iter().zip(&a).position(|(x, y)| x.1 != y.1));
+        let known = group.actions.iter().find(|a| a.name == action);
+        let words = if action == "Tick" {
+            "time passes".to_owned()
+        } else if action.ends_with("_fail") {
+            "fails, rolls back".to_owned()
+        } else if action.ends_with("_timeout") {
+            "lock wait times out, rolls back".to_owned()
+        } else {
+            known.map_or_else(
+                || action.to_owned(),
+                |a| format!("{} · {}", a.what, short(&a.cite)),
+            )
+        };
+        let mut cells = vec![String::new(); head.len()];
+        let column = if action == "Tick" {
+            (ticks).then(|| head.len() - 1)
+        } else {
+            lane
+        };
+        if let Some(c) = column {
+            cells[c] = cell(&words);
+        }
+        let mut changes = Vec::new();
+        if let (Some(b), Some(a)) = (before.as_object(), after.as_object()) {
+            for (k, new) in a
+                .iter()
+                .filter(|(k, _)| !BOOKKEEPING.contains(&k.as_str()) && k.as_str() != "clock")
+            {
+                let (old, new) = (b.get(k).map(text).unwrap_or_default(), text(new));
+                if old == new {
+                    continue;
+                }
+                match (entries(&old), entries(&new)) {
+                    (Some(o), Some(n)) if o.len() == n.len() => {
+                        for ((key, ov), (_, nv)) in o.iter().zip(&n).filter(|(x, y)| x.1 != y.1) {
+                            changes.push(format!(
+                                "`{k}[{}]` {} → {}",
+                                who(key, &keys),
+                                cell(ov),
+                                cell(nv)
+                            ));
+                        }
+                    }
+                    _ => changes.push(format!("`{k}` {} → {}", cell(&old), cell(&new))),
+                }
+            }
+        }
+        let _ = writeln!(
+            md,
+            "| {}{} | {} | {} |",
+            if i == last { "✗ " } else { "" },
+            i + 1,
+            cells.join(" | "),
+            changes.join(", ")
+        );
+    }
 }
 
 pub(super) fn render(
@@ -116,37 +225,19 @@ pub(super) fn render(
     let (version, results, timings) = results::load(git, root, configs)?;
     let mut findings: Vec<(&Group, Promise, &results::Verdict)> = Vec::new();
     let mut errors = Vec::new();
-    let mut rows = [String::new(), String::new()];
     for group in groups {
         let text = fs::read_to_string(root.join(group.spec()))?;
         let added = skeleton::added_promises(&skeleton::regions(&text).1);
-        for (i, promises) in [&group.promises, &added].into_iter().enumerate() {
-            for p in promises {
-                let Some(config) = configs.iter().find(|c| {
-                    c.group == group.id
-                        && matches!(&c.kind, ConfigKind::Main { promise } if *promise == p.name)
-                }) else {
-                    continue;
-                };
-                let result = &results[&config.key()];
-                let verdict = if !result.valid_for(config) {
-                    "model error"
-                } else if result.exit == 0 {
-                    "pass"
-                } else {
-                    "violation"
-                };
-                let _ = writeln!(
-                    rows[i],
-                    "| {} | {} | {verdict} | {} | {} |",
-                    p.name,
-                    group.id,
-                    p.severity.label().to_ascii_lowercase(),
-                    cell(&p.text)
-                );
-                if verdict == "violation" {
-                    findings.push((group, p.clone(), result));
-                }
+        for p in group.promises.iter().chain(&added) {
+            let violated = configs.iter().find(|c| {
+                c.group == group.id
+                    && matches!(&c.kind, ConfigKind::Main { promise } if *promise == p.name)
+            });
+            if let Some(c) = violated
+                && results[&c.key()].valid_for(c)
+                && results[&c.key()].exit != 0
+            {
+                findings.push((group, p.clone(), &results[&c.key()]));
             }
         }
     }
@@ -169,99 +260,207 @@ pub(super) fn render(
         plural(findings.len(), "violation", "violations"),
         plural(errors.len(), "model error", "model errors"),
     );
-    const TABLE: &str = "| Promise | Group | Verdict | Severity | Promise text |\n| --- | --- | --- | --- | --- |\n";
-    md.push_str("\n## Verdicts\n\nThe CLI wrote each spec's processes, steps, transactions, locks and guards from the code; the model wrote the state, the effect of each step and the promise formulas.\n\n");
-    if rows[0].is_empty() {
-        md.push_str("No promise applies to the detected code.\n");
-    } else {
-        md.push_str(TABLE);
-        md.push_str(&rows[0]);
+    let held = configs
+        .iter()
+        .filter(|c| matches!(c.kind, ConfigKind::Main { .. }) && results[&c.key()].exit == 0)
+        .count();
+    let critical = findings
+        .iter()
+        .filter(|(_, p, _)| p.severity == crate::findings::Severity::Critical)
+        .count();
+    let headline = match (findings.len(), critical) {
+        (0, _) => "No promise is violated.".to_owned(),
+        (n, 0) => format!(
+            "{n} {} violated, all low.",
+            if n == 1 { "promise is" } else { "promises are" }
+        ),
+        (n, c) => format!(
+            "{n} {} violated, {c} critical.",
+            if n == 1 { "promise is" } else { "promises are" }
+        ),
+    };
+    let _ = writeln!(
+        md,
+        "\n## Verdict\n\n**{headline}** {held} {} at the bounds below. With its guards switched off, each model must break a promise, so a pass is not vacuous. The CLI wrote each model's processes, steps, transactions and locks from the code; the model wrote the state, the effects and the promise formulas.\n",
+        if held == 1 {
+            "promise holds"
+        } else {
+            "promises hold"
+        }
+    );
+    md.push_str(
+        "| Promise | Model | Result | Severity | Guards off |\n| --- | --- | --- | --- | --- |\n",
+    );
+    let mut verdicts: Vec<(usize, String)> = Vec::new();
+    for group in groups {
+        for c in configs.iter().filter(|c| c.group == group.id) {
+            let ConfigKind::Main { promise } = &c.kind else {
+                continue;
+            };
+            let result = &results[&c.key()];
+            let Some(p) = group
+                .promises
+                .iter()
+                .find(|p| &p.name == promise)
+                .cloned()
+                .or_else(|| {
+                    let text = fs::read_to_string(root.join(group.spec())).ok()?;
+                    skeleton::added_promises(&skeleton::regions(&text).1)
+                        .into_iter()
+                        .find(|p| &p.name == promise)
+                })
+            else {
+                continue;
+            };
+            let (rank, verdict) = if !result.valid_for(c) {
+                (1, "⚠ model error")
+            } else if result.exit == 0 {
+                (2, "✓ holds")
+            } else {
+                (0, "✗ violated")
+            };
+            let off = configs
+                .iter()
+                .find(|m| {
+                    m.group == group.id
+                        && matches!(&m.kind, ConfigKind::Mutation { promise: q } if q == promise)
+                })
+                .map_or("—", |m| {
+                    if results[&m.key()].exit != 0 {
+                        "✓ breaks"
+                    } else {
+                        "⚠ still holds"
+                    }
+                });
+            verdicts.push((
+                rank,
+                format!(
+                    "| {} | {} | {verdict} | {} | {off} |\n",
+                    p.name,
+                    group.id,
+                    p.severity.label().to_ascii_lowercase()
+                ),
+            ));
+        }
     }
-    if !rows[1].is_empty() {
-        md.push_str(
-            "\n## Added promises\n\nThe model added these; they are outside the suggested set.\n\n",
-        );
-        md.push_str(TABLE);
-        md.push_str(&rows[1]);
+    verdicts.sort_by_key(|(rank, _)| *rank);
+    for (_, row) in verdicts {
+        md.push_str(&row);
     }
     if !findings.is_empty() {
-        md.push_str("\n## Counterexamples\n\n");
-        for (index, (group, p, result)) in findings.iter().enumerate() {
-            let n = index + 1;
+        md.push_str("\n## Violations\n\n");
+        for (group, p, _) in &findings {
+            let reading = slot("tell the trace in one paragraph, in the code's own words");
+            let outcome = slot(&format!(
+                "give the concrete worst outcome of {} in this codebase",
+                p.name
+            ));
             let _ = writeln!(
                 md,
-                "### {n}. {} in `{}` ({})\n",
+                // A tight item (line breaks, no blank lines) so the page turns **severity** into a chip.
+                "- **{}** {} in {}: {}  \n  {reading}  \n  Worst outcome: {outcome}",
+                p.severity.label().to_ascii_lowercase(),
                 p.name,
                 group.id,
-                p.severity.label().to_ascii_lowercase()
+                p.text
             );
+        }
+    }
+    for group in groups {
+        let roots: Vec<String> = group
+            .processes
+            .iter()
+            .map(|p| {
+                p.source
+                    .cite
+                    .symbol
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect();
+        let _ = writeln!(md, "\n## Model {}: {}\n", group.id, roots.join(" and "));
+        md.push_str("What it runs:\n\n");
+        for p in &group.processes {
+            let _ = writeln!(
+                md,
+                "- `{}` (`{}:{}`), {} {}{}: {} steps.",
+                p.source.cite.symbol,
+                p.source.cite.path,
+                p.source.cite.line,
+                p.copies,
+                if p.copies == 1 {
+                    "copy"
+                } else {
+                    "copies at once"
+                },
+                if p.retries > 0 {
+                    format!(", {} retry", p.retries)
+                } else {
+                    String::new()
+                },
+                p.steps.len()
+            );
+        }
+        md.push_str("- Any step can fail and roll back its open transaction.\n");
+        if !group.timestamps.is_empty() {
+            md.push_str(
+                "- A clock advances; rows are stamped with their transaction's start time.\n",
+            );
+        }
+        md.push_str("\nPromises:\n\n");
+        for p in &group.promises {
+            let _ = writeln!(
+                md,
+                "- **{}** ({}): {}",
+                p.name,
+                p.severity.label().to_ascii_lowercase(),
+                p.text
+            );
+        }
+        for (_, p, result) in findings.iter().filter(|(g, _, _)| g.id == group.id) {
+            let _ = writeln!(md, "\n### Counterexample: {} breaks\n", p.name);
             if let Some(trace) = &result.output.trace {
-                trace_table(&mut md, group, trace);
+                trace_lanes(&mut md, group, trace);
             }
             // `loopTo` is a 0-based trace index; -1 means the last state repeats forever.
             match result.output.loop_to {
                 Some(target) if target >= 0 => {
-                    let _ = writeln!(md, "\nThe trace loops back to step {}.", target + 1);
+                    let _ = writeln!(md, "\nThe trace then loops back to step {target}.");
                 }
                 Some(_) => md.push_str(
                     "\nFrom the last step on, nothing more happens: the waiting step never runs.\n",
                 ),
                 None => {}
             }
-            let reading = slot("read this table in one paragraph in the code's own words");
-            let outcome = slot(&format!(
-                "give the concrete worst outcome of {} in this codebase",
-                p.name
-            ));
-            let _ = writeln!(md, "\n{reading}\n\n{outcome}\n");
         }
-    }
-    md.push_str(
-        "\n## Processes and steps\n\n| Group | Action | Code at head |\n| --- | --- | --- |\n",
-    );
-    for group in groups {
+        let _ = writeln!(
+            md,
+            "\n### Steps and code\n\n| Step | What it does | Code at head |\n| --- | --- | --- |"
+        );
         for a in &group.actions {
             let _ = writeln!(
                 md,
                 "| {} | {} | {} |",
-                group.id,
                 a.name,
+                cell(&a.what),
                 citations([&a.cite])
             );
         }
-    }
-    md.push_str("\n## Guards and mutations\n\nEach mutation switches every guard of its group off and checks one promise. A group whose mutations all pass has a model that ignores its guards: a model error, not a pass.\n\n| Configuration | Result |\n| --- | --- |\n");
-    let mut mutations = 0;
-    for c in configs {
-        let ConfigKind::Mutation { promise } = &c.kind else {
-            continue;
-        };
-        mutations += 1;
-        let result = &results[&c.key()];
-        let outcome = match (result.valid_for(c), result.exit) {
-            (false, _) => "model error".to_owned(),
-            (true, 0) => format!("{promise} still holds"),
-            (true, _) => format!("breaks {promise}"),
-        };
-        let _ = writeln!(md, "| `{}` | {outcome} |", c.key());
-    }
-    if mutations == 0 {
-        md.push_str("| None: no guard detected | |\n");
-    }
-    for group in results::guards_ignored(configs, |c| results.get(&c.key())) {
-        let _ = writeln!(
-            md,
-            "\n**Model error in {group}:** switching every guard off breaks no promise."
-        );
-    }
-    for group in groups {
         for g in &group.guards {
-            let _ = writeln!(md, "- `{}`: {} at {}", g.name, g.kind, citations([&g.cite]));
+            let _ = writeln!(
+                md,
+                "\nGuard `{}`: {} at {}",
+                g.name,
+                g.kind,
+                citations([&g.cite])
+            );
         }
     }
     if !errors.is_empty() {
         md.push_str("\n## Model errors\n\n");
-        for (c, result) in errors {
+        for (c, result) in &errors {
             let _ = writeln!(
                 md,
                 "- `{}` exited {} with status `{}`{}.",

@@ -34,6 +34,8 @@ pub(super) struct Action {
     /// The other statements merged into this step: path, first and last line.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<(String, usize, usize)>,
+    /// What the step does, in words: "insert ledger, update referees".
+    pub what: String,
 }
 
 /// A promise the model must state, from the kinds whose facts the group has.
@@ -494,6 +496,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         cite: t.source.cite.clone(),
                         end: t.source.cite.line,
                         parts: Vec::new(),
+                        what: "begins a transaction".to_owned(),
                     });
                     if input.timestamps {
                         body.push_str("  /\\ txStart' = [txStart EXCEPT ![p] = clock]\n");
@@ -531,6 +534,18 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                             .skip(1)
                             .map(|x| (x.source.cite.path.clone(), x.source.cite.line, x.source.end))
                             .collect(),
+                        what: s
+                            .all()
+                            .map(|x| {
+                                format!(
+                                    "{} {}{}",
+                                    x.operation,
+                                    x.table,
+                                    if x.lock.is_some() { " (lock)" } else { "" }
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", "),
                     });
                     let recheck = guards.iter().find(|g| {
                         g.kind == "recheck" && g.name == format!("Recheck_{}", label.name)
@@ -597,6 +612,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         cite: t.source.cite.clone(),
                         end: t.source.cite.line,
                         parts: Vec::new(),
+                        what: "commits".to_owned(),
                     });
                     let _ = writeln!(out, "{}_effect(p) ==", label.name);
                     hole(

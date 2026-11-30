@@ -1,5 +1,5 @@
 // Lists: numbered lists are steps, except Read order; Entry points, Watch out, Open questions and Gaps are cards.
-const listKind = { 'entry points': 'cards', 'watch out': 'cards', 'open questions': 'cards', gaps: 'cards', findings: 'cards', 'read order': 'read', 'read first': 'read' };
+const listKind = { 'entry points': 'cards', 'watch out': 'cards', 'open questions': 'cards', gaps: 'cards', findings: 'cards', violations: 'cards', 'read order': 'read', 'read first': 'read' };
 for (const list of out.querySelectorAll('section ul, section ol')) {
   if (list.parentElement.closest('li')) continue;
   const kind = listKind[list.closest('section').dataset.name];
@@ -22,8 +22,8 @@ for (const li of out.querySelectorAll('section[data-name="watch out"] ul.cards >
   const chip = el('span', `chip callout ${kind}`, first.textContent.trim());
   first.replaceWith(chip);
 }
-// Findings: a finding's leading **Severity** becomes a chip; critical and high are red.
-for (const li of out.querySelectorAll('section[data-name="findings"] ul.cards > li')) {
+// Findings and fv violations: a leading **Severity** becomes a chip; critical and high are red.
+for (const li of out.querySelectorAll('section[data-name="findings"] ul.cards > li, section[data-name="violations"] ul.cards > li')) {
   const first = li.firstElementChild;
   if (!first || first.tagName !== 'STRONG' || li.firstChild !== first) continue;
   const kind = SEVERITY_KIND[first.textContent.trim().toLowerCase()];
