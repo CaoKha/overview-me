@@ -271,7 +271,7 @@ fn trace_lanes(md: &mut String, group: &Group, trace: &[TraceStep]) {
         })
         .collect();
     if !start.is_empty() {
-        let _ = writeln!(md, "   At the start: {}.\n", start.join(", "));
+        let _ = writeln!(md, "At the start: {}.\n", start.join(", "));
     }
     let last = rows.len().saturating_sub(1);
     for (i, row) in rows.iter().enumerate() {
@@ -282,7 +282,7 @@ fn trace_lanes(md: &mut String, group: &Group, trace: &[TraceStep]) {
         };
         let _ = writeln!(
             md,
-            "   {}. `{}` ({}){changes}{}",
+            "{}. `{}` ({}){changes}{}",
             i + 1,
             row.title,
             cell(&head[row.lane]),
@@ -448,7 +448,7 @@ pub(super) fn render(
     for (index, (group, p, result)) in findings.iter().enumerate() {
         let _ = writeln!(
             md,
-            "\n## Finding {}: {} in {} ({})\n\n{}\n",
+            "\n## Finding {}: {} in {}\n\n**{}** {}\n",
             index + 1,
             p.name,
             group.id,
@@ -461,7 +461,6 @@ pub(super) fn render(
             slot("tell what happens in one paragraph, in the code's own words, citing path:line")
         );
         if let Some(trace) = &result.output.trace {
-            md.push_str("Steps:\n\n");
             trace_lanes(&mut md, group, trace);
         }
         match result.output.loop_to {
