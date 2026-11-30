@@ -1,6 +1,6 @@
 ---
 name: pr-overview
-description: Write a one-page overview of a PR or branch diff, with a change map checked against git and an explanation of how the feature works, from its entry points and the flow before and after to what to read first. Use when the user asks for a "PR overview", a "change map", to "map this PR" or "map this diff", an "overview of this PR", or to "explain this change". This is an overview, not a code review, so do not use it when the user asks to "review" a PR or diff, look for bugs, or approve a change, unless they also ask for an overview or map. To show review findings on the flow, use ocr-overview. For uncommitted work, use change-overview. For one feature of the codebase, use feature-overview.
+description: 'One-page overview of a PR or branch diff: a change map checked against git, the flow before and after, and what to read first. Use for "PR overview", "change map", "map this PR/diff", "explain this PR". Not a code review: skip it for review or bug-hunt requests unless an overview is also asked. Uncommitted work: change-overview.'
 ---
 
 # PR overview

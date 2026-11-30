@@ -1,6 +1,6 @@
 ---
 name: fv-overview
-description: Model-check the concurrency design of a pushed PR with TLA+ and everystate. The CLI writes a spec skeleton from the PR's code and you fill its marked regions. Use when the user asks to "model-check this PR", "can these steps race", or "check this PR for races with TLA+". Use it for explicit concurrency or model-checking requests about a PR. Plain review requests belong to the normal code review workflow.
+description: 'Model-check a pushed PR''s concurrency (transactions, locks, retries, jobs) with TLA+ and everystate, and report each race as a trace. Use for "model-check this PR", "can these steps race in this PR" or "check this PR for races". Not for plain PR reviews, or for designs and code outside a PR.'
 ---
 
 # PR model check

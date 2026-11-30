@@ -1,6 +1,6 @@
 ---
 name: codebase-overview
-description: Write a map of the whole codebase at the default branch, covering what the system is, its modules and lanes, entry points, features, core concepts, main flows, conventions and where to find things. The pr-overview skill uses it so a reviewer can place a PR in the system. Use when the user asks for a "codebase overview", an "architecture overview", to "map the repo", or "explain this codebase".
+description: 'Map of the whole codebase at the default branch: what the system is, its modules, entry points, main flows, conventions and where things live. Use for "codebase overview", "architecture overview", "map the repo", "explain this codebase".'
 ---
 
 # Codebase overview
