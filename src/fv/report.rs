@@ -747,7 +747,26 @@ pub(super) fn render(
             "\n**No verdict for {group}'s passes:** no guards-off run broke a promise. Either the effects ignore the guards (a model error) or a guards-off run stopped at a limit."
         );
     }
-    if !errors.is_empty() || !refuted.is_empty() {
+    // Runs stopped at a limit have no verdict yet; the other invalid runs are model errors.
+    let (stopped, broken): (Vec<_>, Vec<_>) =
+        errors.iter().partition(|(_, r)| r.output.status == "limit");
+    if !stopped.is_empty() {
+        md.push_str("\n## No verdict\n\nThese runs stopped at a limit before a verdict. Rerun them with a larger `OVERVIEW_ME_FV_SECONDS` when the state count is small, else with a smaller model; never drop the promise.\n\n");
+        for (c, result) in &stopped {
+            let _ = writeln!(
+                md,
+                "- `{}`: {}.",
+                c.key(),
+                result
+                    .output
+                    .message
+                    .as_deref()
+                    .and_then(|m| m.split(':').next())
+                    .unwrap_or("stopped at a limit")
+            );
+        }
+    }
+    if !broken.is_empty() || !refuted.is_empty() {
         md.push_str("\n## Model errors\n\n");
         for (group, p, _) in &refuted {
             let r = replay(&group.id, &p.name).expect("refuted by a replay");
@@ -757,7 +776,7 @@ pub(super) fn render(
                 p.name, group.id, r.test, r.command
             );
         }
-        for (c, result) in &errors {
+        for (c, result) in &broken {
             let _ = writeln!(
                 md,
                 "- `{}` exited {} with status `{}`{}.",
