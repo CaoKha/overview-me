@@ -36,6 +36,9 @@ and `<root>/references/fv-promises.md` for the promise kinds.
 - **plan**: the map's choice per group of processes, copies, steps, dropped statements and
   promises. You choose the promises once, in step 3. After the first `fv check`, the promise list
   is frozen.
+- **replay**: a test or script that drives the real code through a violation's trace, one step
+  per numbered step. A violation is **reproduced** when the real code breaks the promise the same
+  way, and **model only** until a replay runs.
 - **verdict**: the result of one promise: holds or violated. Every promise in the plan must end
   with a verdict. A model error or a run stopped at a limit is not a verdict: it is a problem to
   fix before you report.
@@ -117,12 +120,29 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    and set `OVERVIEW_ME_FV_MEMORY_MB` to at most half of it, for example
    `OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check <map>`; `fv check` stops a run past that cap.
    Run everystate only through `fv check`, never directly.
-6. **Render and fill.** Run the printed `fv render`. For each finding, fill the story slot with one
+6. **Render.** Run the printed `fv render`. It prints how many violations have no replay.
+7. **Replay each violation** in the real code before you fill anything. A model can be wrong, so a
+   violation is only a model's claim until the code breaks the same way.
+   - Work in a scratch worktree of the head (`git worktree add <dir> <head>`), never in the user's
+     checkout. Commit nothing, and keep the worktree for the user.
+   - Write a test or script with the repo's own test setup that follows the finding's numbered
+     trace: each process copy on its own connection, one step at a time, with a pause point
+     (a barrier, a second connection that waits, an advisory lock) wherever the trace switches
+     process. Then check the promise.
+   - Record each run in the map's `replays`, then rerun `fv render --fresh`:
+     `{"group": "g1", "promise": "WindowCovers", "reproduced": true, "test": "test/cutoff.test.ts:12", "command": "npm test -- cutoff"}`
+   - `reproduced: false` means the code did not follow the trace: the model is wrong, and the
+     report lists it as a model error. Find the step where the code diverged, fix that fill, and
+     go back to step 5.
+   - If the code cannot run here (no database, no test setup), record nothing. The finding stays
+     **model only**; say why in the hand-off.
+8. **Fill the report.** For each finding, fill the story slot with one
    paragraph in the code's words that cites `path:line`, the outcome slot with the worst realistic
    outcome in this codebase, and the fix slot with a fix to consider (or why none is needed); read
    the code before proposing one, and never apply it. A slot never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite)
    for anything your fills assume that the code does not show.
-7. **Show and hand off.** Run the printed `overview-me page` command as
+9. **Show and hand off.** Run the printed `overview-me page` command as
    `<root>/references/show-page.md` describes. Give the page, what was checked, the bounds and state
-   counts, the verdict of every promise in the plan (and why any has none), the violations with their severity, the assumptions, and what was not modelled. A pass
+   counts, the verdict of every promise in the plan (and why any has none), the violations with their severity and whether each was reproduced (the replay's path, or why
+   not), the assumptions, and what was not modelled. A pass
    covers the model at its bounds, not the running system.

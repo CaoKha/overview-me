@@ -166,6 +166,24 @@ fn rss_mb(pid: u32) -> Option<u64> {
     Some(kb / 1024)
 }
 
+/// Kills `child` once `parent` is gone. A checker that outlives `fv check` (killed by a timeout
+/// or a signal, even `SIGKILL`) no longer has its memory polled, so it must not keep running.
+fn watchdog(parent: u32, child: u32) -> Option<std::process::Child> {
+    Command::new("sh")
+        .args([
+            "-c",
+            r#"while kill -0 "$1" 2>/dev/null; do sleep 1; done; kill -9 "$2" 2>/dev/null"#,
+            "watchdog",
+            &parent.to_string(),
+            &child.to_string(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()
+}
+
 /// Runs everystate, stopping it past `OVERVIEW_ME_FV_SECONDS` (default 120) or
 /// `OVERVIEW_ME_FV_MEMORY_MB` (default 4096). A stopped run has no verdict.
 pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
@@ -192,6 +210,7 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
             return Err(checker_error(e));
         }
     };
+    let mut guard = watchdog(std::process::id(), child.id());
     let mut stopped = None;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -217,6 +236,10 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
             (waited / 10).clamp(2, 100),
         ));
     };
+    if let Some(guard) = guard.as_mut() {
+        let _ = guard.kill();
+        let _ = guard.wait();
+    }
     let stdout = fs::read_to_string(&out_path).unwrap_or_default();
     let _ = fs::remove_file(&out_path);
     let result = stdout
@@ -347,4 +370,28 @@ pub(super) fn load(
         by_config.insert(path, entry.verdict.clone());
     }
     Ok((version, by_config, timings))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn watchdog_kills_the_checker_when_fv_check_dies() {
+        let sleep = || Command::new("sleep").arg("60").spawn().expect("sleep");
+        let (mut parent, mut child) = (sleep(), sleep());
+        let mut guard = super::watchdog(parent.id(), child.id()).expect("watchdog");
+        parent.kill().expect("kill");
+        parent.wait().expect("wait");
+        let start = Instant::now();
+        while child.try_wait().expect("try_wait").is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "checker still running"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        guard.wait().expect("watchdog exits");
+    }
 }

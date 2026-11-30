@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 use super::results::{self, TraceStep, Verdict};
@@ -392,6 +392,25 @@ pub(super) fn render(
             }
         }
     }
+    let replay = |group: &str, promise: &str| {
+        map.replays
+            .iter()
+            .find(|r| r.group == group && r.promise == promise)
+    };
+    for r in &map.replays {
+        ensure!(
+            findings
+                .iter()
+                .any(|(g, p, _)| g.id == r.group && p.name == r.promise),
+            "replay of {} in {}: no such violation",
+            r.promise,
+            r.group
+        );
+    }
+    // A violation the real code did not reproduce is a model error, not a finding.
+    let (findings, refuted): (Vec<_>, Vec<_>) = findings
+        .into_iter()
+        .partition(|(g, p, _)| replay(&g.id, &p.name).is_none_or(|r| r.reproduced));
     for c in configs {
         if !results[&c.key()].valid_for(c) {
             errors.push((c, &results[&c.key()]));
@@ -407,7 +426,7 @@ pub(super) fn render(
         plural(groups.len(), "group"),
         plural(configs.len(), "configuration"),
         plural(findings.len(), "violation"),
-        plural(errors.len(), "run without a verdict"),
+        plural(errors.len() + refuted.len(), "run without a verdict"),
     );
     let main_of = |group: &Group, promise: &str| {
         configs.iter().find(|c| {
@@ -459,6 +478,8 @@ pub(super) fn render(
                 (1, no_verdict(result).to_owned())
             } else if result.exit == 0 {
                 (2, "✓ holds".to_owned())
+            } else if replay(&group.id, &p.name).is_some_and(|r| !r.reproduced) {
+                (1, "⚠ model error: the real code holds".to_owned())
             } else {
                 (
                     0,
@@ -527,6 +548,18 @@ pub(super) fn render(
             md,
             "{}\n",
             slot("tell what happens in one paragraph, in the code's own words, citing path:line")
+        );
+        let _ = writeln!(
+            md,
+            "{}\n",
+            match replay(&group.id, &p.name) {
+                Some(r) => format!(
+                    "**Reproduced** in the real code by `{}`: `{}`.",
+                    r.test, r.command
+                ),
+                None => "**Model only:** no run of the real code has followed this trace yet."
+                    .to_owned(),
+            }
         );
         if let Some(trace) = &result.output.trace {
             trace_lanes(&mut md, group, trace);
@@ -656,8 +689,16 @@ pub(super) fn render(
             "\n**Model error in {group}:** switching every guard off breaks no promise."
         );
     }
-    if !errors.is_empty() {
+    if !errors.is_empty() || !refuted.is_empty() {
         md.push_str("\n## Model errors\n\n");
+        for (group, p, _) in &refuted {
+            let r = replay(&group.id, &p.name).expect("refuted by a replay");
+            let _ = writeln!(
+                md,
+                "- `{}` in {} is violated in the model, but `{}` (`{}`) drove the real code through its trace and the promise held: the model is wrong until its fills match the code.",
+                p.name, group.id, r.test, r.command
+            );
+        }
         for (c, result) in &errors {
             let _ = writeln!(
                 md,
@@ -708,6 +749,16 @@ pub(super) fn render(
         .with_context(|| format!("opening {} (use --fresh to overwrite)", report.display()))?;
     out.write_all(md.as_bytes())?;
     println!("Wrote {}", report.display());
+    let unplayed = findings
+        .iter()
+        .filter(|(g, p, _)| replay(&g.id, &p.name).is_none())
+        .count();
+    if unplayed > 0 {
+        println!(
+            "replays: {unplayed} of {} violations not replayed in the real code",
+            findings.len()
+        );
+    }
     println!(
         "slots: {} to fill (search for \"{SLOT}\")",
         md.matches(SLOT).count()

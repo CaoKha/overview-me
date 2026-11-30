@@ -33,6 +33,13 @@
       "items": {
         "$ref": "#/$defs/Plan"
       }
+    },
+    "replays": {
+      "description": "Runs of the real code that follow a violation's trace, recorded after `fv render`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Replay"
+      }
     }
   },
   "additionalProperties": false,
@@ -144,6 +151,40 @@
         "root",
         "copies",
         "steps"
+      ]
+    },
+    "Replay": {
+      "description": "A test or script that drove the real code through one violation's trace, step by step.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The command that runs it.",
+          "type": "string"
+        },
+        "group": {
+          "description": "The group, such as `g1`.",
+          "type": "string"
+        },
+        "promise": {
+          "description": "The violated promise.",
+          "type": "string"
+        },
+        "reproduced": {
+          "description": "Whether the real code broke the promise the way the trace does. `false` makes the\nviolation a model error: the model is wrong until its fills match the code.",
+          "type": "boolean"
+        },
+        "test": {
+          "description": "The test or script, as `path:line`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "group",
+        "promise",
+        "reproduced",
+        "test",
+        "command"
       ]
     }
   }

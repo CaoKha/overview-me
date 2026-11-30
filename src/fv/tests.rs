@@ -183,6 +183,7 @@ fn validate_rejects_skeleton_edits_empty_regions_and_unused_rechecks() {
         assumptions: Vec::new(),
         also: Vec::new(),
         plans: Vec::new(),
+        replays: Vec::new(),
     };
     let write = |text: &str| fs::write(root.join(groups[0].spec()), text).expect("write");
     let problems = |text: &str| {
@@ -306,7 +307,7 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
             &git,
             &rules,
             Command::Render {
-                map: map_path,
+                map: map_path.clone(),
                 fresh: false
             }
         )
@@ -319,6 +320,35 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
         report.contains("**The promise breaks here.**"),
         "the step that breaks the promise is marked"
     );
+    assert!(report.contains("**Model only:** no run of the real code"));
+    // A replay that reproduces the trace marks the finding; one that does not refutes it.
+    let replayed = |reproduced: bool| {
+        let mut map: serde_json::Value = read_json(&map_path).expect("map");
+        map["replays"] = serde_json::json!([{
+            "group": "g1", "promise": "WindowCovers", "reproduced": reproduced,
+            "test": "test/cutoff.test.ts:12", "command": "npm test -- cutoff"
+        }]);
+        fs::write(&map_path, map.to_string()).expect("map");
+        run(
+            &git,
+            &rules,
+            Command::Render {
+                map: map_path.clone(),
+                fresh: true,
+            },
+        )
+        .expect("render");
+        fs::read_to_string(root.join("report.md")).expect("report")
+    };
+    let report = replayed(true);
+    assert!(report.contains("**Reproduced** in the real code by `test/cutoff.test.ts:12`"));
+    let report = replayed(false);
+    assert!(
+        !report.contains("## Finding 1"),
+        "a refuted violation is no finding"
+    );
+    assert!(report.contains("⚠ model error: the real code holds"));
+    assert!(report.contains("## Model errors\n\n- `WindowCovers` in g1 is violated in the model"));
 }
 
 #[test]

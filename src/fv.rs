@@ -98,6 +98,26 @@ struct FvMap {
     /// The shape of each modelled group: drafted by `fv extract`, edited by the model.
     #[serde(default)]
     plans: Vec<Plan>,
+    /// Runs of the real code that follow a violation's trace, recorded after `fv render`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replays: Vec<Replay>,
+}
+
+/// A test or script that drove the real code through one violation's trace, step by step.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Replay {
+    /// The group, such as `g1`.
+    group: String,
+    /// The violated promise.
+    promise: String,
+    /// Whether the real code broke the promise the way the trace does. `false` makes the
+    /// violation a model error: the model is wrong until its fills match the code.
+    reproduced: bool,
+    /// The test or script, as `path:line`.
+    test: String,
+    /// The command that runs it.
+    command: String,
 }
 
 /// Which processes a group models, how their statements merge into steps, and which promises
@@ -986,6 +1006,7 @@ fn extract(
         assumptions: Vec::new(),
         also: Vec::new(),
         plans: Vec::new(),
+        replays: Vec::new(),
     });
     map.also.extend(add.iter().cloned());
     map.also.sort_unstable();
