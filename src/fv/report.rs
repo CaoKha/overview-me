@@ -295,6 +295,104 @@ fn trace_lanes(md: &mut String, group: &Group, trace: &[TraceStep]) {
     }
 }
 
+/// A model as a flow diagram: one lane per process with its steps in code order, and a lane of
+/// the tables the steps lock or write.
+fn flow_block(group: &Group) -> String {
+    use serde_json::{Map, json};
+    let label = |s: &str| {
+        if s.chars().count() > 25 {
+            format!("{}…", s.chars().take(24).collect::<String>())
+        } else {
+            s.to_owned()
+        }
+    };
+    let mut nodes = Map::new();
+    let mut tiers = Vec::new();
+    let mut edges: Vec<Value> = Vec::new();
+    let mut tables: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    // `then` arrows carry a label; table arrows say lock (solid) or write (dashed) by style.
+    let edge = |edges: &mut Vec<Value>, from: &str, to: &str, text: &str| {
+        if !edges.iter().any(|e| e[0] == from && e[1] == to) {
+            edges.push(match text {
+                "then" => json!([from, to, "then"]),
+                "locks" => json!([from, to]),
+                _ => json!([from, to, "", "dashed"]),
+            });
+        }
+    };
+    for (pi, p) in group.processes.iter().enumerate() {
+        let mut ids: Vec<String> = Vec::new();
+        for (k, step) in p.steps.iter().enumerate() {
+            let st = &group.statements[step.statement];
+            let key = format!("p{pi}s{k}");
+            let name = st.source.cite.symbol.rsplit('.').next().unwrap_or_default();
+            let what: Vec<String> = st
+                .all()
+                .map(|x| {
+                    format!(
+                        "{} {}{}",
+                        x.operation,
+                        x.table,
+                        if x.lock.is_some() { " (lock)" } else { "" }
+                    )
+                })
+                .collect();
+            nodes.insert(
+                key.clone(),
+                json!({
+                    "label": label(if name.is_empty() { &st.table } else { name }),
+                    "note": gist(&what.join(", ")),
+                    "paths": [format!("{}:{}", st.source.cite.path, st.source.cite.line)],
+                }),
+            );
+            if let Some(prev) = ids.last() {
+                edge(&mut edges, prev.as_str(), &key, "then");
+            }
+            for x in st.all() {
+                let verb = if x.lock.is_some() {
+                    "locks"
+                } else if x.kind == "write" {
+                    x.operation.as_str()
+                } else {
+                    continue;
+                };
+                let table = format!("t_{}", x.table);
+                tables
+                    .entry(table.clone())
+                    .or_insert_with(|| format!("{}:{}", x.source.cite.path, x.source.cite.line));
+                edge(&mut edges, &key, &table, verb);
+            }
+            ids.push(key);
+        }
+        let root = p.source.cite.symbol.rsplit('.').next().unwrap_or_default();
+        let name = if p.copies > 1 {
+            format!("{root} ×{}", p.copies)
+        } else {
+            root.to_owned()
+        };
+        tiers.push(json!([{ "name": name, "ids": ids }]));
+    }
+    for (key, path) in &tables {
+        nodes.insert(
+            key.clone(),
+            json!({ "label": label(key.trim_start_matches("t_")), "kind": "existing store", "paths": [path] }),
+        );
+    }
+    // The tables sit between the first process and the others, so arrows run straight to them.
+    if !tables.is_empty() {
+        let at = tiers.len().min(1);
+        tiers.insert(
+            at,
+            json!([{ "name": "tables", "ids": tables.keys().collect::<Vec<_>>() }]),
+        );
+    }
+    let block = json!({ "nodes": nodes, "tiers": tiers, "edges": edges });
+    format!(
+        "```flow\n{}\n```\n",
+        serde_json::to_string_pretty(&block).unwrap_or_default()
+    )
+}
+
 pub(super) fn render(
     git: &Git,
     root: &Path,
@@ -509,7 +607,9 @@ pub(super) fn render(
             "It checks {} over every interleaving of these processes. Each SQL statement is one atomic step, under READ COMMITTED; a transaction's writes become visible at its commit.\n",
             promises.join(", ")
         );
-        md.push_str("| Action | Code it stands for |\n| --- | --- |\n");
+        md.push_str("Each process's steps in code order; a solid arrow takes a lock on the table, a dashed one writes it.\n\n");
+        md.push_str(&flow_block(group));
+        md.push_str("\n| Action | Code it stands for |\n| --- | --- |\n");
         for a in &group.actions {
             let code = if a.what == "begins a transaction" || a.what == "commits" {
                 format!(
