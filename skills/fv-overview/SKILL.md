@@ -34,7 +34,11 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    `stale`, the pushed head could not be fetched: tell the user and stop.
 2. **Extract.** Run `overview-me fv extract --base <base> --head <head>`. On a new push of a PR you
    checked before, add `--from <previous head>`: fills carry over, and those whose code changed get a
-   `stale:` line. If it reports that everystate is missing, relay the install command and stop.
+   `stale:` line. If it reports that everystate is missing, tell the user the skill needs the
+   everystate model checker, which installs with `npm install -g everystate` or
+   `cargo install everystate`, and ask whether you should install it. If they say yes, run the npm
+   command (or the cargo one when npm is missing), check `everystate --version`, and rerun extract.
+   Otherwise stop. Never install it without that yes.
    It prints the ranked groups. The top two are modelled; add another with `--group <id>` only when
    the user asks for it or a listed group is plainly the PR's main concern.
 3. **Fill each spec** printed by extract. Read the cited code first. Never edit outside a region.
