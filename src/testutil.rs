@@ -3,6 +3,25 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub fn check_schema<T: schemars::JsonSchema>(path: &str) {
+    let generated =
+        serde_json::to_string_pretty(&schemars::schema_for!(T)).expect("schema serializes") + "\n";
+    check_generated(path, &generated);
+}
+
+pub fn check_generated(path: &str, generated: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+    if std::env::var_os("UPDATE_SCHEMA").is_some() {
+        std::fs::write(&path, generated).expect("write generated file");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap_or_default(),
+        generated,
+        "{} is stale: run UPDATE_SCHEMA=1 cargo test",
+        path.display()
+    );
+}
+
 pub struct TempRepo {
     pub dir: PathBuf,
 }

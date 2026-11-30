@@ -29,7 +29,7 @@ const MAX_MODULE_STEPS: usize = 20;
 /// The marker `overview-me page` looks for.
 pub const SLOT: &str = "<!-- fill:";
 
-fn slot(hint: &str) -> String {
+pub(crate) fn slot(hint: &str) -> String {
     format!("{SLOT} {hint} -->")
 }
 
