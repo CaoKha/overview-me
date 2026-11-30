@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.33.0](https://github.com/CaoKha/overview-me/compare/v0.32.0...v0.33.0) (2026-11-30)
+
+
+### Features
+
+* **fv:** verdict for every promise, real-code replays, checker watchdog ([#124](https://github.com/CaoKha/overview-me/issues/124)) ([4c81e2b](https://github.com/CaoKha/overview-me/commit/4c81e2bc2ace168e34c3839219897b9249e593fc))
+
+
+### Documentation
+
+* **skills:** shorter, sharper skill descriptions ([#126](https://github.com/CaoKha/overview-me/issues/126)) ([5da2e2b](https://github.com/CaoKha/overview-me/commit/5da2e2baac2ad1d88f74ea97265a4df8efe6d174))
+
 ## [0.32.0](https://github.com/CaoKha/overview-me/compare/v0.31.0...v0.32.0) (2026-11-30)
 
 
