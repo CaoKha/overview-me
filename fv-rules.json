@@ -1,5 +1,5 @@
 [
-  {"id": "tx-boundary", "match": ["\\bpostgres\\s*\\.\\s*transaction\\s*\\(", "\\b(?:requireTransaction|withTxLockTimeout)\\s*\\(", "\\b(?P<scoped>withScopedTxLockTimeout)\\s*\\("]},
+  {"id": "tx-boundary", "match": ["\\b(?P<explicit>postgres\\s*\\.\\s*transaction)\\s*\\(", "\\b(?:requireTransaction|withTxLockTimeout)\\s*\\(", "\\b(?P<scoped>withScopedTxLockTimeout)\\s*\\("]},
   {"id": "row-lock", "match": ["\\.for\\s*\\(\\s*(?:'update'|\"update\"|'no key update'|\"no key update\")"]},
   {"id": "lock-timeout", "match": ["\\b(?:withTxLockTimeout|withScopedTxLockTimeout)\\b", "(?i)\\bSET\\s+LOCAL\\s+lock_timeout\\b"]},
   {"id": "savepoint-fallback", "match": ["\\b(?:catchIf|contained)\\s*\\(", "\\bEffect\\s*\\.\\s*orElse\\s*\\("]},

@@ -39,6 +39,7 @@ export const charges = app.table('charges', {
         r#"import { charges, wallets } from './schema'
 export function settleCharges(cutoff: Date) {
   return postgres.transaction(async tx => {
+    await tx.execute(sql`SET LOCAL lock_timeout = '5s'`)
     const rows = await tx.select()
       .from(charges)
       .where(and(eq(charges.status, 'pending'), lt(charges.createdAt, cutoff)))
@@ -252,18 +253,30 @@ fn locks_and_status_conditions_stay_in_their_own_statements() {
   const nested = contained(() => 1)
   db.update(late).set({ progress: 1 }); db.select().from(late).for('no key update')
 }
+export async function split() {
+  await postgres.transaction(tx => tx.select().from(splitTable).for('update'))
+  await postgres.transaction(tx => tx.update(splitTable).set({ progress: 1 }))
+}
 "#,
     );
     let head = repo.commit("queries");
     let git = Git::new(repo.path());
     let scan = scan(&git, &Rules::load(None).expect("rules"), &base, &head);
-    let hits = &scan.facts.detections;
-    assert_eq!(hits.len(), 2, "{hits:?}");
-    assert_eq!(hits[0].pattern, "row-lock");
-    assert_eq!(hits[0].cite.line, 3);
-    assert_eq!(hits[0].table, None);
-    assert_eq!(hits[1].pattern, "row-lock");
-    assert_eq!(hits[1].table.as_deref(), Some("late"));
+    let locks: Vec<_> = scan
+        .facts
+        .detections
+        .iter()
+        .filter(|h| h.pattern == "row-lock")
+        .collect();
+    assert_eq!(locks.len(), 3, "{locks:?}");
+    assert_eq!(locks[0].cite.line, 3);
+    assert_eq!(locks[0].table, None);
+    assert_eq!(locks[1].table.as_deref(), Some("late"));
+    assert_eq!(locks[2].table.as_deref(), Some("splitTable"));
+    assert!(scan.facts.detections.iter().all(|h| matches!(
+        h.pattern.as_str(),
+        "row-lock" | "tx-boundary" | "locking-transaction"
+    )));
 }
 
 #[test]
@@ -447,7 +460,8 @@ fn derives_same_tx_from_combinator_scope_and_reports_unknown_scope() {
         .expect("render")
     );
     let root = path.parent().expect("map directory");
-    let (_, verdicts) = results::load(&git, root, &catalogue, &model, &map).expect("results");
+    let (_, verdicts, timings) =
+        results::load(&git, root, &catalogue, &model, &map).expect("results");
     let md = fs::read_to_string(root.join("report.md")).expect("report");
     for (file, _, same_tx, _) in cases {
         let group = model
@@ -465,7 +479,7 @@ fn derives_same_tx_from_combinator_scope_and_reports_unknown_scope() {
         let verdict = &verdicts[&cfg];
         println!(
             "{file} {cfg}: exit {}, {:?} distinct, {:?} generated, {:.3} s",
-            verdict.exit, verdict.output.distinct, verdict.output.generated, verdict.seconds
+            verdict.exit, verdict.output.distinct, verdict.output.generated, timings[&cfg]
         );
         assert_eq!(verdict.exit, if same_tx { 0 } else { 12 }, "{file}");
     }
@@ -507,7 +521,8 @@ fn applies_overrides_at_check_and_rejects_invalid_citations() {
     );
     let catalogue = catalogue();
     let model = draft(&catalogue, &scan, &map);
-    let (_, verdicts) = results::load(&git, root, &catalogue, &model, &map).expect("load results");
+    let (_, verdicts, _) =
+        results::load(&git, root, &catalogue, &model, &map).expect("load results");
     assert_eq!(verdicts["g1/SettleOnce.BalanceMatchesSettled.cfg"].exit, 12);
     assert_eq!(verdicts["g1/SettleOnce.SettledOnce.cfg"].exit, 0);
 
@@ -552,10 +567,16 @@ fn end_to_end_is_deterministic_and_renders_without_a_change_map() {
     );
     assert_eq!(
         model.groups[0].modules,
-        ["SettleOnce", "CutoffSweep", "RmwProgress"]
+        [
+            "SettleOnce",
+            "CutoffSweep",
+            "RmwProgress",
+            "SavepointLedger",
+            "LockTimeout"
+        ]
     );
     assert!(model.groups[1].modules.is_empty());
-    assert_eq!(model.groups[2].modules, ["LockTimeout"]);
+    assert!(model.groups[2].modules.is_empty());
     assert_eq!(model.constants["g1/SettleOnce/SameTx"], Scalar::Bool(true));
     let results_file = root.join("results.json");
     let check = || {
@@ -573,28 +594,28 @@ fn end_to_end_is_deterministic_and_renders_without_a_change_map() {
             .map(|f| fs::read(root.join(f)).expect("output bytes"))
             .collect::<Vec<_>>()
     };
-    let deterministic_results = || {
-        fs::read_to_string(&results_file)
-            .expect("results")
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("\"seconds\":"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-
     check();
     let files = contents();
-    let normalized = deterministic_results();
     let cached = fs::read(&results_file).expect("results bytes");
+    let timing_file = root.join("timings.json");
+    let mut timings: BTreeMap<String, f64> = read_json(&timing_file).expect("timings");
+    assert_eq!(timings.len(), model.configs.len());
+    timings.values_mut().for_each(|time| *time = 9.125);
+    write_json(&timing_file, &timings).expect("mark cached timings");
     check();
     assert_eq!(fs::read(&results_file).expect("cached bytes"), cached);
+    assert_eq!(
+        read_json::<BTreeMap<String, f64>>(&timing_file).expect("cached timings"),
+        timings
+    );
     fs::remove_file(&results_file).expect("force an independent checker run");
+    fs::remove_file(&timing_file).expect("discard old timings");
     assert_eq!(extract_fresh(), path);
     check();
     assert_eq!(contents(), files);
-    assert_eq!(deterministic_results(), normalized);
+    assert_eq!(fs::read(&results_file).expect("cold results bytes"), cached);
 
-    let (_, verdicts) =
+    let (_, verdicts, _) =
         results::load(&git, root, &catalogue, &model, &map).expect("current results");
     assert_eq!(verdicts["g1/SettleOnce.SettledOnce.cfg"].exit, 0);
     assert_eq!(verdicts["g1/SettleOnce.BalanceMatchesSettled.cfg"].exit, 0);
@@ -628,11 +649,17 @@ fn end_to_end_is_deterministic_and_renders_without_a_change_map() {
             },
         )
     };
+    write_json(&timing_file, &timings).expect("set reported timings");
     assert!(render(false).expect("render"));
     let report = root.join("report.md");
     let md = fs::read_to_string(&report).expect("report");
     assert!(md.contains("| SweepCoversCutoff | CutoffSweep | g1 | violation | low |"));
     assert!(md.contains("| BalanceMatchesSettled | SettleOnce | g1 | pass | critical |"));
+    assert!(
+        md.lines()
+            .any(|line| line.starts_with("| `g1/RmwProgress.CapHeld.cfg`")
+                && line.ends_with("| 9.125 |"))
+    );
     assert!(md.contains("Group g2 skipped"));
     assert!(md.contains("| Step | Action | Code at head | Variables changed |"));
     assert!(md.contains("| 1 | Initial state | — |"));
@@ -646,7 +673,8 @@ fn end_to_end_is_deterministic_and_renders_without_a_change_map() {
     );
     assert!(md.contains("read this table in one paragraph"));
     assert!(md.contains("A completed sweep can leave an eligible row pending."));
-    assert!(md.contains("Two transactions can take the two locks in opposite order."));
+    assert!(md.contains("Postgres resolves lock cycles itself."));
+    assert!(md.contains("The credit is computed from the rows the status update changed"));
     assert_eq!(md.matches(crate::render::SLOT).count(), 2);
     assert!(render(false).is_err(), "do not overwrite prose");
     assert!(render(true).expect("explicit regeneration"));
@@ -667,6 +695,145 @@ fn end_to_end_is_deterministic_and_renders_without_a_change_map() {
     let html = fs::read_to_string(html).expect("HTML");
     assert!(html.contains(&format!("{head}:src/worker.ts")));
     assert!(html.contains("\n| Step | Action | Code at head | Variables changed |\n"));
+}
+
+#[test]
+fn removing_guards_keeps_the_rmw_and_timeout_checks() {
+    if !checker_present() {
+        return;
+    }
+    let (repo, base, head) = fixture("fv-remove-guards");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    let worker = git.show(&head, "src/worker.ts").expect("worker");
+    let catalogue = catalogue();
+    for (source, module, constant, config, exit, promise) in [
+        (
+            worker.replace("      .for(\"update\")\n", ""),
+            "RmwProgress",
+            "RowLock",
+            "RmwProgress.ProgressMatchesLedger.cfg",
+            12,
+            "ProgressMatchesLedger",
+        ),
+        (
+            worker
+                .replace(
+                    "    await tx.execute(sql`SET LOCAL lock_timeout = '5s'`)\n",
+                    "",
+                )
+                .replace(
+                    "  return postgres.transaction",
+                    "  withScopedTxLockTimeout('5s')\n  return postgres.transaction",
+                ),
+            "LockTimeout",
+            "HasTimeout",
+            "LockTimeout.Terminates.cfg",
+            13,
+            "Terminates",
+        ),
+    ] {
+        repo.write("src/worker.ts", &source);
+        let next = repo.commit("remove a guard");
+        let path = extract(&git, &rules, &base, &next, None, false).expect("extract");
+        let model = draft(
+            &catalogue,
+            &scan(&git, &rules, &base, &next),
+            &read_json(&path).expect("map"),
+        );
+        assert_eq!(
+            model.constants[&format!("g1/{module}/{constant}")],
+            Scalar::Bool(false)
+        );
+        assert!(run(&git, &rules, Command::Check { map: path.clone() }).expect("check"));
+        let root = path.parent().expect("map directory");
+        let (_, verdicts, _) = results::load(
+            &git,
+            root,
+            &catalogue,
+            &model,
+            &read_json(&path).expect("map"),
+        )
+        .expect("results");
+        let verdict = &verdicts[&format!("g1/{config}")];
+        assert_eq!(verdict.exit, exit);
+        assert_eq!(verdict.output.name.as_deref(), Some(promise));
+    }
+}
+
+#[test]
+fn savepoint_ledger_reads_transaction_scope_independently_of_fallback() {
+    let (repo, base, head) = fixture("fv-ledger-scope");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    let catalogue = catalogue();
+    let map = FvMap {
+        base: base.clone(),
+        head: head.clone(),
+        overrides: BTreeMap::new(),
+        assumptions: Vec::new(),
+        added: Vec::new(),
+    };
+    let inline = draft(&catalogue, &scan(&git, &rules, &base, &head), &map);
+    assert_eq!(
+        inline.constants["g1/SavepointLedger/WriteInCallerTx"],
+        Scalar::Bool(true)
+    );
+    assert_eq!(
+        inline.constants["g1/SavepointLedger/HasFallback"],
+        Scalar::Bool(false)
+    );
+    repo.write(
+        "src/writer.ts",
+        r#"export function createCharge(requestKey: string) {
+  return requireTransaction(tx =>
+    contained(() => postgres.transaction(inner =>
+      inner.insert(charges).values({ requestKey }))))
+}
+"#,
+    );
+    let next = repo.commit("use a separate transaction and fallback");
+    let separate = draft(&catalogue, &scan(&git, &rules, &base, &next), &map);
+    assert_eq!(
+        separate.constants["g1/SavepointLedger/WriteInCallerTx"],
+        Scalar::Bool(false)
+    );
+    assert_eq!(
+        separate.constants["g1/SavepointLedger/HasFallback"],
+        Scalar::Bool(true)
+    );
+}
+
+#[test]
+fn cutoff_sweep_requires_a_cutoff_on_the_settled_table() {
+    let (repo, base, head) = fixture("fv-unrelated-cutoff");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    let schema = git.show(&head, "src/schema.ts").expect("schema");
+    repo.write(
+        "src/schema.ts",
+        &format!("{schema}\nexport const events = pgTable('events', {{ createdAt: timestamp('created_at').defaultNow() }})\n"),
+    );
+    let worker = git.show(&head, "src/worker.ts").expect("worker");
+    repo.write(
+        "src/worker.ts",
+        &worker.replace("lt(charges.createdAt", "lt(events.createdAt"),
+    );
+    let next = repo.commit("use another table's timestamp");
+    let scan = scan(&git, &rules, &base, &next);
+    let catalogue = catalogue();
+    let map = FvMap {
+        base,
+        head: next,
+        overrides: BTreeMap::new(),
+        assumptions: Vec::new(),
+        added: Vec::new(),
+    };
+    let model = draft(&catalogue, &scan, &map);
+    assert_eq!(cite("created-at-now", &scan).path, "src/schema.ts");
+    assert!(model.groups[0].files.contains(&"src/schema.ts".to_owned()));
+    assert!(model.groups[0].modules.contains(&"SettleOnce".to_owned()));
+    assert!(!model.groups[0].modules.contains(&"CutoffSweep".to_owned()));
 }
 
 #[test]
@@ -695,14 +862,22 @@ fn checks_added_promises_and_reports_checker_errors() {
     fs::write(
         group.join("AddedWork.tla"),
         r#"---- MODULE AddedWork ----
+EXTENDS Support
 VARIABLE x
 Init == x = 0
-Next == FALSE /\ UNCHANGED x
+Next == x # Target /\ x' = Target
 Holds == x = 0
 ====
 "#,
     )
     .expect("added spec");
+    let support = |target| {
+        fs::write(
+            group.join("Support.tla"),
+            format!("---- MODULE Support ----\nTarget == {target}\n====\n"),
+        )
+        .expect("supporting spec");
+    };
     let write_config = |deadlock| {
         fs::write(
             group.join("AddedWork.cfg"),
@@ -712,13 +887,34 @@ Holds == x = 0
     };
     let check = || run(&git, &rules, Command::Check { map: path.clone() }).expect("check");
     write_config("FALSE");
+    support(0);
     assert!(check());
-    write_config("TRUE");
-    assert!(!check());
     let catalogue = catalogue();
     let model = draft(&catalogue, &scan(&git, &rules, &base, &head), &map);
-    let (_, results) = results::load(&git, root, &catalogue, &model, &map).expect("load results");
+    let load_results = || results::load(&git, root, &catalogue, &model, &map);
+    support(1);
+    assert!(
+        load_results().is_err(),
+        "supporting spec change invalidates the result"
+    );
+    assert!(check());
+    assert_eq!(
+        load_results().expect("rerun results").1["g1/AddedWork.cfg"].exit,
+        12
+    );
+    support(0);
+    write_config("TRUE");
+    assert!(!check());
+    let mut timings = load_results().expect("failed results").2;
+    timings.insert("g1/AddedWork.cfg".to_owned(), 9.125);
+    write_json(&root.join("timings.json"), &timings).expect("mark failed run");
+    assert!(!check());
+    let (_, results, timings) = load_results().expect("load results");
     assert_eq!(results["g1/AddedWork.cfg"].exit, 11);
+    assert_ne!(
+        timings["g1/AddedWork.cfg"], 9.125,
+        "a failed run must run again"
+    );
     assert!(
         run(
             &git,
@@ -750,7 +946,7 @@ fn module_configs(name: &str, negative_control: bool) {
         .iter()
         .map(|(key, rule)| {
             let value = match rule {
-                ConstantRule::Bound(n) => Scalar::Number(*n),
+                ConstantRule::Fixed(value) => *value,
                 ConstantRule::Detected { .. } => Scalar::Bool(true),
             };
             (key.as_str(), value)
@@ -763,14 +959,10 @@ fn module_configs(name: &str, negative_control: bool) {
             effective.extend(mutation.constants.iter().map(|(k, &v)| (k.as_str(), v)));
         }
         repo.write(&c.file, &module.cfg(c, effective));
-        let verdict = results::evaluate(repo.path(), c).expect("run everystate");
+        let (verdict, seconds) = results::evaluate(repo.path(), c).expect("run everystate");
         println!(
             "{name} {}: exit {}, {:?} distinct, {:?} generated, {:.3} s",
-            c.file,
-            verdict.exit,
-            verdict.output.distinct,
-            verdict.output.generated,
-            verdict.seconds
+            c.file, verdict.exit, verdict.output.distinct, verdict.output.generated, seconds
         );
         assert_eq!(verdict.exit, exit, "{verdict:?}");
         assert_eq!(verdict.output.name.as_deref(), expected);

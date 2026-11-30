@@ -111,7 +111,7 @@ pub(super) fn render(
     map: &FvMap,
     fresh: bool,
 ) -> Result<()> {
-    let (version, results) = results::load(git, root, catalogue, model, map)?;
+    let (version, results, timings) = results::load(git, root, catalogue, model, map)?;
     let mut findings = Vec::new();
     let mut errors = Vec::new();
     let mut rows = [String::new(), String::new()];
@@ -272,7 +272,8 @@ pub(super) fn render(
     }
     md.push_str("\n## Bounds and state counts\n\nA pass covers the reachable states of the model at these bounds. Each catalogue promise has its own configuration.\n\n| Configuration | Constants | Distinct | Generated | Seconds |\n| --- | --- | --- | --- | --- |\n");
     for c in &model.configs {
-        let result = &results[&c.key()];
+        let key = c.key();
+        let result = &results[&key];
         let bounds = if c.module().starts_with("Added") {
             "See added configuration".to_owned()
         } else {
@@ -285,11 +286,12 @@ pub(super) fn render(
         let count = |n: Option<u64>| n.map_or_else(|| "—".to_owned(), |n| n.to_string());
         let _ = writeln!(
             md,
-            "| `{}` | {bounds} | {} | {} | {:.3} |",
-            c.key(),
+            "| `{key}` | {bounds} | {} | {} | {} |",
             count(result.output.distinct),
             count(result.output.generated),
-            result.seconds
+            timings
+                .get(&key)
+                .map_or_else(|| "—".to_owned(), |seconds| format!("{seconds:.3}"))
         );
     }
     md.push_str("\n## Assumptions\n\n");

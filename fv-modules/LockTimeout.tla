@@ -1,39 +1,57 @@
 ---- MODULE LockTimeout ----
-\* lock-timeout: two transactions request two locks in opposite order.
-EXTENDS Integers
+\* locking-transaction: one holder and one waiter contend for a single row lock.
 CONSTANT HasTimeout
-VARIABLE phase
-T == 1..2
-vars == <<phase>>
-Other(t) == 3 - t
+VARIABLES holder, waiter
+vars == <<holder, waiter>>
 
-Init == phase = [t \in T |-> "first"]
+Init == /\ holder = "ready" /\ waiter = "ready"
+Held == holder \in {"holding", "stalled"}
 
-\* Acquire the first lock unless the other transaction already holds it as its second.
-First(t) ==
-  /\ phase[t] = "first" /\ phase[Other(t)] # "commit"
-  /\ phase' = [phase EXCEPT ![t] = "second"]
+\* The environment can begin a transaction that acquires the lock.
+Hold ==
+  /\ holder = "ready" /\ waiter # "acquired"
+  /\ holder' = "holding"
+  /\ UNCHANGED waiter
 
-\* Acquire the second lock unless the other transaction is holding it.
-Second(t) ==
-  /\ phase[t] = "second" /\ phase[Other(t)] \notin {"second", "commit"}
-  /\ phase' = [phase EXCEPT ![t] = "commit"]
+\* A holder can stall while keeping its lock. Holding and release have no fairness.
+Stall ==
+  /\ holder = "holding"
+  /\ holder' = "stalled"
+  /\ UNCHANGED waiter
 
-\* A waiting transaction can time out, abort and release all its locks.
-Timeout(t) ==
-  /\ HasTimeout
-  /\ (phase[t] = "first" /\ phase[Other(t)] = "commit")
-     \/ (phase[t] = "second" /\ phase[Other(t)] \in {"second", "commit"})
-  /\ phase' = [phase EXCEPT ![t] = "done"]
+Release ==
+  /\ Held
+  /\ holder' = "done"
+  /\ UNCHANGED waiter
 
-\* Successful commit releases the locks.
-Commit(t) ==
-  /\ phase[t] = "commit"
-  /\ phase' = [phase EXCEPT ![t] = "done"]
+\* The waiter issues its locking statement, then acquires the lock when free.
+Request ==
+  /\ waiter = "ready"
+  /\ waiter' = "waiting"
+  /\ UNCHANGED holder
 
-Step(t) == First(t) \/ Second(t) \/ Timeout(t) \/ Commit(t)
-Next == \E t \in T: Step(t)
-Spec == Init /\ [][Next]_vars /\ (\A t \in T: WF_vars(Step(t)))
-TypeOK == phase \in [T -> {"first", "second", "commit", "done"}]
-Terminates == <>(\A t \in T: phase[t] = "done")
+Acquire ==
+  /\ waiter = "waiting" /\ ~Held
+  /\ waiter' = "acquired"
+  /\ UNCHANGED holder
+
+\* Timeout aborts the waiter and releases its resources. The holder keeps its lock.
+Timeout ==
+  /\ HasTimeout /\ waiter = "waiting" /\ Held
+  /\ waiter' = "aborted"
+  /\ UNCHANGED holder
+
+\* A successful waiter releases the row lock on commit.
+Commit ==
+  /\ waiter = "acquired"
+  /\ waiter' = "committed"
+  /\ UNCHANGED holder
+
+WaiterStep == Request \/ Acquire \/ Timeout \/ Commit
+Next == Hold \/ Stall \/ Release \/ WaiterStep
+Spec == Init /\ [][Next]_vars /\ WF_vars(WaiterStep)
+TypeOK ==
+  /\ holder \in {"ready", "holding", "stalled", "done"}
+  /\ waiter \in {"ready", "waiting", "acquired", "committed", "aborted"}
+Terminates == <>(waiter \in {"committed", "aborted"})
 ====

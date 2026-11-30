@@ -54,7 +54,7 @@ The page follows your light or dark mode. A picker in its header switches the co
 
 The findings skill needs the `ocr` CLI. See [how to read findings on the flow](docs/tutorial.md#6-read-findings-on-the-flow).
 
-The model-checking skill needs the `everystate` CLI. See the [TLA+ catalogue](references/fv-promises.md) for available checks.
+Install the `everystate` CLI with `npm install -g everystate` or `cargo install everystate`. See the [TLA+ catalogue](references/fv-promises.md) for available checks.
 
 ## Update
 

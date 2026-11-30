@@ -1,7 +1,7 @@
 ---- MODULE RmwProgress ----
 \* rmw-progress: read progress, write the increment and its ledger entry, then commit.
 EXTENDS Integers, FiniteSets
-CONSTANTS Workers, Cap, Delta, RowLock
+CONSTANTS Workers, Cap, Delta, RowLock, EnforceCap
 VARIABLES phase, seen, progress, ledger
 W == 1..Workers
 vars == <<phase, seen, progress, ledger>>
@@ -23,7 +23,7 @@ Read(w) ==
 Write(w) ==
   /\ phase[w] = "write"
   /\ ~\E v \in W: phase[v] = "commit"
-  /\ phase' = [phase EXCEPT ![w] = IF seen[w] + Delta <= Cap THEN "commit" ELSE "done"]
+  /\ phase' = [phase EXCEPT ![w] = IF ~EnforceCap \/ seen[w] + Delta <= Cap THEN "commit" ELSE "done"]
   /\ UNCHANGED <<seen, progress, ledger>>
 
 \* Make the update and the ledger entry visible together and release the lock.

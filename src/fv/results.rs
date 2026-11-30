@@ -18,6 +18,8 @@ const INSTALL: &str =
     "everystate not found: install it with npm install -g everystate or cargo install everystate";
 
 type Results = BTreeMap<String, Entry>;
+type Timings = BTreeMap<String, f64>;
+type Verdicts = BTreeMap<String, Verdict>;
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -30,7 +32,6 @@ pub(super) struct Verdict {
     pub exit: i32,
     #[serde(flatten)]
     pub output: CheckerOutput,
-    pub seconds: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,7 +118,26 @@ fn key(
             fs::read(root.join(path)).with_context(|| format!("reading {path}"))
         }
     };
-    let mut inputs = bytes(&format!("{}/{}.tla", config.group, config.module()))?;
+    let mut inputs = Vec::new();
+    if config.module().starts_with("Added") {
+        let mut specs = fs::read_dir(root.join(&config.group))?
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        specs.sort_unstable();
+        for spec in specs
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "tla") && p.is_file())
+        {
+            let name = spec.file_name().context("spec has no filename")?;
+            let content = fs::read(spec).with_context(|| format!("reading {}", spec.display()))?;
+            inputs.extend_from_slice(name.as_encoded_bytes());
+            inputs.push(0);
+            inputs.extend_from_slice(&(content.len() as u64).to_le_bytes());
+            inputs.extend(content);
+        }
+    } else {
+        inputs = bytes(&format!("{}/{}.tla", config.group, config.module()))?;
+    }
     inputs.push(0);
     inputs.extend(bytes(&config.key())?);
     inputs.push(0);
@@ -125,7 +145,7 @@ fn key(
     git.hash_object(&inputs)
 }
 
-pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<Verdict> {
+pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
     let start = Instant::now();
     let mut command = Command::new("everystate");
     command.current_dir(dir).args([
@@ -152,11 +172,13 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<Verdict> {
             loop_to: None,
             message: Some("everystate did not print a JSON result".to_owned()),
         });
-    Ok(Verdict {
-        exit: output.status.code().unwrap_or(-1),
-        output: result,
-        seconds: start.elapsed().as_secs_f64(),
-    })
+    Ok((
+        Verdict {
+            exit: output.status.code().unwrap_or(-1),
+            output: result,
+        },
+        start.elapsed().as_secs_f64(),
+    ))
 }
 
 pub(super) fn check(
@@ -168,11 +190,22 @@ pub(super) fn check(
 ) -> Result<bool> {
     let version = version()?;
     let file = root.join("results.json");
-    // Results are a cache. An older serialization can be discarded and recomputed.
+    let timing_file = root.join("timings.json");
+    // Only completed verdicts with recorded timings are reusable.
     let old: Results = read_json(&file).unwrap_or_default();
-    let mut cached: BTreeMap<_, _> = old
-        .values()
-        .map(|entry| (entry.key.clone(), entry.verdict.clone()))
+    let old_timings: Timings = read_json(&timing_file).unwrap_or_default();
+    let mut cached: BTreeMap<_, _> = model
+        .configs
+        .iter()
+        .filter_map(|config| {
+            let path = config.key();
+            let entry = old.get(&path)?;
+            let seconds = *old_timings.get(&path)?;
+            entry
+                .verdict
+                .valid_for(catalogue, map, config)
+                .then(|| (entry.key.clone(), (entry.verdict.clone(), seconds)))
+        })
         .collect();
     let files = generated(catalogue, model, map)?;
     for (path, content) in &files {
@@ -181,19 +214,24 @@ pub(super) fn check(
         fs::write(path, content)?;
     }
     let mut results = Results::new();
+    let mut timings = Timings::new();
     let mut ok = true;
     for config in &model.configs {
         let path = config.key();
         let key = key(git, root, config, &version, &files)?;
-        let verdict = if let Some(verdict) = cached.get(&key) {
+        let (verdict, seconds) = if let Some(result) = cached
+            .get(&key)
+            .filter(|(verdict, _)| verdict.valid_for(catalogue, map, config))
+        {
             println!("Reused {path}");
-            verdict.clone()
+            result.clone()
         } else {
-            let verdict = evaluate(&root.join(&config.group), config)?;
-            cached.insert(key.clone(), verdict.clone());
-            verdict
+            evaluate(&root.join(&config.group), config)?
         };
         let valid = verdict.valid_for(catalogue, map, config);
+        if valid {
+            cached.insert(key.clone(), (verdict.clone(), seconds));
+        }
         ok &= valid;
         println!(
             "{path}: exit {} ({}){}{}",
@@ -209,8 +247,10 @@ pub(super) fn check(
         if !valid && let Some(message) = &verdict.output.message {
             eprintln!("{message}");
         }
+        timings.insert(path.clone(), seconds);
         results.insert(path, Entry { key, verdict });
     }
+    write_json(&timing_file, &timings)?;
     write_json(&file, &results)?;
     println!("Wrote {}", file.display());
     Ok(ok)
@@ -222,9 +262,14 @@ pub(super) fn load(
     catalogue: &Catalogue,
     model: &Model,
     map: &FvMap,
-) -> Result<(String, BTreeMap<String, Verdict>)> {
+) -> Result<(String, Verdicts, Timings)> {
     let results: Results =
         read_json(&root.join("results.json")).context("run fv check before rendering")?;
+    let timings = match fs::read(root.join("timings.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("reading timings.json")?,
+        Err(e) if e.kind() == ErrorKind::NotFound => Timings::new(),
+        Err(e) => return Err(e).context("reading timings.json"),
+    };
     let version = version()?;
     let files = generated(catalogue, model, map)?;
     let mut by_config = BTreeMap::new();
@@ -237,7 +282,7 @@ pub(super) fn load(
             .with_context(|| format!("{path} has no current result; run fv check"))?;
         by_config.insert(path, entry.verdict.clone());
     }
-    Ok((version, by_config))
+    Ok((version, by_config, timings))
 }
 
 /// Added promises use the same TLC config keys as the catalogue. Ignore config comments.

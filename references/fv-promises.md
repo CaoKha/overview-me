@@ -41,14 +41,15 @@ Required detections are `status-settle`.
 ### Assumptions
 
 - Bounds as listed.
+- The credit is computed from the rows the status update changed, using returning() or a CTE.
 - A status recheck that skips a row also skips its credit.
 - Each settled row contributes one unit to the balance.
 
 ## CutoffSweep
 
-Check a scheduled sweep against rows with timestamps older than its cutoff.
+Check a scheduled sweep when the settlement, cutoff query and timestamp default refer to the same table.
 
-Required detections are `status-settle`, `created-at-now`, `cron-retry`.
+Required detections are `status-settle`, `cutoff-query`, `created-at-now`, `cron-retry`.
 
 ### Actions
 
@@ -92,9 +93,10 @@ Required detections are `rmw-progress`.
 
 ### Constants
 
-- `Cap = 2`
+- `Cap = 1`
 - `Delta = 1`
-- `RowLock` uses `row-lock` near `rmw-progress` on the same table and in the same symbol.
+- `EnforceCap = TRUE`
+- `RowLock` defaults to TRUE and becomes FALSE when `unlocked-rmw` is detected near `rmw-progress` on the same table and in the same symbol. `row-lock` provides positive evidence.
 - `Workers = 2`
 
 ### Promises
@@ -105,6 +107,7 @@ Required detections are `rmw-progress`.
 ### Mutations
 
 - `no-lock` sets `RowLock = FALSE` and breaks `ProgressMatchesLedger` with exit 12.
+- `no-cap` sets `EnforceCap = FALSE` and breaks `CapHeld` with exit 12.
 
 ### Assumptions
 
@@ -116,18 +119,19 @@ Required detections are `rmw-progress`.
 
 Check the caller’s charge against a nested ledger write that can fail.
 
-Required detections are `savepoint-fallback`, `ledger-insert`.
+Required detections are `transactional-ledger`.
 
 ### Actions
 
 - `Abort`. Roll back the caller’s transaction.
 - `Commit`. Publish the caller’s writes.
-- `Fallback`. Roll back a failed insert and return the original input.
+- `Fallback`. Handle a failed insert with a savepoint fallback or abort the caller.
 - `Write`. Stage the charge and nested insert, or publish the insert from an independent transaction.
 
 ### Constants
 
-- `WriteInCallerTx` uses `savepoint-fallback`.
+- `HasFallback` defaults to TRUE and becomes FALSE when `ledger-without-fallback` is detected. `savepoint-fallback` provides positive evidence.
+- `WriteInCallerTx` defaults to TRUE and becomes FALSE when `independent-ledger` is detected near `transactional-ledger` on the same table and in the same symbol. `transactional-ledger` provides positive evidence.
 
 ### Promises
 
@@ -140,29 +144,32 @@ Required detections are `savepoint-fallback`, `ledger-insert`.
 ### Assumptions
 
 - Bounds as listed.
-- The fallback returns the original input and skips the caller’s charge.
+- A savepoint fallback returns the original input and skips the caller’s charge. Without a fallback, a failed insert aborts the caller.
 - Each successful charge and ledger insert represent the same unit amount.
 
 ## LockTimeout
 
-Check termination when two transactions contend for two locks.
+Check whether a waiter terminates when two transactions contend for one lock.
 
-Required detections are `lock-timeout`.
+Required detections are `locking-transaction`.
 
 ### Actions
 
-- `Commit`. Commit and release the locks.
-- `First`. Acquire the first lock.
-- `Second`. Acquire the second lock.
-- `Timeout`. Abort a waiting transaction and release its locks.
+- `Acquire`. The waiter acquires the row lock when it is free.
+- `Commit`. The waiter commits and releases the lock.
+- `Hold`. The holder takes the row lock.
+- `Release`. The holder ends its transaction and releases the lock.
+- `Request`. The waiter requests the row lock.
+- `Stall`. The holder stalls while keeping the lock.
+- `Timeout`. Abort the waiter and release its resources.
 
 ### Constants
 
-- `HasTimeout` uses `lock-timeout`.
+- `HasTimeout` defaults to TRUE and becomes FALSE when `lock-without-timeout` is detected near `locking-transaction` on the same table and in the same symbol. `lock-timeout` provides positive evidence.
 
 ### Promises
 
-- `Terminates` (low). Both transactions eventually end. Two transactions can remain blocked indefinitely.
+- `Terminates` (low). The waiter eventually commits or aborts. A waiting transaction can remain blocked indefinitely.
 
 ### Mutations
 
@@ -170,7 +177,5 @@ Required detections are `lock-timeout`.
 
 ### Assumptions
 
-- Bounds as listed.
-- Two transactions can take the two locks in opposite order.
-- A waiting transaction can abort and release its locks on timeout.
-- Each transaction’s steps are weakly fair.
+- A holder can keep the lock for longer than callers can wait. Postgres resolves lock cycles itself.
+- The waiter’s steps are weakly fair. The holder can stall indefinitely.

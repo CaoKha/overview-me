@@ -1,6 +1,6 @@
 ---- MODULE SavepointLedger ----
-\* savepoint-fallback + ledger-insert: a nested ledger write is followed by a caller charge.
-CONSTANT WriteInCallerTx
+\* transactional-ledger: a nested ledger write is followed by a caller charge.
+CONSTANTS WriteInCallerTx, HasFallback
 VARIABLES phase, charged, ledger
 vars == <<phase, charged, ledger>>
 
@@ -13,10 +13,11 @@ Write ==
   /\ ledger' = IF WriteInCallerTx THEN ledger ELSE TRUE
   /\ UNCHANGED charged
 
-\* The nested INSERT fails and rolls back. The fallback returns the original input.
+\* The nested INSERT fails. A savepoint fallback rolls it back and returns the
+\* original input. Without the fallback, the failure aborts the caller.
 Fallback ==
   /\ phase = "nested"
-  /\ phase' = "unchanged"
+  /\ phase' = IF HasFallback THEN "unchanged" ELSE "done"
   /\ UNCHANGED <<charged, ledger>>
 
 \* Caller commit publishes any staged writes. The fallback path has none.

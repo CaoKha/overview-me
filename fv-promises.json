@@ -24,7 +24,7 @@
       },
       "anchor": "status-settle",
       "description": "Select a pending row, update its status and credit its balance.",
-      "assumptions": ["Bounds as listed.", "A status recheck that skips a row also skips its credit.", "Each settled row contributes one unit to the balance."],
+      "assumptions": ["Bounds as listed.", "The credit is computed from the rows the status update changed, using returning() or a CTE.", "A status recheck that skips a row also skips its credit.", "Each settled row contributes one unit to the balance."],
       "mutations": [
         {
           "name": "no-lock-no-recheck",
@@ -40,7 +40,7 @@
     },
     {
       "name": "CutoffSweep",
-      "triggers": ["status-settle", "created-at-now", "cron-retry"],
+      "triggers": ["status-settle", "cutoff-query", "created-at-now", "cron-retry"],
       "actions": {
         "Begin": {"patterns": ["created-at-now", "ledger-insert"], "description": "Begin the writer transaction and stage an invisible row."},
         "Commit": {"patterns": ["writer-transaction"], "description": "Make the row visible and assign its timestamp if using commit time."},
@@ -60,21 +60,22 @@
       "promises": {
         "SweepCoversCutoff": {"severity": "low", "text": "Every committed row older than a completed run’s cutoff has settled.", "impact": "A completed sweep can leave an eligible row pending."}
       },
-      "description": "Check a scheduled sweep against rows with timestamps older than its cutoff.",
+      "description": "Check a scheduled sweep when the settlement, cutoff query and timestamp default refer to the same table.",
       "assumptions": ["Bounds as listed.", "Database-side current timestamps use transaction-start time when configured.", "A retry restarts the attempt before settlement."]
     },
     {
       "name": "RmwProgress",
       "triggers": ["rmw-progress"],
       "actions": {
-        "Read": {"patterns": ["row-lock"], "description": "Read progress and optionally lock the row through commit.", "scope": "anchor"},
+        "Read": {"patterns": ["pending-read", "row-lock"], "description": "Read progress and optionally lock the row through commit.", "scope": "anchor"},
         "Write": {"patterns": ["rmw-progress", "ledger-insert"], "description": "Stage the computed value and ledger insert if the value fits under the cap."},
         "Commit": {"patterns": ["tx-boundary"], "description": "Publish the update and ledger entry together."}
       },
       "constants": {
-        "Cap": 2,
+        "Cap": 1,
         "Delta": 1,
-        "RowLock": {"patterns": ["row-lock"], "scope": "anchor"},
+        "EnforceCap": true,
+        "RowLock": {"patterns": ["row-lock"], "scope": "anchor", "absent_if": "unlocked-rmw"},
         "Workers": 2
       },
       "promises": {
@@ -89,26 +90,33 @@
           "name": "no-lock",
           "constants": {"RowLock": false},
           "breaks": "ProgressMatchesLedger"
+        },
+        {
+          "name": "no-cap",
+          "constants": {"EnforceCap": false},
+          "breaks": "CapHeld"
         }
       ]
     },
     {
       "name": "SavepointLedger",
-      "triggers": ["savepoint-fallback", "ledger-insert"],
+      "triggers": ["transactional-ledger"],
       "actions": {
         "Write": {"patterns": ["ledger-insert", "balance-add"], "description": "Stage the charge and nested insert, or publish the insert from an independent transaction."},
-        "Fallback": {"patterns": ["savepoint-fallback"], "description": "Roll back a failed insert and return the original input."},
+        "Fallback": {"patterns": ["savepoint-fallback"], "description": "Handle a failed insert with a savepoint fallback or abort the caller."},
         "Commit": {"patterns": ["tx-boundary"], "description": "Publish the caller’s writes."},
         "Abort": {"patterns": [], "description": "Roll back the caller’s transaction."}
       },
       "constants": {
-        "WriteInCallerTx": {"patterns": ["savepoint-fallback"]}
+        "HasFallback": {"patterns": ["savepoint-fallback"], "absent_if": "ledger-without-fallback"},
+        "WriteInCallerTx": {"patterns": ["transactional-ledger"], "scope": "anchor", "absent_if": "independent-ledger"}
       },
       "promises": {
         "RowIffCharged": {"severity": "critical", "text": "The ledger entry and charge appear together.", "impact": "A ledger entry can be committed without its charge."}
       },
+      "anchor": "transactional-ledger",
       "description": "Check the caller’s charge against a nested ledger write that can fail.",
-      "assumptions": ["Bounds as listed.", "The fallback returns the original input and skips the caller’s charge.", "Each successful charge and ledger insert represent the same unit amount."],
+      "assumptions": ["Bounds as listed.", "A savepoint fallback returns the original input and skips the caller’s charge. Without a fallback, a failed insert aborts the caller.", "Each successful charge and ledger insert represent the same unit amount."],
       "mutations": [
         {
           "name": "outside-caller-tx",
@@ -119,21 +127,25 @@
     },
     {
       "name": "LockTimeout",
-      "triggers": ["lock-timeout"],
+      "triggers": ["locking-transaction"],
       "actions": {
-        "First": {"patterns": ["row-lock"], "description": "Acquire the first lock."},
-        "Second": {"patterns": ["row-lock"], "description": "Acquire the second lock."},
-        "Timeout": {"patterns": ["lock-timeout"], "description": "Abort a waiting transaction and release its locks."},
-        "Commit": {"patterns": ["tx-boundary"], "description": "Commit and release the locks."}
+        "Hold": {"patterns": ["locking-transaction"], "description": "The holder takes the row lock."},
+        "Stall": {"patterns": [], "description": "The holder stalls while keeping the lock."},
+        "Release": {"patterns": ["tx-boundary"], "description": "The holder ends its transaction and releases the lock."},
+        "Request": {"patterns": ["locking-transaction"], "description": "The waiter requests the row lock."},
+        "Acquire": {"patterns": ["locking-transaction"], "description": "The waiter acquires the row lock when it is free."},
+        "Timeout": {"patterns": ["lock-timeout"], "description": "Abort the waiter and release its resources."},
+        "Commit": {"patterns": ["tx-boundary"], "description": "The waiter commits and releases the lock."}
       },
       "constants": {
-        "HasTimeout": {"patterns": ["lock-timeout"]}
+        "HasTimeout": {"patterns": ["lock-timeout"], "scope": "anchor", "absent_if": "lock-without-timeout"}
       },
       "promises": {
-        "Terminates": {"severity": "low", "text": "Both transactions eventually end.", "impact": "Two transactions can remain blocked indefinitely.", "property": true}
+        "Terminates": {"severity": "low", "text": "The waiter eventually commits or aborts.", "impact": "A waiting transaction can remain blocked indefinitely.", "property": true}
       },
-      "description": "Check termination when two transactions contend for two locks.",
-      "assumptions": ["Bounds as listed.", "Two transactions can take the two locks in opposite order.", "A waiting transaction can abort and release its locks on timeout.", "Each transaction’s steps are weakly fair."],
+      "anchor": "locking-transaction",
+      "description": "Check whether a waiter terminates when two transactions contend for one lock.",
+      "assumptions": ["A holder can keep the lock for longer than callers can wait. Postgres resolves lock cycles itself.", "The waiter’s steps are weakly fair. The holder can stall indefinitely."],
       "mutations": [
         {
           "name": "no-timeout",

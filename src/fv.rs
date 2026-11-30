@@ -262,7 +262,7 @@ impl Evidence {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ConstantRule {
-    Bound(u32),
+    Fixed(Scalar),
     Detected {
         #[serde(flatten)]
         evidence: Evidence,
@@ -302,7 +302,7 @@ impl Catalogue {
                     evidence,
                     absent_if,
                 } => Some((evidence, absent_if)),
-                ConstantRule::Bound(_) => None,
+                ConstantRule::Fixed(_) => None,
             });
             let ids = module
                 .triggers
@@ -365,7 +365,7 @@ impl Catalogue {
             text.push_str("\n### Constants\n\n");
             for (name, rule) in &module.constants {
                 match rule {
-                    ConstantRule::Bound(value) => {
+                    ConstantRule::Fixed(value) => {
                         let _ = writeln!(text, "- `{name} = {value}`");
                     }
                     ConstantRule::Detected {
@@ -712,6 +712,19 @@ fn draft<'a>(catalogue: &'a Catalogue, scan: &detect::Scan, map: &FvMap) -> Mode
             {
                 continue;
             }
+            if module.name == "CutoffSweep"
+                && !detections.iter().any(|settle| {
+                    settle.pattern == "status-settle"
+                        && settle.table.is_some()
+                        && ["cutoff-query", "created-at-now"].iter().all(|pattern| {
+                            detections
+                                .iter()
+                                .any(|h| h.pattern == *pattern && h.table == settle.table)
+                        })
+                })
+            {
+                continue;
+            }
             group.modules.push(module.name.clone());
             model.configs.extend(module.configs(&id));
             let anchors: Vec<_> = detections
@@ -734,7 +747,7 @@ fn draft<'a>(catalogue: &'a Catalogue, scan: &detect::Scan, map: &FvMap) -> Mode
             }
             for (name, rule) in &module.constants {
                 let value = match rule {
-                    ConstantRule::Bound(value) => Scalar::Number(*value),
+                    ConstantRule::Fixed(value) => *value,
                     ConstantRule::Detected {
                         evidence: rule,
                         absent_if,

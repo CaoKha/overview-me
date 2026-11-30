@@ -24,6 +24,12 @@ const DERIVED_IDS: &[&str] = &[
     "separate-settle-tx", // the status update and credit have different detected scopes
     "settle-tx-unknown",  // transaction sharing depends on the caller
     "writer-transaction", // a transaction boundary around a ledger insert symbol
+    "unlocked-rmw",
+    "locking-transaction",
+    "lock-without-timeout",
+    "transactional-ledger",
+    "independent-ledger",
+    "ledger-without-fallback",
 ];
 
 #[derive(Deserialize)]
@@ -110,9 +116,8 @@ pub(super) struct Detection {
 impl Detection {
     pub(super) fn at_anchor(&self, anchor: &Self) -> bool {
         self.cite.path == anchor.cite.path
-            && self.symbol.is_some()
             && self.symbol == anchor.symbol
-            && self.byte <= anchor.byte
+            && (self.byte == anchor.byte || (self.symbol.is_some() && self.byte < anchor.byte))
             && self.table == anchor.table
     }
 }
@@ -244,6 +249,7 @@ fn scan_file(
         hits: Vec::new(),
     };
     let mut scoped_transactions = BTreeSet::new();
+    let mut explicit_transactions = BTreeSet::new();
     for id in [
         "tx-boundary",
         "lock-timeout",
@@ -259,6 +265,9 @@ fn scan_file(
                 file.add(id, hit.start(), m.name("table").map(|t| t.as_str()));
                 if id == "tx-boundary" && m.name("scoped").is_some() {
                     scoped_transactions.insert(hit.start());
+                }
+                if id == "tx-boundary" && m.name("explicit").is_some() {
+                    explicit_transactions.insert(hit.start());
                 }
             }
         }
@@ -297,21 +306,28 @@ fn scan_file(
                     })
             })?;
             // A transaction combinator passed as an argument wraps the enclosing call.
-            let span = call
-                .parent()
-                .filter(|n| n.kind() == "arguments")
-                .and_then(|n| n.parent())
-                .filter(|n| n.kind() == "call_expression")
-                .unwrap_or(call);
-            Some((span.byte_range(), scoped_transactions.contains(&h.byte)))
+            let span = if explicit_transactions.contains(&h.byte) {
+                call
+            } else {
+                call.parent()
+                    .filter(|n| n.kind() == "arguments")
+                    .and_then(|n| n.parent())
+                    .filter(|n| n.kind() == "call_expression")
+                    .unwrap_or(call)
+            };
+            Some((
+                span.byte_range(),
+                scoped_transactions.contains(&h.byte),
+                h.byte,
+            ))
         })
         .collect();
     let tx_at = |byte| {
         transactions
             .iter()
-            .filter(|(span, _)| span.contains(&byte))
+            .filter(|(span, _, _)| span.contains(&byte))
             // A scoped helper uses an enclosing transaction if there is one.
-            .min_by_key(|(span, scoped)| (*scoped, span.len()))
+            .min_by_key(|(span, scoped, _)| (*scoped, span.len()))
     };
     let arguments = |call: Node<'_>| {
         call.child_by_field_name("arguments")
@@ -325,37 +341,96 @@ fn scan_file(
             Some((call.id(), (call, byte, m.name("table")?.as_str())))
         })
         .collect();
+    let mut reads = Vec::new();
     let mut unlocked_reads = Vec::new();
     for &(call, byte, table) in from.values() {
         file.add("pending-read", byte, Some(table));
         let chain = std::iter::successors(Some(call), |&n| outer_call(n));
-        if std::iter::successors(inner_call(call), |&n| inner_call(n))
+        if !std::iter::successors(inner_call(call), |&n| inner_call(n))
             .any(|n| method(n, source) == Some("select"))
-            && chain.clone().any(|n| {
-                method(n, source) == Some("where") && patterns.pending.is_match(arguments(n))
-            })
-            && !chain.clone().any(|n| method(n, source) == Some("for"))
-            && chain
-                .last()
-                .and_then(|n| n.parent())
+        {
+            continue;
+        }
+        let has_for = chain.clone().any(|n| method(n, source) == Some("for"));
+        let enclosing = chain.clone().last().and_then(|n| n.parent());
+        // A query saved for later execution can have a lock added at the use site.
+        let unlocked = !has_for
+            && !enclosing.is_some_and(|n| {
+                matches!(n.kind(), "variable_declarator" | "assignment_expression")
+            });
+        reads.push((byte, table, file.symbol(byte), unlocked));
+        if chain
+            .clone()
+            .any(|n| method(n, source) == Some("where") && patterns.pending.is_match(arguments(n)))
+            && !has_for
+            && enclosing
                 .is_some_and(|n| matches!(n.kind(), "await_expression" | "yield_expression"))
         {
             unlocked_reads.push((byte, table, file.symbol(byte)));
         }
     }
-    for m in patterns
-        .matches("row-lock", &masked)
-        .filter_map(|m| m.get(0))
-    {
-        let l = file.line(m.start());
-        let table = method_call(root, m.start())
-            .and_then(inner_call)
+    for (byte, call) in patterns.matches("row-lock", &masked).filter_map(|m| {
+        let byte = m.get(0)?.start();
+        Some((byte, method_call(root, byte)?))
+    }) {
+        let l = file.line(byte);
+        let table = inner_call(call)
             .into_iter()
             .flat_map(|call| std::iter::successors(Some(call), |&n| inner_call(n)))
             .find_map(|n| from.get(&n.id()))
             .filter(|(_, at, _)| l.saturating_sub(file.line(*at)) <= 10)
             .map(|&(_, _, table)| table);
-        file.add("row-lock", m.start(), table);
+        file.add("row-lock", byte, table);
+        if let Some(tx) = tx_at(byte) {
+            let has_timeout = file.hits.iter().any(|h| {
+                h.pattern == "lock-timeout"
+                    && tx_at(h.byte) == Some(tx)
+                    && (h.byte < byte
+                        || transactions
+                            .iter()
+                            .any(|(span, _, at)| *at == h.byte && span.contains(&byte)))
+            });
+            file.add("locking-transaction", byte, table);
+            if !has_timeout {
+                file.add("lock-without-timeout", byte, table);
+            }
+        }
+    }
+    let ledger_writes: Vec<_> = file
+        .hits
+        .iter()
+        .filter(|h| h.pattern == "ledger-insert")
+        .cloned()
+        .collect();
+    for insert in ledger_writes {
+        let Some(symbol) = insert.symbol.filter(|s| tx_symbols.contains(s)) else {
+            continue;
+        };
+        let table = insert.table.as_deref();
+        file.add("transactional-ledger", insert.byte, table);
+        // An explicit transaction nested in the caller, or separate from its charge, can commit on its own.
+        if let Some(tx) = tx_at(insert.byte)
+            && explicit_transactions.contains(&tx.2)
+            && transactions.iter().any(|other| {
+                other != tx
+                    && !other.1
+                    && (other.0.contains(&insert.byte)
+                        || file.hits.iter().any(|h| {
+                            h.pattern == "balance-add"
+                                && h.symbol == Some(symbol)
+                                && tx_at(h.byte) == Some(other)
+                        }))
+            })
+        {
+            file.add("independent-ledger", insert.byte, table);
+        }
+        if !file
+            .hits
+            .iter()
+            .any(|h| h.pattern == "savepoint-fallback" && h.symbol == Some(symbol))
+        {
+            file.add("ledger-without-fallback", insert.byte, table);
+        }
     }
     for m in patterns.matches("rmw-progress", &masked) {
         let (Some(hit), Some(table)) = (m.get(0), m.name("table")) else {
@@ -370,6 +445,25 @@ fn scan_file(
         let byte = hit.start();
         let table = table.as_str();
         let symbol = file.symbol(byte);
+        let tx = tx_at(byte);
+        if let Some((_, _, _, unlocked)) = reads
+            .iter()
+            .copied()
+            .filter(|&(at, read_table, read_symbol, _)| {
+                at < byte
+                    && read_table == table
+                    && read_symbol == symbol
+                    && symbol.is_some()
+                    && tx.is_some()
+                    && tx_at(at) == tx
+            })
+            .max_by_key(|&(at, _, _, _)| at)
+        {
+            file.add_hit("rmw-progress", byte, Some(table), symbol);
+            if unlocked {
+                file.add_hit("unlocked-rmw", byte, Some(table), symbol);
+            }
+        }
         let locked = symbol.is_some()
             && file.hits.iter().any(|h| {
                 h.pattern == "row-lock"
@@ -377,9 +471,6 @@ fn scan_file(
                     && h.symbol == symbol
                     && h.table.as_deref() == Some(table)
             });
-        if locked {
-            file.add_hit("rmw-progress", byte, Some(table), symbol);
-        }
         if symbol.is_none()
             || patterns
                 .matches("status-settle", arguments(set))
@@ -399,11 +490,10 @@ fn scan_file(
         if credits.is_empty() {
             continue;
         }
-        let tx = tx_at(byte);
         let mut credit_transactions = credits.iter().map(|h| tx_at(h.byte));
         let separate = credit_transactions.clone().any(|credit_tx| {
             // Distinct scoped helpers can use the same caller transaction.
-            tx != credit_tx && !matches!((tx, credit_tx), (Some((_, true)), Some((_, true))))
+            tx != credit_tx && !matches!((tx, credit_tx), (Some((_, true, _)), Some((_, true, _))))
         });
         let tx_pattern = if separate {
             "separate-settle-tx"
@@ -567,7 +657,10 @@ pub(super) fn scan(
     let now = tables_with(&["created-at-now"]);
     for file in files.values_mut() {
         file.hits.retain(|h| match h.pattern.as_str() {
-            "ledger-insert" => h.table.as_ref().is_some_and(|t| ledgers.contains(t)),
+            "ledger-insert"
+            | "transactional-ledger"
+            | "independent-ledger"
+            | "ledger-without-fallback" => h.table.as_ref().is_some_and(|t| ledgers.contains(t)),
             "created-at-now" => h.table.as_ref().is_some_and(|t| cutoffs.contains(t)),
             "cutoff-query" => h.table.as_ref().is_some_and(|t| now.contains(t)),
             _ => true,
@@ -596,12 +689,20 @@ pub(super) fn scan(
         .filter_map(|h| {
             let mut h = h.clone();
             match h.pattern.as_str() {
-                "balance-add" | "pending-read" | "unlocked-settle" | "writer-transaction"
-                | "same-settle-tx" | "separate-settle-tx" | "settle-tx-unknown" => {
+                "balance-add"
+                | "pending-read"
+                | "unlocked-settle"
+                | "writer-transaction"
+                | "same-settle-tx"
+                | "separate-settle-tx"
+                | "settle-tx-unknown"
+                | "unlocked-rmw"
+                | "lock-without-timeout"
+                | "independent-ledger"
+                | "ledger-without-fallback" => {
                     return None;
                 }
                 "cron-job" | "effect-retry" => h.pattern = "cron-retry".to_owned(),
-                "cutoff-query" => h.pattern = "created-at-now".to_owned(),
                 _ => {}
             }
             Some(h)
