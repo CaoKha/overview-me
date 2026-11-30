@@ -408,6 +408,14 @@ pub(super) fn render(
             .find(|r| r.group == group && r.promise == promise && &r.trace == id)
     };
     for (i, r) in map.replays.iter().enumerate() {
+        // A replay from before trace ids matches nothing.
+        if r.trace.is_empty() {
+            println!(
+                "stale replay ignored: {} in {} has no trace id",
+                r.promise, r.group
+            );
+            continue;
+        }
         let same =
             |o: &&super::Replay| o.group == r.group && o.promise == r.promise && o.trace == r.trace;
         ensure!(
@@ -736,7 +744,7 @@ pub(super) fn render(
     for group in &ignored {
         let _ = writeln!(
             md,
-            "\n**Model error in {group}:** switching every guard off breaks no promise."
+            "\n**No verdict for {group}'s passes:** no guards-off run broke a promise. Either the effects ignore the guards (a model error) or a guards-off run stopped at a limit."
         );
     }
     if !errors.is_empty() || !refuted.is_empty() {

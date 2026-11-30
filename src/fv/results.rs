@@ -361,7 +361,7 @@ pub(super) fn check(git: &Git, root: &Path, configs: &[Config]) -> Result<bool> 
     println!("Wrote {}", file.display());
     for group in guards_ignored(configs, |c| results.get(&c.key()).map(|e| &e.verdict)) {
         println!(
-            "{group}: model error: switching every guard off breaks no promise; the effects must depend on the guards"
+            "{group}: no guards-off run broke a promise, so its passes have no verdict: the effects must depend on the guards, or a guards-off run stopped at a limit"
         );
         ok = false;
     }
