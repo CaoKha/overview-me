@@ -16,6 +16,7 @@ The steps are those of pr-overview. Read `<root>/skills/pr-overview/SKILL.md` fi
 1. **Find the base.** This replaces pr-overview step 1.
    - By default the base is `git rev-parse HEAD`, so the page shows only uncommitted work. If there is no commit yet, say so and stop.
    - If the user asks to include the branch's commits too ("everything on this branch", "my commits and my changes"), take the `base` that `overview-me base` prints instead.
+   - If `base` prints `local`, tell the user it selected the pushed PR head because their local HEAD differs and that the overview uses the local snapshot. If they asked for local commits alone, follow pr-overview from step 2 with `extract --head <local>`.
    - Run `git status --porcelain --untracked-files=all`. If it is empty, nothing is uncommitted: say so, suggest the pr-overview skill for the branch's commits, and stop.
 2. **Snapshot the working tree.** Run `overview-me snapshot`. It prints `<head>`, a commit that holds HEAD plus every uncommitted and untracked file. It does not touch the branch, the index or the files. The same files always give the same sha, so a second run with no new edits reuses the map.
 3. **Do pr-overview steps 2 to 9**, with these changes:

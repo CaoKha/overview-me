@@ -17,6 +17,8 @@ use crate::git::Git;
 pub struct Change {
     pub base: String,
     pub head: String,
+    /// The checked-out HEAD when an inferred PR's pushed head was selected.
+    pub local: Option<String>,
     /// `pr`, `branch` or `uncommitted`.
     pub mode: &'static str,
     pub pr: Option<u64>,
@@ -90,24 +92,35 @@ pub fn resolve(git: &Git, pr: Option<&str>) -> Result<Change> {
             let base_ref = v["baseRefName"]
                 .as_str()
                 .context("gh gave no baseRefName")?;
-            let head_oid = v["headRefOid"].as_str().unwrap_or_default().to_owned();
+            let head_oid = v["headRefOid"].as_str().unwrap_or_default();
             let number = v["number"].as_u64();
-            if pr.is_some() && head_oid != head_now {
-                // Not checked out: fetch the PR head and its base, and leave the files alone.
-                let n = number.context("gh gave no PR number")?;
-                git.run(&[
-                    "fetch",
-                    "--quiet",
-                    "origin",
-                    "--end-of-options",
-                    base_ref,
-                    &format!("pull/{n}/head"),
-                ])?;
-                (git.rev(&head_oid)?, remote_or_local(git, base_ref)?, number)
+            let fetched_head = if head_oid != head_now {
+                // Fetch the PR head and its base without touching the files.
+                let fetched = (|| {
+                    let n = number.context("gh gave no PR number")?;
+                    git.run(&[
+                        "fetch",
+                        "--quiet",
+                        "origin",
+                        "--end-of-options",
+                        base_ref,
+                        &format!("pull/{n}/head"),
+                    ])?;
+                    git.rev(head_oid)
+                })();
+                match fetched {
+                    Ok(head) => Some(head),
+                    Err(err) if pr.is_some() => return Err(err),
+                    Err(_) => None,
+                }
             } else {
+                None
+            };
+            let head = fetched_head.unwrap_or_else(|| {
                 let _ = git.run(&["fetch", "--quiet", "origin", "--end-of-options", base_ref]);
-                (head_now.clone(), remote_or_local(git, base_ref)?, number)
-            }
+                head_now.clone()
+            });
+            (head, remote_or_local(git, base_ref)?, number)
         }
         None => (head_now.clone(), default_branch(git)?, None),
     };
@@ -122,9 +135,11 @@ pub fn resolve(git: &Git, pr: Option<&str>) -> Result<Change> {
             mode = "uncommitted";
         }
     }
+    let local = (pr.is_none() && head != head_now).then_some(head_now);
     Ok(Change {
         base,
         head,
+        local,
         mode,
         pr: number,
         against,
@@ -143,6 +158,9 @@ pub fn run(git: &Git, pr: Option<&str>) -> Result<()> {
     println!("against {}", c.against);
     if let Some(n) = c.pr {
         println!("pr {n}");
+    }
+    if let Some(local) = c.local {
+        println!("local {local}");
     }
     if c.mode == "uncommitted" {
         println!(

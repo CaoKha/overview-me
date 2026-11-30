@@ -25,6 +25,7 @@ The CLI does the mechanical work. It finds the base, drafts the map, draws the B
 ## Steps
 
 1. **Find the change.** Run `overview-me base [<PR number or link>]`. Pass a PR only when the user names one. It prints `base`, `head`, `mode` and, for a PR, `pr`. A PR that is not checked out is fetched, never checked out.
+   - If `base` prints `local`, tell the user the map uses the pushed PR head because their local HEAD differs, or pass `--head <local>` to `extract` if they asked to map local commits.
    - `mode uncommitted`: the work is not committed. Tell the user, and follow `<root>/skills/change-overview/SKILL.md` instead.
    - If it fails, or the user names another base (for example the PR below a stacked PR), use the base the user gives, or ask.
 2. **Draft the map.** Run `overview-me extract --base <base> --head <head> [--spec <spec file>]`. It writes the draft map to `<store>/<head>.json` and prints:

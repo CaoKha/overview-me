@@ -28,6 +28,7 @@ Read `<root>/skills/pr-overview/SKILL.md` first. Its terms and writing rules app
 ## Steps
 
 1. **Map the change.** Follow pr-overview steps 1 to 3: find the base and head, draft the map, label it, and run `overview-me validate <map>` until it prints `ok`. For uncommitted work, follow change-overview steps 1 and 2 instead of pr-overview step 1: `<head>` is the commit `overview-me snapshot` prints. If the map for this head already validates, reuse it.
+   If `base` prints `local` and you map the PR, tell the user the map uses the pushed PR head because their local HEAD differs.
 2. **Check OCR.** Run `ocr --version`. If `ocr` is missing, tell the user it installs with `npm install -g @alibaba-group/open-code-review`, and stop. Do not install it without asking.
 3. **Review in delegate mode.** Write the review file `<store>/<head>.ocr.json`.
      1. Run `ocr delegate preview --format json --from <base> --to <head>`. It lists `reviewable_files` and the `merge_base`.
