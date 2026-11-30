@@ -84,9 +84,10 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    and set `OVERVIEW_ME_FV_MEMORY_MB` to at most half of it, for example
    `OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check <map>`; `fv check` stops a run past that cap.
    Run everystate only through `fv check`, never directly.
-6. **Render and fill.** Run the printed `fv render`. Fill each trace slot with one paragraph in the
-   code's words, and each outcome slot with the concrete worst outcome in this codebase. A slot
-   never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite)
+6. **Render and fill.** Run the printed `fv render`. For each finding, fill the story slot with one
+   paragraph in the code's words that cites `path:line`, the outcome slot with the worst realistic
+   outcome in this codebase, and the fix slot with a fix to consider (or why none is needed); read
+   the code before proposing one, and never apply it. A slot never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite)
    for anything your fills assume that the code does not show.
 7. **Show and hand off.** Run the printed `overview-me page` command as
    `<root>/references/show-page.md` describes. Give the page, what was checked, the bounds and state
