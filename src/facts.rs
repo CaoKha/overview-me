@@ -1,6 +1,6 @@
 //! Deterministic facts about `base...head`: changed hunks outside tests, split at symbol boundaries.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -246,43 +246,77 @@ fn parse_diff(raw: &[u8]) -> Vec<FileDiff> {
     files
 }
 
-/// Zero-context hunk ranges in head coordinates. A deletion-only hunk has no head lines.
-pub(crate) fn changed_head_lines(
-    git: &Git,
-    previous: &str,
-    head: &str,
-) -> Result<BTreeMap<String, Vec<std::ops::Range<usize>>>> {
-    let diff = git.run_bytes(&[
-        "diff",
-        "-U0",
+const DIFF_FLAGS: &[&str] = &[
+    "diff",
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--find-renames",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+/// Zero-context changes for checking or carrying citations between heads.
+pub(crate) struct HeadChanges(Vec<FileDiff>);
+
+impl HeadChanges {
+    pub(crate) fn path_at_head<'a>(&'a self, path: &'a str) -> Option<&'a str> {
+        match self.0.iter().find(|f| f.old_path == path) {
+            Some(f) if f.deleted || f.bad_path => None,
+            Some(f) => Some(&f.path),
+            None => Some(path),
+        }
+    }
+
+    pub(crate) fn changed(&self, path: &str, line: usize) -> bool {
+        self.0.iter().any(|f| {
+            f.path == path
+                && (f.deleted
+                    || f.binary
+                    || f.hunks.iter().any(|h| {
+                        let start = h.new_start as usize;
+                        (start..start + h.new_count as usize).contains(&line)
+                    }))
+        })
+    }
+
+    pub(crate) fn carry(&self, path: &mut String, line: &mut usize) -> bool {
+        let Some(f) = self.0.iter().find(|f| &f.old_path == path) else {
+            return false;
+        };
+        if f.deleted || f.binary || f.bad_path || f.submodule {
+            return true;
+        }
+        let mut shifted = *line;
+        for h in &f.hunks {
+            let start = h.old_start as usize;
+            let removed = h.lines.iter().filter(|l| l.starts_with('-')).count();
+            if *line < start || (removed == 0 && *line == start) {
+                break;
+            }
+            if *line < start + removed {
+                return true;
+            }
+            shifted = shifted - removed + h.new_count as usize;
+        }
+        path.clone_from(&f.path);
+        *line = shifted;
+        false
+    }
+}
+
+pub(crate) fn changed_head_lines(git: &Git, previous: &str, head: &str) -> Result<HeadChanges> {
+    let mut args = DIFF_FLAGS.to_vec();
+    args.extend([
         "--diff-algorithm=myers",
         "--no-indent-heuristic",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--find-renames",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
         "--end-of-options",
         previous,
         head,
         "--",
-    ])?;
-    Ok(parse_diff(&diff)
-        .into_iter()
-        .filter(|f| !f.deleted && !f.bad_path)
-        .map(|f| {
-            let ranges = f
-                .hunks
-                .into_iter()
-                .map(|h| {
-                    let start = h.new_start as usize;
-                    start..start + h.new_count as usize
-                })
-                .collect();
-            (f.path, ranges)
-        })
-        .collect())
+    ]);
+    Ok(HeadChanges(parse_diff(&git.run_bytes(&args)?)))
 }
 
 /// `@@ -a,b +c,d @@` → `(a, c, d)`; a missing count is 1.
@@ -456,20 +490,20 @@ pub fn changes_in(
     head: &str,
     path: Option<&str>,
 ) -> Result<Changes> {
+    changes_in_with(git, rules, base, head, path, |_, _, _, _| Ok(()))
+}
+
+pub(crate) fn changes_in_with(
+    git: &Git,
+    rules: &Rules,
+    base: &str,
+    head: &str,
+    path: Option<&str>,
+    mut observe: impl FnMut(&str, &str, &Parsed, &tree_sitter::Tree) -> Result<()>,
+) -> Result<Changes> {
     let range = format!("{base}...{head}");
-    let mut args = vec![
-        "diff",
-        "-U0",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--find-renames",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        "--end-of-options",
-        &range,
-        "--",
-    ];
+    let mut args = DIFF_FLAGS.to_vec();
+    args.extend(["--end-of-options", &range, "--"]);
     let literal = path.map(|p| format!(":(literal){p}"));
     if let Some(p) = &literal {
         args.push(p);
@@ -545,7 +579,12 @@ pub fn changes_in(
         let source = git
             .show(head, &f.path)
             .with_context(|| format!("reading {} at {head}", f.path))?;
-        let parsed = symbols::parse(&f.path, &source)?;
+        let parsed = symbols::parse_with_tree(&f.path, &source)?
+            .map(|(parsed, tree)| {
+                observe(&f.path, &source, &parsed, &tree)?;
+                Ok::<_, anyhow::Error>(parsed)
+            })
+            .transpose()?;
         let lines: Vec<&str> = source.lines().collect();
         if from_tests {
             f.hunks = vec![Hunk {
@@ -624,7 +663,7 @@ pub fn changes_in(
 }
 
 /// Which of `paths` have the `diff` attribute unset.
-fn generated_paths(git: &Git, paths: &[&str]) -> Result<HashSet<String>> {
+pub(crate) fn generated_paths(git: &Git, paths: &[&str]) -> Result<HashSet<String>> {
     if paths.is_empty() {
         return Ok(HashSet::new());
     }

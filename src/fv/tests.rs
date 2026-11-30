@@ -1,8 +1,8 @@
 use super::*;
-use crate::testutil::TempRepo;
+use crate::testutil::{TempRepo, check_generated, check_schema};
 
 fn catalogue() -> Catalogue {
-    Catalogue::load().expect("catalogue parses")
+    Catalogue::load(&detect::Patterns::load().expect("rules")).expect("catalogue parses")
 }
 
 fn checker_present() -> bool {
@@ -25,7 +25,8 @@ fn fixture(tag: &str) -> (TempRepo, String, String) {
     let repo = TempRepo::new(tag);
     repo.write(
         "src/schema.ts",
-        r#"export const charges = pgTable('charges', {
+        r#"const app = pgSchema('app')
+export const charges = app.table('charges', {
   createdAt: timestamp('created_at', { withTimezone: true })
     .defaultNow(),
   requestKey: text('request_key').unique(),
@@ -43,9 +44,11 @@ export function settleCharges(cutoff: Date) {
       .where(and(eq(charges.status, 'pending'), lt(charges.createdAt, cutoff)))
       .for("update")
     for (const row of rows) {
-      await tx.update(charges)
-        .set({ status: 'settled' })
+      const status = 'settled'
+      const changeStatus = () => tx.update(charges)
+        .set({ status, updatedAt: new Date() })
         .where(and(eq(charges.id, row.id), eq(charges.status, 'pending')))
+      await changeStatus()
       await tx.update(wallets).set({ balance: add(wallets.balance, row.amount) })
     }
   })
@@ -87,66 +90,149 @@ export const schedule = cronJob(() =>
 
 #[test]
 fn schema_file_is_up_to_date() {
-    let generated = serde_json::to_string_pretty(&schemars::schema_for!(FvMap))
-        .expect("schema serializes")
-        + "\n";
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/fv-map.schema.json");
-    if std::env::var_os("UPDATE_SCHEMA").is_some() {
-        fs::write(path, &generated).expect("write FV schema");
-    }
-    assert_eq!(
-        fs::read_to_string(path).unwrap_or_default(),
-        generated,
-        "FV schema is stale: run UPDATE_SCHEMA=1 cargo test fv::tests::schema_file_is_up_to_date"
-    );
+    check_schema::<FvMap>("schema/fv-map.schema.json");
 }
 
 #[test]
-fn extracts_groups_at_head_and_marks_only_the_changed_action_stale() {
+fn catalogue_documentation_and_modules_are_up_to_date() {
+    let catalogue = catalogue();
+    for module in &catalogue.modules {
+        assert!(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fv-modules")
+                .join(format!("{}.tla", module.name))
+                .is_file()
+        );
+        assert!(
+            module
+                .tla()
+                .expect("embedded module")
+                .starts_with(&format!("---- MODULE {} ----", module.name))
+        );
+    }
+    check_generated("references/fv-promises.md", &catalogue.documentation());
+}
+
+#[test]
+fn catalogue_rejects_unknown_rules_and_mutation_targets() {
+    let patterns = detect::Patterns::load().expect("rules");
+    let mut catalogue = catalogue();
+    let module = &mut catalogue.modules[0];
+    module.triggers.push("unknown-rule".to_owned());
+    assert!(
+        catalogue
+            .validate(&patterns)
+            .expect_err("unknown rule")
+            .to_string()
+            .contains("unknown FV rule")
+    );
+    catalogue.modules[0].triggers.pop();
+    let mutation = &mut catalogue.modules[0].mutations[0];
+    let target = std::mem::replace(&mut mutation.breaks, "UnknownPromise".to_owned());
+    assert!(
+        catalogue
+            .validate(&patterns)
+            .expect_err("unknown promise")
+            .to_string()
+            .contains("breaks unknown promise")
+    );
+    let mutation = &mut catalogue.modules[0].mutations[0];
+    mutation.breaks = target;
+    mutation
+        .constants
+        .insert("UnknownConstant".to_owned(), Scalar::Bool(false));
+    assert!(
+        catalogue
+            .validate(&patterns)
+            .expect_err("unknown constant")
+            .to_string()
+            .contains("changes unknown constant")
+    );
+}
+
+fn scan(git: &Git, rules: &Rules, base: &str, head: &str) -> detect::Scan {
+    detect::scan(
+        git,
+        rules,
+        base,
+        head,
+        &detect::Patterns::load().expect("patterns"),
+    )
+    .expect("scan")
+}
+
+fn cite(hit: &str, scan: &detect::Scan) -> Cite {
+    scan.evidence
+        .iter()
+        .find(|h| h.pattern == hit)
+        .expect("detection")
+        .cite
+        .clone()
+}
+
+#[test]
+fn carries_model_edits_and_only_marks_changed_citations_stale() {
+    if !checker_present() {
+        return;
+    }
     let (repo, base, head) = fixture("fv-stale");
     let git = Git::new(repo.path());
     let rules = Rules::load(None).expect("rules");
-    let first = extract(&git, &rules, &base, &head, None, true).expect("extract");
-    let map: FvMap = read_json(&first).expect("map");
-    assert_eq!(
-        map.groups[0].files,
-        [
-            "src/job.ts",
-            "src/schema.ts",
-            "src/worker.ts",
-            "src/writer.ts"
-        ]
+    let first = extract(&git, &rules, &base, &head, None, false).expect("extract");
+    let mut map: FvMap = read_json(&first).expect("map");
+    let original_scan = scan(&git, &rules, &base, &head);
+    let retry = cite("effect-retry", &original_scan);
+    let lock = cite("row-lock", &original_scan);
+    let assumption = |cite| Assumption {
+        text: "The code follows the modeled path.".to_owned(),
+        cite,
+        stale: false,
+    };
+    let adjustment = |cite| Override {
+        value: true,
+        reason: "Reviewed against the code.".to_owned(),
+        cite,
+        stale: false,
+    };
+    map.assumptions
+        .extend([assumption(retry.clone()), assumption(lock.clone())]);
+    map.overrides
+        .insert("g1/SettleOnce/RowLock".to_owned(), adjustment(lock.clone()));
+    map.overrides.insert(
+        "g1/CutoffSweep/CreatedAtIsTxStart".to_owned(),
+        adjustment(retry),
     );
-    assert_eq!(
-        map.groups[0].modules,
-        ["SettleOnce", "CutoffSweep", "RmwProgress"]
-    );
-    assert!(map.groups[1].modules.is_empty());
-    assert_eq!(map.groups[2].modules, ["LockTimeout"]);
+    write_json(&first, &map).expect("save edits");
 
     let job = git.show(&head, "src/job.ts").expect("job");
     repo.write("src/job.ts", &job.replace("times: 1", "times: 2"));
-    let next = repo.commit("change a cited line");
-    let new = extract(&git, &rules, &base, &next, Some(&head), false).expect("update");
-    let map: FvMap = read_json(&new).expect("map");
-    let stale: Vec<_> = map
-        .actions
-        .iter()
-        .filter(|a| a.stale)
-        .map(|a| (a.module.as_str(), a.name.as_str()))
-        .collect();
-    assert_eq!(stale, [("CutoffSweep", "Retry")]);
-    let scan = scan_map(&git, &rules, &map).expect("scan source");
-    let errors = validate(
-        &git,
-        new.parent().expect("map directory"),
-        &catalogue(),
-        &scan,
-        &map,
-    )
-    .expect("validation");
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("CutoffSweep.Retry has stale citations"));
+    let worker = git.show(&head, "src/worker.ts").expect("worker");
+    repo.write(
+        "src/worker.ts",
+        &format!("// Shift unchanged citations.\n{worker}"),
+    );
+    repo.write("first.ts", "export const first = () => 0\n");
+    let next = repo.commit("change one cited line and shift another");
+    let path = extract(&git, &rules, &base, &next, Some(&head), false).expect("update");
+    let updated: FvMap = read_json(&path).expect("map at new head");
+    assert_eq!(updated.head, next);
+    assert!(updated.overrides["g2/CutoffSweep/CreatedAtIsTxStart"].stale);
+    assert!(updated.assumptions[0].stale);
+    assert!(!updated.overrides["g2/SettleOnce/RowLock"].stale);
+    assert!(!updated.assumptions[1].stale);
+    assert_eq!(updated.assumptions[1].cite.line, lock.line + 1);
+    assert_eq!(read_json::<FvMap>(&first).expect("old map"), map);
+    let catalogue = catalogue();
+    let model = draft(&catalogue, &scan(&git, &rules, &base, &next), &updated);
+    let errors =
+        validate(&git, path.parent().expect("directory"), &model, &updated).expect("validate");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors[0]
+            .contains("override g2/CutoffSweep/CreatedAtIsTxStart has stale citation src/job.ts:")
+    );
+    assert!(errors[1].contains("assumption 1 has stale citation src/job.ts:"));
+    assert!(!run(&git, &rules, Command::Validate { map: path }).expect("validate command"));
 }
 
 #[test]
@@ -170,7 +256,7 @@ fn locks_and_status_conditions_stay_in_their_own_statements() {
     );
     let head = repo.commit("queries");
     let git = Git::new(repo.path());
-    let scan = detect::scan(&git, &Rules::load(None).expect("rules"), &base, &head).expect("scan");
+    let scan = scan(&git, &Rules::load(None).expect("rules"), &base, &head);
     let hits = &scan.facts.detections;
     assert_eq!(hits.len(), 2, "{hits:?}");
     assert_eq!(hits[0].pattern, "row-lock");
@@ -181,54 +267,119 @@ fn locks_and_status_conditions_stay_in_their_own_statements() {
 }
 
 #[test]
-fn keeps_model_edits_and_binds_overrides_to_generated_configs() {
+fn groups_only_through_locked_or_settled_tables_and_skips_generated_files() {
+    let repo = TempRepo::new("fv-groups");
+    repo.write(".gitattributes", "generated.ts -diff\n");
+    let base = repo.commit("attributes");
+    repo.write(
+        "one.ts",
+        "export const one = () => { db.select().from(readOnly); db.insert(insertOnly); }\n",
+    );
+    repo.write(
+        "two.ts",
+        "export const two = () => { db.select().from(readOnly); db.insert(insertOnly); }\n",
+    );
+    repo.write(
+        "locked.ts",
+        "export const locked = () => db.select().from(tracked).for('update')\n",
+    );
+    repo.write(
+        "reader.ts",
+        "export const reader = () => db.select().from(tracked)\n",
+    );
+    repo.write(
+        "writer.ts",
+        "export const writer = () => db.insert(tracked)\n",
+    );
+    repo.write(
+        "generated.ts",
+        "export const generated = () => withTxLockTimeout()\n",
+    );
+    let head = repo.commit("queries");
+    let git = Git::new(repo.path());
+    let scan = scan(&git, &Rules::load(None).expect("rules"), &base, &head);
+    assert_eq!(
+        scan.facts.groups,
+        [
+            vec!["locked.ts", "reader.ts", "writer.ts"],
+            vec!["one.ts"],
+            vec!["two.ts"]
+        ]
+    );
+}
+
+#[test]
+fn recognizes_pg_table_and_distinguishes_separate_transactions_in_one_symbol() {
+    let repo = TempRepo::new("fv-separate-tx");
+    repo.write("schema.ts", "export const records = pgTable('records', { createdAt: timestamp('created_at').defaultNow() })\n");
+    let base = repo.commit("schema");
+    repo.write(
+        "worker.ts",
+        r#"export async function worker(cutoff) {
+  await postgres.transaction(tx => tx.update(records)
+    .set({ status: 'settled' }).where(eq(records.status, 'pending')))
+  await postgres.transaction(tx => tx.update(totals).set({ amount: add(1) }))
+  db.select().from(records).where(lt(records.createdAt, cutoff))
+}
+"#,
+    );
+    let head = repo.commit("worker");
+    let git = Git::new(repo.path());
+    let scan = scan(&git, &Rules::load(None).expect("rules"), &base, &head);
+    assert_eq!(cite("created-at-now", &scan).path, "schema.ts");
+    assert_eq!(cite("status-settle", &scan).symbol, "worker");
+    assert_eq!(cite("separate-settle-tx", &scan).symbol, "worker");
+    assert!(scan.evidence.iter().all(|h| h.pattern != "same-settle-tx"));
+}
+
+#[test]
+fn applies_overrides_at_check_and_rejects_invalid_citations() {
+    if !checker_present() {
+        return;
+    }
     let (repo, base, head) = fixture("fv-overrides");
     let git = Git::new(repo.path());
     let rules = Rules::load(None).expect("rules");
     let path = extract(&git, &rules, &base, &head, None, false).expect("extract");
     let root = path.parent().expect("map directory");
     let mut map: FvMap = read_json(&path).expect("map");
-    let cite = map
-        .actions
-        .iter()
-        .find(|a| a.module == "SettleOnce" && a.name == "Read")
-        .expect("read action")
-        .cites[0]
-        .clone();
-    let mut adjustment = Override {
-        value: Scalar::Bool(false),
-        reason: "The trace models the read without the lock.".to_owned(),
-        cite,
-    };
-    let idx = map
-        .constants
-        .iter()
-        .position(|c| c.module == "SettleOnce" && c.name == "RowLock")
-        .expect("row lock");
-    map.constants[idx].adjustment = Some(adjustment.clone());
+    let scan = scan(&git, &rules, &base, &head);
+    let key = "g1/SettleOnce/SameTx";
+    map.overrides.insert(
+        key.to_owned(),
+        Override {
+            value: false,
+            reason: "The credit commits separately.".to_owned(),
+            cite: cite("status-settle", &scan),
+            stale: false,
+        },
+    );
     write_json(&path, &map).expect("save override");
-
-    let scan = scan_map(&git, &rules, &map).expect("scan");
-    let catalogue = catalogue();
-    let problems = || validate(&git, root, &catalogue, &scan, &map).expect("validate");
-    assert_eq!(
-        problems(),
-        ["g1/SettleOnce.cfg differs from the catalogue; run fv extract to regenerate"]
-    );
-    let bytes = fs::read(&path).expect("map bytes");
-    extract(&git, &rules, &base, &head, None, false).expect("regenerate");
-    assert_eq!(fs::read(&path).expect("kept map"), bytes);
-    assert!(problems().is_empty());
+    let cfg = root.join("g1/SettleOnce.BalanceMatchesSettled.cfg");
+    assert!(!cfg.exists(), "extract leaves config generation to check");
+    assert!(run(&git, &rules, Command::Validate { map: path.clone() }).expect("validate"));
+    assert!(run(&git, &rules, Command::Check { map: path.clone() }).expect("check"));
     assert!(
-        fs::read_to_string(root.join("g1/SettleOnce.cfg"))
-            .expect("main cfg")
-            .contains("RowLock = FALSE")
+        fs::read_to_string(&cfg)
+            .expect("config")
+            .contains("SameTx = FALSE")
     );
+    let catalogue = catalogue();
+    let model = draft(&catalogue, &scan, &map);
+    let (_, verdicts) = results::load(&git, root, &catalogue, &model, &map).expect("load results");
+    assert_eq!(verdicts["g1/SettleOnce.BalanceMatchesSettled.cfg"].exit, 12);
+    assert_eq!(verdicts["g1/SettleOnce.SettledOnce.cfg"].exit, 0);
 
+    let adjustment = map.overrides.get_mut(key).expect("override");
+    adjustment.value = true;
+    assert!(
+        results::load(&git, root, &catalogue, &model, &map).is_err(),
+        "edited inputs require fresh results"
+    );
+    let adjustment = map.overrides.get_mut(key).expect("override");
     adjustment.reason.clear();
     adjustment.cite.line = usize::MAX;
-    map.constants[idx].adjustment = Some(adjustment);
-    let errors = validate(&git, root, &catalogue, &scan, &map).expect("validate");
+    let errors = validate(&git, root, &model, &map).expect("validate");
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors.iter().any(|e| e.contains("override needs a reason")));
     assert!(errors.iter().any(|e| e.contains("does not exist at head")));
@@ -242,17 +393,36 @@ fn end_to_end_is_deterministic_and_renders_without_a_change_map() {
     let (repo, base, head) = fixture("fv-e2e");
     let git = Git::new(repo.path());
     let rules = Rules::load(None).expect("rules");
-    let draft = || extract(&git, &rules, &base, &head, None, true).expect("extract");
-    let path = draft();
+    let extract_fresh = || extract(&git, &rules, &base, &head, None, true).expect("extract");
+    let path = extract_fresh();
     let root = path.parent().expect("map directory");
     let map: FvMap = read_json(&path).expect("map");
+    let catalogue = catalogue();
+    let scan = scan(&git, &rules, &base, &head);
+    let model = draft(&catalogue, &scan, &map);
+    assert_eq!(
+        model.groups[0].files,
+        [
+            "src/job.ts",
+            "src/schema.ts",
+            "src/worker.ts",
+            "src/writer.ts"
+        ]
+    );
+    assert_eq!(
+        model.groups[0].modules,
+        ["SettleOnce", "CutoffSweep", "RmwProgress"]
+    );
+    assert!(model.groups[1].modules.is_empty());
+    assert_eq!(model.groups[2].modules, ["LockTimeout"]);
+    assert_eq!(model.constants["g1/SettleOnce/SameTx"], Scalar::Bool(true));
     let results_file = root.join("results.json");
     let check = || {
         assert!(run(&git, &rules, Command::Validate { map: path.clone() }).expect("validate"));
         assert!(run(&git, &rules, Command::Check { map: path.clone() }).expect("check"));
     };
     let contents = || {
-        let mut files: Vec<_> = generated(&catalogue(), &map)
+        let mut files: Vec<_> = generated(&catalogue, &model, &map)
             .expect("generated")
             .into_keys()
             .collect();
@@ -278,22 +448,27 @@ fn end_to_end_is_deterministic_and_renders_without_a_change_map() {
     check();
     assert_eq!(fs::read(&results_file).expect("cached bytes"), cached);
     fs::remove_file(&results_file).expect("force an independent checker run");
-    assert_eq!(draft(), path);
+    assert_eq!(extract_fresh(), path);
     check();
     assert_eq!(contents(), files);
     assert_eq!(deterministic_results(), normalized);
 
-    let (_, verdicts) = results::Results::load(&git, root, &map).expect("current results");
-    assert_eq!(verdicts["g1/SettleOnce.cfg"].exit, 0);
-    assert_eq!(verdicts["g1/RmwProgress.cfg"].exit, 0);
+    let (_, verdicts) =
+        results::load(&git, root, &catalogue, &model, &map).expect("current results");
+    assert_eq!(verdicts["g1/SettleOnce.SettledOnce.cfg"].exit, 0);
+    assert_eq!(verdicts["g1/SettleOnce.BalanceMatchesSettled.cfg"].exit, 0);
+    assert_eq!(verdicts["g1/RmwProgress.ProgressMatchesLedger.cfg"].exit, 0);
     assert_eq!(verdicts["g1/SettleOnce.no-lock-no-recheck.cfg"].exit, 12);
-    assert_eq!(verdicts["g1/CutoffSweep.cfg"].exit, 12);
+    assert_eq!(verdicts["g1/CutoffSweep.SweepCoversCutoff.cfg"].exit, 12);
     assert_eq!(
-        verdicts["g1/CutoffSweep.cfg"].output.name.as_deref(),
+        verdicts["g1/CutoffSweep.SweepCoversCutoff.cfg"]
+            .output
+            .name
+            .as_deref(),
         Some("SweepCoversCutoff")
     );
     assert_eq!(
-        verdicts["g1/CutoffSweep.cfg"]
+        verdicts["g1/CutoffSweep.SweepCoversCutoff.cfg"]
             .output
             .trace
             .as_ref()
@@ -318,15 +493,27 @@ fn end_to_end_is_deterministic_and_renders_without_a_change_map() {
     assert!(md.contains("| SweepCoversCutoff | CutoffSweep | g1 | violation | low |"));
     assert!(md.contains("| BalanceMatchesSettled | SettleOnce | g1 | pass | critical |"));
     assert!(md.contains("Group g2 skipped"));
-    assert!(md.contains("trace story 1"));
-    assert!(md.contains("assumption 1"));
+    assert!(md.contains("| Step | Action | Code at head | Variables changed |"));
+    assert!(md.contains("| 1 | Initial state | — |"));
+    assert!(md.lines().any(|l| l.contains("| Begin |")
+        && l.contains("src/schema.ts:")
+        && l.contains("src/writer.ts:")
+        && l.contains("`phase`")));
+    assert!(
+        md.lines()
+            .any(|l| l.contains("| Tick | — | `clock` `0` → `1` |"))
+    );
+    assert!(md.contains("read this table in one paragraph"));
+    assert!(md.contains("A completed sweep can leave an eligible row pending."));
+    assert!(md.contains("Two transactions can take the two locks in opposite order."));
+    assert_eq!(md.matches(crate::render::SLOT).count(), 2);
     assert!(render(false).is_err(), "do not overwrite prose");
     assert!(render(true).expect("explicit regeneration"));
     assert!(!git.map_path(&head).expect("change map path").exists());
     let filled = md
         .lines()
         .map(|l| {
-            if l.contains("<!-- fill:") {
+            if l.contains(crate::render::SLOT) {
                 "   Reviewed against the cited code."
             } else {
                 l
@@ -336,11 +523,9 @@ fn end_to_end_is_deterministic_and_renders_without_a_change_map() {
         .join("\n");
     fs::write(&report, filled).expect("fill report slots");
     let html = crate::page::run(&git, &report, None, false, &[]).expect("render standalone HTML");
-    assert!(
-        fs::read_to_string(html)
-            .expect("HTML")
-            .contains(&format!("{head}:src/worker.ts"))
-    );
+    let html = fs::read_to_string(html).expect("HTML");
+    assert!(html.contains(&format!("{head}:src/worker.ts")));
+    assert!(html.contains("\n| Step | Action | Code at head | Variables changed |\n"));
 }
 
 #[test]
@@ -357,14 +542,13 @@ fn checks_added_promises_and_reports_checker_errors() {
     let path = extract(&git, &rules, &base, &head, None, false).expect("extract");
     let root = path.parent().expect("map directory");
     let group = root.join("g1");
-    fs::create_dir(&group).expect("create group");
+    assert!(group.is_dir());
     let mut map: FvMap = read_json(&path).expect("map");
-    map.promises.push(Promise {
+    map.added.push(Promise {
         name: "Holds".to_owned(),
         module: "AddedWork".to_owned(),
         group: "g1".to_owned(),
         severity: Severity::Low,
-        source: Source::Added,
     });
     write_json(&path, &map).expect("save added promise");
     fs::write(
@@ -390,7 +574,9 @@ Holds == x = 0
     assert!(check());
     write_config("TRUE");
     assert!(!check());
-    let (_, results) = results::Results::load(&git, root, &map).expect("load results");
+    let catalogue = catalogue();
+    let model = draft(&catalogue, &scan(&git, &rules, &base, &head), &map);
+    let (_, results) = results::load(&git, root, &catalogue, &model, &map).expect("load results");
     assert_eq!(results["g1/AddedWork.cfg"].exit, 11);
     assert!(
         run(
@@ -424,14 +610,18 @@ fn module_configs(name: &str, negative_control: bool) {
         .map(|(key, rule)| {
             let value = match rule {
                 ConstantRule::Bound(n) => Scalar::Number(*n),
-                ConstantRule::Pattern(_) => Scalar::Bool(true),
+                ConstantRule::Detected { .. } => Scalar::Bool(true),
             };
             (key.as_str(), value)
         })
         .collect();
 
     let run = |c: &Config, constants: &BTreeMap<&str, Scalar>, exit, expected: Option<&str>| {
-        repo.write(&c.file, &module.cfg(c, constants));
+        let mut effective = constants.clone();
+        if let Some(mutation) = c.mutation {
+            effective.extend(mutation.constants.iter().map(|(k, &v)| (k.as_str(), v)));
+        }
+        repo.write(&c.file, &module.cfg(c, effective));
         let verdict = results::evaluate(repo.path(), c).expect("run everystate");
         println!(
             "{name} {}: exit {}, {:?} distinct, {:?} generated, {:.3} s",
@@ -447,21 +637,24 @@ fn module_configs(name: &str, negative_control: bool) {
     };
     for c in module.configs("g1") {
         let expected = c
-            .breaks
-            .as_deref()
+            .mutation
+            .map(|m| m.breaks.as_str())
             .or(negative_control.then_some("SweepCoversCutoff"));
         run(
             &c,
             &constants,
-            c.expect.unwrap_or(if negative_control { 12 } else { 0 }),
+            c.mutation
+                .map_or(if negative_control { 12 } else { 0 }, |m| {
+                    module.expected_exit(&m.breaks)
+                }),
             expected,
         );
     }
     if negative_control {
         constants.insert("CreatedAtIsTxStart", Scalar::Bool(false));
         let c = Config {
-            file: format!("{name}.commit-time.cfg"),
-            ..module.configs("g1").remove(0)
+            file: format!("{name}.SweepCoversCutoff.cfg"),
+            ..module.configs("g1").next().expect("main config")
         };
         run(&c, &constants, 0, None);
     }

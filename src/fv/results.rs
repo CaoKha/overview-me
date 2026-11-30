@@ -4,24 +4,25 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Config, FvMap, Kind, configs, read_json, write_json};
+use super::{Catalogue, Config, FvMap, Model, generated, read_json, write_json};
 use crate::git::Git;
 
 const INSTALL: &str =
     "everystate not found: install it with npm install -g everystate or cargo install everystate";
 
+type Results = BTreeMap<String, Entry>;
+
 #[derive(Serialize, Deserialize)]
-pub(super) struct Results {
-    pub version: String,
-    // Identical inputs in different groups can share a hash. Keep an entry for every config.
-    entries: BTreeMap<String, BTreeMap<String, Verdict>>,
+struct Entry {
+    key: String,
+    verdict: Verdict,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,11 +49,11 @@ pub(super) struct CheckerOutput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct TraceStep {
     pub action: Option<String>,
-    state: Value,
+    pub state: Value,
 }
 
 impl Verdict {
-    pub fn valid_for(&self, map: &FvMap, config: &Config) -> bool {
+    pub fn valid_for(&self, catalogue: &Catalogue, map: &FvMap, config: &Config) -> bool {
         if self.output.distinct.is_none() || self.output.generated.is_none() {
             return false;
         }
@@ -61,52 +62,67 @@ impl Verdict {
             self.output.status.as_str(),
             self.output.name.as_deref(),
         ) {
-            (0, "ok", None) => config.kind == Kind::Main,
+            (0, "ok", None) => config.mutation.is_none(),
             (12, "invariant", Some(name)) | (13, "liveness", Some(name)) => {
                 if name == "TypeOK" || self.output.trace.as_ref().is_none_or(Vec::is_empty) {
                     return false;
                 }
-                if config.kind == Kind::Mutation {
-                    config.expect == Some(self.exit) && config.breaks.as_deref() == Some(name)
-                } else {
-                    map.promises.iter().any(|p| {
-                        p.name == name && p.module == config.module() && p.group == config.group
-                    })
+                if let Some(promise) = config.promise() {
+                    return promise == name
+                        && catalogue
+                            .module(config.module())
+                            .is_ok_and(|module| self.exit == module.expected_exit(promise));
                 }
+                map.added.iter().any(|p| {
+                    p.name == name && p.module == config.module() && p.group == config.group
+                })
             }
             _ => false,
         }
     }
 }
 
-fn invoke(mut command: Command) -> Result<Output> {
-    match command.output() {
-        Err(e) if e.kind() == ErrorKind::NotFound => bail!("{INSTALL}"),
-        out => out.context("running everystate"),
+fn checker_error(e: std::io::Error) -> anyhow::Error {
+    if e.kind() == ErrorKind::NotFound {
+        anyhow::anyhow!(INSTALL)
+    } else {
+        anyhow::Error::from(e).context("running everystate")
     }
 }
 
-fn version() -> Result<Option<String>> {
-    let output = match Command::new("everystate").arg("--version").output() {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        out => out.context("running everystate --version")?,
-    };
+pub(super) fn version() -> Result<String> {
+    let output = Command::new("everystate")
+        .arg("--version")
+        .output()
+        .map_err(checker_error)?;
     ensure!(
         output.status.success(),
         "everystate --version failed: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    Ok(Some(String::from_utf8(output.stdout)?))
+    Ok(String::from_utf8(output.stdout)?)
 }
 
-fn key(git: &Git, root: &Path, config: &Config, version: &str) -> Result<String> {
-    let dir = root.join(&config.group);
-    let mut bytes = fs::read(dir.join(format!("{}.tla", config.module())))?;
-    bytes.push(0);
-    bytes.extend(fs::read(dir.join(&config.file))?);
-    bytes.push(0);
-    bytes.extend_from_slice(version.as_bytes());
-    git.hash_object(&bytes)
+fn key(
+    git: &Git,
+    root: &Path,
+    config: &Config,
+    version: &str,
+    files: &BTreeMap<String, String>,
+) -> Result<String> {
+    let bytes = |path: &str| {
+        if let Some(content) = files.get(path) {
+            Ok(content.as_bytes().to_vec())
+        } else {
+            fs::read(root.join(path)).with_context(|| format!("reading {path}"))
+        }
+    };
+    let mut inputs = bytes(&format!("{}/{}.tla", config.group, config.module()))?;
+    inputs.push(0);
+    inputs.extend(bytes(&config.key())?);
+    inputs.push(0);
+    inputs.extend_from_slice(version.as_bytes());
+    git.hash_object(&inputs)
 }
 
 pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<Verdict> {
@@ -120,7 +136,7 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<Verdict> {
         &config.file,
         &format!("{}.tla", config.module()),
     ]);
-    let output = invoke(command)?;
+    let output = command.output().map_err(checker_error)?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let result = stdout
         .trim_end()
@@ -143,37 +159,41 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<Verdict> {
     })
 }
 
-pub(super) fn check(git: &Git, root: &Path, map: &FvMap) -> Result<bool> {
-    let Some(version) = version()? else {
-        eprintln!("{INSTALL}");
-        return Ok(false);
-    };
+pub(super) fn check(
+    git: &Git,
+    root: &Path,
+    catalogue: &Catalogue,
+    model: &Model,
+    map: &FvMap,
+) -> Result<bool> {
+    let version = version()?;
     let file = root.join("results.json");
-    let old: Option<Results> = if file.exists() {
-        Some(read_json(&file)?)
-    } else {
-        None
-    };
-    let mut results = Results {
-        version,
-        entries: BTreeMap::new(),
-    };
+    // Results are a cache. An older serialization can be discarded and recomputed.
+    let old: Results = read_json(&file).unwrap_or_default();
+    let mut cached: BTreeMap<_, _> = old
+        .values()
+        .map(|entry| (entry.key.clone(), entry.verdict.clone()))
+        .collect();
+    let files = generated(catalogue, model, map)?;
+    for (path, content) in &files {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().context("generated file has no parent")?)?;
+        fs::write(path, content)?;
+    }
+    let mut results = Results::new();
     let mut ok = true;
-    for config in configs(map) {
+    for config in &model.configs {
         let path = config.key();
-        let key = key(git, root, &config, &results.version)?;
-        let cached = results
-            .entries
-            .get(&key)
-            .or_else(|| old.as_ref()?.entries.get(&key))
-            .and_then(|group| group.values().next());
-        let verdict = if let Some(verdict) = cached {
+        let key = key(git, root, config, &version, &files)?;
+        let verdict = if let Some(verdict) = cached.get(&key) {
             println!("Reused {path}");
             verdict.clone()
         } else {
-            evaluate(&root.join(&config.group), &config)?
+            let verdict = evaluate(&root.join(&config.group), config)?;
+            cached.insert(key.clone(), verdict.clone());
+            verdict
         };
-        let valid = verdict.valid_for(map, &config);
+        let valid = verdict.valid_for(catalogue, map, config);
         ok &= valid;
         println!(
             "{path}: exit {} ({}){}{}",
@@ -189,38 +209,35 @@ pub(super) fn check(git: &Git, root: &Path, map: &FvMap) -> Result<bool> {
         if !valid && let Some(message) = &verdict.output.message {
             eprintln!("{message}");
         }
-        results
-            .entries
-            .entry(key)
-            .or_default()
-            .insert(path, verdict);
+        results.insert(path, Entry { key, verdict });
     }
     write_json(&file, &results)?;
     println!("Wrote {}", file.display());
     Ok(ok)
 }
 
-impl Results {
-    pub fn load(
-        git: &Git,
-        root: &Path,
-        map: &FvMap,
-    ) -> Result<(String, BTreeMap<String, Verdict>)> {
-        let results: Self =
-            read_json(&root.join("results.json")).context("run fv check before rendering")?;
-        let mut by_config = BTreeMap::new();
-        for config in configs(map) {
-            let path = config.key();
-            let key = key(git, root, &config, &results.version)?;
-            let verdict = results
-                .entries
-                .get(&key)
-                .and_then(|bucket| bucket.get(&path))
-                .with_context(|| format!("{path} has no current result; run fv check"))?;
-            by_config.insert(path, verdict.clone());
-        }
-        Ok((results.version, by_config))
+pub(super) fn load(
+    git: &Git,
+    root: &Path,
+    catalogue: &Catalogue,
+    model: &Model,
+    map: &FvMap,
+) -> Result<(String, BTreeMap<String, Verdict>)> {
+    let results: Results =
+        read_json(&root.join("results.json")).context("run fv check before rendering")?;
+    let version = version()?;
+    let files = generated(catalogue, model, map)?;
+    let mut by_config = BTreeMap::new();
+    for config in &model.configs {
+        let path = config.key();
+        let key = key(git, root, config, &version, &files)?;
+        let entry = results
+            .get(&path)
+            .filter(|entry| entry.key == key)
+            .with_context(|| format!("{path} has no current result; run fv check"))?;
+        by_config.insert(path, entry.verdict.clone());
     }
+    Ok((version, by_config))
 }
 
 /// Added promises use the same TLC config keys as the catalogue. Ignore config comments.

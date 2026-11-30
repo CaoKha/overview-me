@@ -1,6 +1,6 @@
 ---- MODULE CutoffSweep ----
-\* status-settle + created-at-now + cron-retry: sweep pending rows older than a cutoff.
-EXTENDS Integers, FiniteSets
+\* status-settle + created-at-now + cron-job + effect-retry: sweep pending rows older than a cutoff.
+EXTENDS Integers
 CONSTANTS Txs, Runs, MaxClock, Retries, CreatedAtIsTxStart
 VARIABLES phase, createdAt, clock, run, sweep, cutoff, selected, covered, attempts
 T == 1..Txs
@@ -18,18 +18,12 @@ Init ==
   /\ covered = {}
   /\ attempts = 0
 
-\* Snapshot transaction-start time for the database default.
+\* Begin the writer transaction and stage its invisible row with the database default.
 Begin(t) ==
   /\ phase[t] = "new"
-  /\ phase' = [phase EXCEPT ![t] = "begun"]
+  /\ phase' = [phase EXCEPT ![t] = "inserted"]
   /\ createdAt' = IF CreatedAtIsTxStart THEN [createdAt EXCEPT ![t] = clock] ELSE createdAt
   /\ UNCHANGED <<clock, run, sweep, cutoff, selected, covered, attempts>>
-
-\* INSERT creates a row that is still invisible to the sweeper.
-Insert(t) ==
-  /\ phase[t] = "begun"
-  /\ phase' = [phase EXCEPT ![t] = "inserted"]
-  /\ UNCHANGED <<createdAt, clock, run, sweep, cutoff, selected, covered, attempts>>
 
 \* Make the inserted row visible and assign a timestamp if using commit time.
 Commit(t) ==
@@ -58,18 +52,12 @@ Select ==
   /\ sweep' = "settle"
   /\ UNCHANGED <<phase, createdAt, clock, run, cutoff, covered, attempts>>
 
-\* Settle the selected rows.
+\* Settle the selected rows and record completion of this run.
 Settle ==
   /\ sweep = "settle"
   /\ covered' = covered \cup selected
-  /\ sweep' = "done"
-  /\ UNCHANGED <<phase, createdAt, clock, run, cutoff, selected, attempts>>
-
-\* Record a completed run and allow the next scheduled run.
-Done ==
-  /\ sweep = "done"
   /\ run' = run + 1 /\ sweep' = "cut" /\ selected' = {} /\ attempts' = 0
-  /\ UNCHANGED <<phase, createdAt, clock, cutoff, covered>>
+  /\ UNCHANGED <<phase, createdAt, clock, cutoff>>
 
 \* A failed attempt before settlement goes back to the start of the job.
 Retry ==
@@ -77,13 +65,13 @@ Retry ==
   /\ sweep' = "cut" /\ attempts' = attempts + 1 /\ selected' = {}
   /\ UNCHANGED <<phase, createdAt, clock, run, cutoff, covered>>
 
-Next == (\E t \in T: Begin(t) \/ Insert(t) \/ Commit(t)) \/ Tick \/ Cut \/ Select \/ Settle \/ Done \/ Retry
+Next == (\E t \in T: Begin(t) \/ Commit(t)) \/ Tick \/ Cut \/ Select \/ Settle \/ Retry
 Spec == Init /\ [][Next]_vars
 TypeOK ==
-  /\ phase \in [T -> {"new", "begun", "inserted", "committed"}]
+  /\ phase \in [T -> {"new", "inserted", "committed"}]
   /\ createdAt \in [T -> 0..MaxClock]
   /\ clock \in 0..MaxClock /\ run \in 1..(Runs + 1)
-  /\ sweep \in {"cut", "select", "settle", "done"}
+  /\ sweep \in {"cut", "select", "settle"}
   /\ cutoff \in [R -> 0..MaxClock]
   /\ selected \subseteq T /\ covered \subseteq T /\ attempts \in 0..Retries
 SweepCoversCutoff ==

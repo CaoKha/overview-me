@@ -1,11 +1,11 @@
 ---- MODULE LockTimeout ----
 \* lock-timeout: two transactions request two locks in opposite order.
-EXTENDS Integers, FiniteSets
-CONSTANTS HasTimeout, Txs
+EXTENDS Integers
+CONSTANT HasTimeout
 VARIABLE phase
-T == 1..Txs
+T == 1..2
 vars == <<phase>>
-Other(t) == Txs + 1 - t
+Other(t) == 3 - t
 
 Init == phase = [t \in T |-> "first"]
 

@@ -1,7 +1,7 @@
 ---- MODULE SettleOnce ----
 \* status-settle: select a pending row, update it and its balance, then commit.
 EXTENDS Integers, FiniteSets
-CONSTANTS Workers, Rows, RowLock, StatusRecheck
+CONSTANTS Workers, Rows, RowLock, StatusRecheck, SameTx
 VARIABLES phase, picked, applies, settled, balance
 W == 1..Workers
 R == 1..Rows
@@ -30,7 +30,7 @@ Read(w) ==
   /\ phase' = [phase EXCEPT ![w] = "settle"]
   /\ UNCHANGED <<applies, settled, balance>>
 
-\* Stage the update and the matching unit of balance, rechecking status under the write lock.
+\* Stage the status update, rechecking status under the write lock.
 Settle(w) ==
   /\ phase[w] = "settle"
   /\ ~Held(w, picked[w])
@@ -38,18 +38,31 @@ Settle(w) ==
   /\ phase' = [phase EXCEPT ![w] = "commit"]
   /\ UNCHANGED <<picked, settled, balance>>
 
-\* Publish both writes together and release the lock.
+\* Publish the status and release the lock. A shared transaction publishes both writes.
 Commit(w) ==
   /\ phase[w] = "commit"
-  /\ phase' = [phase EXCEPT ![w] = "done"]
+  /\ phase' = [phase EXCEPT ![w] = IF applies[w] /\ ~SameTx THEN "credit" ELSE "done"]
   /\ settled' = IF applies[w] THEN [settled EXCEPT ![picked[w]] = @ + 1] ELSE settled
-  /\ balance' = IF applies[w] THEN balance + 1 ELSE balance
+  /\ balance' = IF applies[w] /\ SameTx THEN balance + 1 ELSE balance
   /\ UNCHANGED <<picked, applies>>
 
-Next == \E w \in W: Read(w) \/ Settle(w) \/ Commit(w)
+\* A separate transaction commits the credit after the status is already visible.
+Credit(w) ==
+  /\ phase[w] = "credit"
+  /\ phase' = [phase EXCEPT ![w] = "done"]
+  /\ balance' = balance + 1
+  /\ UNCHANGED <<picked, applies, settled>>
+
+\* A failure after the first commit leaves the status visible without the credit.
+Fail(w) ==
+  /\ phase[w] = "credit"
+  /\ phase' = [phase EXCEPT ![w] = "done"]
+  /\ UNCHANGED <<picked, applies, settled, balance>>
+
+Next == \E w \in W: Read(w) \/ Settle(w) \/ Commit(w) \/ Credit(w) \/ Fail(w)
 Spec == Init /\ [][Next]_vars
 TypeOK ==
-  /\ phase \in [W -> {"read", "settle", "commit", "done"}]
+  /\ phase \in [W -> {"read", "settle", "commit", "credit", "done"}]
   /\ picked \in [W -> 0..Rows]
   /\ applies \in [W -> BOOLEAN]
   /\ settled \in [R -> 0..Workers]

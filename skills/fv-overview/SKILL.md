@@ -5,51 +5,37 @@ description: Model-check the concurrency design of a pushed PR with the fixed TL
 
 # PR model check
 
-The CLI reads the PR, detects patterns, copies fixed TLA+ modules, writes their configs, and runs
-everystate. You fill the prose slots in the report. The catalogue fixes the action boundaries,
-promises and severity.
+The CLI detects patterns in the PR, generates and checks the fixed models, and renders the verdicts,
+bounds, assumptions and counterexamples. You check whether the model fits the code and fill the
+report's prose slots.
 
 `<root>` is the overview-me plugin root, two levels above this SKILL.md. Read
-`<root>/references/cli.md` for the CLI setup and `<root>/skills/pr-overview/SKILL.md` for its terms and
-writing rules. Use `<root>/references/fv-promises.md` to read the checks and their assumptions.
+`<root>/references/cli.md` for CLI setup, `<root>/skills/pr-overview/SKILL.md` for the writing rules,
+and `<root>/references/fv-promises.md` for the catalogue.
 
 ## Steps
 
-1. **Find the pushed change.** Run `overview-me base [<PR number or link>]`. For an inferred PR, check
-   its head with `gh pr view <pr> --json headRefOid`. If it differs from the CLI's head, rerun
-   `overview-me base <pr>` to use the pushed head. If there is no pushed PR, ask for one and stop.
-   Use the printed base and head for all citations. `<store>` is the folder from
-   `dirname "$(overview-me path --head <head>)"`.
-2. **Check everystate.** Run `everystate --version`. If it is missing, tell the user it installs with
-   `npm install -g everystate` or `cargo install everystate`, and stop. Do not install it without asking.
-3. **Extract.** Run `overview-me fv extract --base <base> --head <head>`. Read the groups, detected
-   lines and required promises. Read the code at head around those lines. Compare the fixed actions
-   with what can actually interleave in the PR. If the CLI missed a guard or a detection inferred a
-   guard incorrectly, add a boolean constant `override` to `<store>/<head>.fv/fv-map.json` with a reason
-   and a head cite (`path`, `line`, `symbol`). Rerun the same extraction without `--fresh` to regenerate
-   configs from the kept map. Add assumptions with `text` and `worst` fields if needed.
-   When comparing to a previous head, pass `--from <prev-head>`. Review the stale action citations
-   against the new code, then extract with `--fresh` and without `--from` to make a clean draft.
-   Reapply any assumptions and overrides still supported by the code.
-4. **Validate.** Run `overview-me fv validate <fv-map>` until it prints `ok`. Re-extract when the
-   generated files need updating. Keep the catalogue modules, configs, actions and severities as
-   drafted.
-5. **Check.** Run `overview-me fv check <fv-map>`. Read `results.json`. Each mutation must fail with
-   its expected exit and promise. Treat a mutation mismatch, a type failure, a deadlock, a false
-   checker assumption or a parse error as a model error. A counterexample in a main configuration is
-   a finding about the model. Check the trace against the actual transaction boundaries and guards.
-   Never weaken a property to get a pass.
-6. **Render and fill.** Run `overview-me fv render <fv-map>`. Fill the `<!-- fill: … -->` slots in
-   `<store>/<head>.fv/report.md`. Retell each trace in numbered steps in the code's own words and give
-   the worst realistic outcome. Cite the code and explain the assumptions, including where an
-   abstraction could admit a step the code blocks. Keep the verdicts and severities as rendered.
-7. **Show and hand off.** Run `overview-me page <store>/<head>.fv/report.md` as
-   `<root>/references/show-page.md` describes. Give the page, what was checked, the bounds and counts,
-   findings with severity, assumptions and overrides, and what was left out. A pass covers all
-   reachable states of the model at its bounds. Establishing that the application follows those
-   steps requires evidence from the code or a recorded execution.
+1. **Find the pushed change.** Run `overview-me base [<PR number or link>]`. For an inferred PR,
+   verify the pushed head with `gh pr view <pr> --json headRefOid`. If it differs from the CLI's
+   head, rerun `overview-me base <pr>`. If there is no pushed PR, ask for one and stop.
+2. **Extract.** Run `overview-me fv extract --base <base> --head <head>` with the printed commit IDs.
+   When comparing to a previous head, pass `--from <prev-head>`. If extraction reports an everystate
+   installation error, relay it and stop. Read the detected code at head and decide whether it
+   supports the catalogue's transaction boundaries, actions and guards. If an inferred constant is
+   wrong, edit the override in the printed map using the
+   [FV map schema](../../schema/fv-map.schema.json). Use the printed constant key and supply a
+   reason and a head citation. Add cited assumptions if the code calls for them. For any stale
+   entry, review its evidence and update or remove the entry.
+3. **Validate and check.** Run the printed commands. Fix any validation errors before checking.
+   Treat checker and mutation errors as model errors. Never weaken a property to get a pass.
+4. **Render and fill.** Run the printed render command. Fill each trace slot with one paragraph in
+   the code's words, and each outcome slot with the concrete worst outcome in this codebase.
+   Explain where the code supports or rules out the model's steps. Keep the verdicts and severities.
+5. **Show and hand off.** Run the printed page command as `<root>/references/show-page.md` describes.
+   Give the page, what was checked, the bounds and counts, findings with severity, assumptions and
+   overrides, and what was left out. A pass covers the reachable states of the model at its bounds.
+   Use code or a recorded execution to establish whether the application follows those steps.
 
-Optional extra promises may use `<group>/Added*.tla` and a matching `.cfg`. Add a `source: "added"`
-promise per check, with the same group, module and property name as the config. Verify that a
-deliberate break produces the expected counterexample and report that check. The report displays
-added promises separately. Their TLA+, configs and results depend on your choices.
+Optional extra promises may use an `Added*` module and a matching config in a group folder printed
+by extract. Register each promise in the map's `added` field. Verify that a deliberate break produces
+the expected counterexample and report that check. The added results depend on the supplied model.

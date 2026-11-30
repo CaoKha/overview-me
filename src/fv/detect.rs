@@ -1,18 +1,29 @@
 //! Scan committed source for the catalogue's Postgres, Effect and Drizzle patterns.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use anyhow::{Context, Result};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
+use crate::facts;
 use crate::git::Git;
 use crate::rules::Rules;
-use crate::scope::{Binding, Scope, under};
+use crate::scope::Scope;
 use crate::symbols::{self, Parsed, Role};
 
 use super::Cite;
+
+// These IDs come from composing rules within a file and symbol, rather than a regex.
+const DERIVED_IDS: &[&str] = &[
+    "cron-retry",         // a scheduled job with a retry in the same file
+    "unlocked-settle",    // a settlement with no preceding lock on its table
+    "same-settle-tx",     // the status update and credit share one transaction boundary
+    "separate-settle-tx", // a settlement without that common boundary
+    "writer-transaction", // a transaction boundary around a ledger insert symbol
+];
 
 #[derive(Deserialize)]
 struct Rule {
@@ -20,33 +31,60 @@ struct Rule {
     #[serde(rename = "match")]
     patterns: Vec<String>,
     pending: Option<String>,
+    column: Option<String>,
+    prefix: Option<String>,
 }
 
-struct Patterns {
+pub(super) struct Patterns {
     by_id: BTreeMap<String, Vec<Regex>>,
     pending: Regex,
+    created_at: String,
+    table_prefix: String,
 }
 
 impl Patterns {
-    fn load() -> Result<Self> {
+    pub(super) fn load() -> Result<Self> {
         let rules: Vec<Rule> = serde_json::from_str(include_str!("../../fv-rules.json"))?;
+        let rule = |id| {
+            rules
+                .iter()
+                .find(|r| r.id == id)
+                .with_context(|| format!("missing FV rule {id}"))
+        };
+        let created_at = rule("created-at-now")?
+            .column
+            .clone()
+            .context("missing timestamp column")?;
+        let table_prefix = rule("table-definition")?
+            .prefix
+            .clone()
+            .context("missing table definition prefix")?;
+        let pending = Regex::new(
+            rule("status-settle")?
+                .pending
+                .as_deref()
+                .context("missing pending-status regex")?,
+        )?;
+        let column = regex::escape(&created_at);
         let mut by_id = BTreeMap::new();
-        let mut pending = None;
         for rule in rules {
-            if let Some(pattern) = rule.pending {
-                pending = Some(Regex::new(&pattern)?);
-            }
             let patterns = rule
                 .patterns
                 .iter()
-                .map(|p| Regex::new(p))
+                .map(|p| Regex::new(&p.replace("{{column}}", &column)))
                 .collect::<Result<_, _>>()?;
             by_id.insert(rule.id, patterns);
         }
         Ok(Self {
             by_id,
-            pending: pending.context("missing pending-status regex")?,
+            pending,
+            created_at,
+            table_prefix,
         })
+    }
+
+    pub(super) fn knows(&self, id: &str) -> bool {
+        self.by_id.contains_key(id) || DERIVED_IDS.contains(&id)
     }
 
     fn matches<'a>(&'a self, id: &str, source: &'a str) -> impl Iterator<Item = Captures<'a>> {
@@ -62,6 +100,20 @@ pub(super) struct Detection {
     #[serde(flatten)]
     pub cite: Cite,
     pub table: Option<String>,
+    #[serde(skip)]
+    pub symbol: Option<usize>,
+    #[serde(skip)]
+    pub byte: usize,
+}
+
+impl Detection {
+    pub(super) fn at_anchor(&self, anchor: &Self) -> bool {
+        self.cite.path == anchor.cite.path
+            && self.symbol.is_some()
+            && self.symbol == anchor.symbol
+            && self.byte <= anchor.byte
+            && self.table == anchor.table
+    }
 }
 
 #[derive(Serialize)]
@@ -79,31 +131,48 @@ pub(super) struct Scan {
 }
 
 struct File {
-    parsed: Parsed,
+    parsed: Rc<Parsed>,
     hits: Vec<Detection>,
 }
 
-impl File {
-    fn add(&mut self, pattern: &str, path: &str, line: usize, table: Option<&str>) {
+struct Hits<'a> {
+    path: &'a str,
+    parsed: &'a Parsed,
+    starts: Vec<usize>,
+    hits: Vec<Detection>,
+}
+
+impl Hits<'_> {
+    fn line(&self, byte: usize) -> usize {
+        self.starts.partition_point(|&start| start <= byte)
+    }
+
+    fn symbol(&self, byte: usize) -> Option<usize> {
+        // Symbols are collected children first, so the last enclosing declaration is outermost.
+        self.parsed
+            .symbols
+            .iter()
+            .rposition(|s| s.bytes.contains(&byte))
+    }
+
+    fn add(&mut self, pattern: &str, byte: usize, table: Option<&str>) {
+        self.add_hit(pattern, byte, table, self.symbol(byte));
+    }
+
+    fn add_hit(&mut self, pattern: &str, byte: usize, table: Option<&str>, symbol: Option<usize>) {
         self.hits.push(Detection {
             pattern: pattern.to_owned(),
             cite: Cite {
-                path: path.to_owned(),
-                line,
-                symbol: self
-                    .parsed
-                    .symbol_at(line)
-                    .map_or("", |s| &s.name)
+                path: self.path.to_owned(),
+                line: self.line(byte),
+                symbol: symbol
+                    .map_or("", |i| &self.parsed.symbols[i].name)
                     .to_owned(),
             },
             table: table.map(str::to_owned),
+            symbol,
+            byte,
         });
-    }
-
-    fn same_symbol(&self, a: usize, b: usize) -> bool {
-        self.parsed
-            .symbol_at(a)
-            .is_some_and(|a| self.parsed.symbol_at(b) == Some(a))
     }
 }
 
@@ -148,8 +217,13 @@ fn method<'s>(call: Node<'_>, source: &'s str) -> Option<&'s str> {
         .ok()
 }
 
-fn scan_file(path: &str, source: &str, patterns: &Patterns) -> Result<File> {
-    let parsed = symbols::parse(path, source)?.context("source has no parser")?;
+fn scan_file(
+    path: &str,
+    source: &str,
+    parsed: &Parsed,
+    root: Node<'_>,
+    patterns: &Patterns,
+) -> Result<Vec<Detection>> {
     // Preserve byte offsets and line breaks while masking comments.
     let mut starts = vec![0];
     starts.extend(source.match_indices('\n').map(|(i, _)| i + 1));
@@ -162,9 +236,10 @@ fn scan_file(path: &str, source: &str, patterns: &Patterns) -> Result<File> {
         }
     }
     let masked = String::from_utf8(masked)?;
-    let line = |byte| starts.partition_point(|&start| start <= byte);
-    let mut file = File {
+    let mut file = Hits {
+        path,
         parsed,
+        starts,
         hits: Vec::new(),
     };
     for id in [
@@ -174,84 +249,76 @@ fn scan_file(path: &str, source: &str, patterns: &Patterns) -> Result<File> {
         "cutoff-query",
         "ledger-insert",
         "balance-add",
+        "cron-job",
+        "effect-retry",
     ] {
         for m in patterns.matches(id, &masked) {
-            let Some(hit) = m.get(0) else { continue };
-            file.add(
-                id,
-                path,
-                line(hit.start()),
-                m.name("table").map(|t| t.as_str()),
-            );
-        }
-    }
-    let tx: Vec<_> = file
-        .hits
-        .iter()
-        .filter(|h| h.pattern == "tx-boundary")
-        .map(|h| h.cite.line)
-        .collect();
-    let fallback: Vec<_> = file
-        .hits
-        .iter()
-        .filter(|h| {
-            h.pattern == "savepoint-fallback"
-                && !tx.iter().any(|&t| file.same_symbol(t, h.cite.line))
-        })
-        .map(|h| h.cite.line)
-        .collect();
-    file.hits
-        .retain(|h| h.pattern != "savepoint-fallback" || !fallback.contains(&h.cite.line));
-
-    let mut cron = [Vec::new(), Vec::new()];
-    for (pattern, lines) in patterns.by_id["cron-retry"].iter().zip(&mut cron) {
-        lines.extend(pattern.find_iter(&masked).map(|m| line(m.start())));
-    }
-    if cron.iter().all(|lines| !lines.is_empty()) {
-        for (id, lines) in ["cron-job", "effect-retry"].into_iter().zip(cron) {
-            for l in lines {
-                file.add(id, path, l, None);
+            if let Some(hit) = m.get(0) {
+                file.add(id, hit.start(), m.name("table").map(|t| t.as_str()));
             }
         }
     }
+    let tx_symbols: BTreeSet<_> = file
+        .hits
+        .iter()
+        .filter(|h| h.pattern == "tx-boundary")
+        .filter_map(|h| h.symbol)
+        .collect();
+    let cron_retry = ["cron-job", "effect-retry"]
+        .iter()
+        .all(|id| file.hits.iter().any(|h| h.pattern == *id));
+    file.hits.retain(|h| match h.pattern.as_str() {
+        "savepoint-fallback" => h.symbol.is_some_and(|s| tx_symbols.contains(&s)),
+        "cron-job" | "effect-retry" => cron_retry,
+        _ => true,
+    });
 
-    let Some(lang @ (symbols::Lang::TypeScript | symbols::Lang::Tsx)) = symbols::Lang::of(path)
-    else {
-        return Ok(file);
+    if !symbols::tracks_imports(path) {
+        return Ok(file.hits);
+    }
+    let transactions: Vec<_> = file
+        .hits
+        .iter()
+        .filter(|h| h.pattern == "tx-boundary")
+        .filter_map(|h| {
+            let node = root.descendant_for_byte_range(h.byte, h.byte + 1)?;
+            std::iter::successors(Some(node), |n| n.parent())
+                .take_while(|n| n.start_byte() == h.byte)
+                .find(|n| n.kind() == "call_expression")
+                .map(|n| n.byte_range())
+        })
+        .collect();
+    let tx_at = |byte| {
+        transactions
+            .iter()
+            .filter(|span| span.contains(&byte))
+            .min_by_key(|span| span.len())
     };
-    let mut parser = Parser::new();
-    parser.set_language(&lang.language())?;
-    let tree = parser
-        .parse(source, None)
-        .context("reading SQL statement syntax")?;
-    let root = tree.root_node();
     let from: BTreeMap<_, _> = patterns
         .matches("pending-read", &masked)
         .filter_map(|m| {
             Some((
                 method_call(root, m.get(0)?.start())?.id(),
-                (line(m.get(0)?.start()), m.name("table")?.as_str()),
+                (m.get(0)?.start(), m.name("table")?.as_str()),
             ))
         })
         .collect();
-    for &(l, table) in from.values() {
-        file.add("pending-read", path, l, Some(table));
+    for &(byte, table) in from.values() {
+        file.add("pending-read", byte, Some(table));
     }
-    let mut locks = Vec::new();
     for m in patterns
         .matches("row-lock", &masked)
         .filter_map(|m| m.get(0))
     {
-        let l = line(m.start());
+        let l = file.line(m.start());
         let table = method_call(root, m.start())
             .and_then(inner_call)
             .into_iter()
             .flat_map(|call| std::iter::successors(Some(call), |&n| inner_call(n)))
             .find_map(|n| from.get(&n.id()))
-            .filter(|(at, _)| l.saturating_sub(*at) <= 10)
+            .filter(|(at, _)| l.saturating_sub(file.line(*at)) <= 10)
             .map(|&(_, table)| table);
-        file.add("row-lock", path, l, table);
-        locks.push((m.start(), l, table));
+        file.add("row-lock", m.start(), table);
     }
     for m in patterns.matches("rmw-progress", &masked) {
         let (Some(hit), Some(table)) = (m.get(0), m.name("table")) else {
@@ -263,43 +330,67 @@ fn scan_file(path: &str, source: &str, patterns: &Patterns) -> Result<File> {
         else {
             continue;
         };
-        let (l, table) = (line(hit.start()), table.as_str());
-        let locked = locks.iter().any(|&(dot, at, locked_table)| {
-            dot < hit.start() && locked_table == Some(table) && file.same_symbol(at, l)
-        });
+        let byte = hit.start();
+        let table = table.as_str();
+        let symbol = file.symbol(byte);
+        let locked = symbol.is_some()
+            && file.hits.iter().any(|h| {
+                h.pattern == "row-lock"
+                    && h.byte < byte
+                    && h.symbol == symbol
+                    && h.table.as_deref() == Some(table)
+            });
         if locked {
-            file.add("rmw-progress", path, l, Some(table));
+            file.add_hit("rmw-progress", byte, Some(table), symbol);
         }
         let arguments = |call: Node<'_>| {
             call.child_by_field_name("arguments")
                 .map_or("", |n| &masked[n.byte_range()])
         };
-        if patterns
-            .matches("status-settle", arguments(set))
-            .next()
-            .is_some()
-            && std::iter::successors(outer_call(set), |&n| outer_call(n)).any(|n| {
+        if symbol.is_none()
+            || patterns
+                .matches("status-settle", arguments(set))
+                .next()
+                .is_none()
+            || !std::iter::successors(outer_call(set), |&n| outer_call(n)).any(|n| {
                 method(n, source) == Some("where") && patterns.pending.is_match(arguments(n))
             })
-            && file
-                .hits
-                .iter()
-                .any(|h| h.pattern == "balance-add" && file.same_symbol(h.cite.line, l))
         {
-            file.add("status-settle", path, l, Some(table));
-            if !locked {
-                file.add("unlocked-settle", path, l, Some(table));
-            }
+            continue;
+        }
+        let credits: Vec<_> = file
+            .hits
+            .iter()
+            .filter(|h| h.pattern == "balance-add" && h.symbol == symbol)
+            .collect();
+        if credits.is_empty() {
+            continue;
+        }
+        let tx = tx_at(byte);
+        let same_tx = tx.is_some() && credits.iter().all(|h| tx_at(h.byte) == tx);
+        file.add_hit("status-settle", byte, Some(table), symbol);
+        file.add_hit(
+            if same_tx {
+                "same-settle-tx"
+            } else {
+                "separate-settle-tx"
+            },
+            byte,
+            Some(table),
+            symbol,
+        );
+        if !locked {
+            file.add_hit("unlocked-settle", byte, Some(table), symbol);
         }
     }
     for m in patterns.matches("table-definition", &masked) {
         let (Some(hit), Some(table)) = (m.get(0), m.name("table")) else {
             continue;
         };
-        let Some(sym) = file.parsed.symbol_at(line(table.start())) else {
+        let Some(symbol) = file.symbol(table.start()) else {
             continue;
         };
-        let end = starts.get(sym.end).copied().unwrap_or(masked.len());
+        let end = file.parsed.symbols[symbol].bytes.end;
         for m in patterns
             .matches("created-at-now", &masked[hit.end()..end])
             .filter_map(|m| m.get(0))
@@ -313,40 +404,54 @@ fn scan_file(path: &str, source: &str, patterns: &Patterns) -> Result<File> {
             if pair
                 .and_then(|n| n.child_by_field_name("key"))
                 .is_some_and(|key| {
-                    matches!(
-                        &source[key.byte_range()],
-                        "createdAt" | "'createdAt'" | "\"createdAt\""
-                    )
+                    source[key.byte_range()].trim_matches(['\'', '"']) == patterns.created_at
                 })
             {
-                file.add("created-at-now", path, line(dot), Some(table.as_str()));
+                file.add_hit("created-at-now", dot, Some(table.as_str()), Some(symbol));
                 break;
             }
         }
     }
-    Ok(file)
+    Ok(file.hits)
 }
 
-pub(super) fn scan(git: &Git, rules: &Rules, base: &str, head: &str) -> Result<Scan> {
-    let diff = git.run(&[
-        "diff",
-        "--name-only",
-        "-z",
-        "--diff-filter=ACMRT",
-        "--no-ext-diff",
-        "--find-renames",
-        "--end-of-options",
-        &format!("{base}...{head}"),
-        "--",
-    ])?;
-    let is_code = |path: &str| symbols::is_code(path) && !rules.is_test(path);
-    let patterns = Patterns::load()?;
-    let mut files = BTreeMap::new();
-    for path in diff.split('\0').filter(|p| is_code(p)) {
-        if let Some(source) = git.show(head, path) {
-            files.insert(path.to_owned(), scan_file(path, &source, &patterns)?);
-        }
-    }
+pub(super) fn scan(
+    git: &Git,
+    rules: &Rules,
+    base: &str,
+    head: &str,
+    patterns: &Patterns,
+) -> Result<Scan> {
+    let mut hits = BTreeMap::new();
+    let changes = facts::changes_in_with(
+        git,
+        rules,
+        base,
+        head,
+        None,
+        |path, source, parsed, tree| {
+            hits.insert(
+                path.to_owned(),
+                scan_file(path, source, parsed, tree.root_node(), patterns)?,
+            );
+            Ok(())
+        },
+    )?;
+    let mut files: BTreeMap<_, _> = changes
+        .files
+        .into_iter()
+        .filter_map(|f| {
+            let parsed = f.parsed?;
+            let detections = hits.remove(&f.path)?;
+            Some((
+                f.path,
+                File {
+                    parsed: Rc::new(parsed),
+                    hits: detections,
+                },
+            ))
+        })
+        .collect();
     let cutoffs: BTreeSet<_> = files
         .values()
         .flat_map(|f| &f.hits)
@@ -354,28 +459,63 @@ pub(super) fn scan(git: &Git, rules: &Rules, base: &str, head: &str) -> Result<S
         .filter_map(|h| h.table.clone())
         .collect();
     if !cutoffs.is_empty() {
-        let query = format!(
-            r"export[[:blank:]]+const[[:blank:]]+({})[[:blank:]]*=[[:blank:]]*pgTable[[:blank:]]*\(",
-            cutoffs
-                .iter()
-                .map(|t| regex::escape(t))
-                .collect::<Vec<_>>()
-                .join("|")
-        );
-        let definitions =
-            git.run_or_empty(&["grep", "-l", "-z", "-E", "-e", &query, head, "--"])?;
-        for path in definitions
-            .split('\0')
-            .filter_map(|s| s.strip_prefix(head)?.strip_prefix(':'))
-            .filter(|p| is_code(p))
-        {
-            if !files.contains_key(path)
-                && let Some(source) = git.show(head, path)
+        let definitions = git.run_or_empty(&[
+            "grep",
+            "-I",
+            "-z",
+            "-F",
+            "-e",
+            &patterns.table_prefix,
+            head,
+            "--",
+        ])?;
+        let mut matches = definitions.as_str();
+        let mut paths = BTreeSet::new();
+        // With -z, git separates the filename from the matched line with a NUL.
+        while let Some(((file, line), rest)) = matches.split_once('\0').and_then(|(file, lines)| {
+            lines
+                .split_once('\n')
+                .map(|(line, rest)| ((file, line), rest))
+        }) {
+            matches = rest;
+            let Some(path) = file.strip_prefix(head).and_then(|f| f.strip_prefix(':')) else {
+                continue;
+            };
+            if symbols::tracks_imports(path)
+                && !rules.is_test(path)
+                && !files.contains_key(path)
+                && patterns.matches("table-definition", line).any(|m| {
+                    m.name("table")
+                        .is_some_and(|t| cutoffs.contains(t.as_str()))
+                })
             {
-                files.insert(path.to_owned(), scan_file(path, &source, &patterns)?);
+                paths.insert(path);
+            }
+        }
+        let paths: Vec<_> = paths.into_iter().collect();
+        let generated = facts::generated_paths(git, &paths)?;
+        for path in paths.into_iter().filter(|p| !generated.contains(*p)) {
+            let Some(source) = git.show(head, path) else {
+                continue;
+            };
+            if let Some((parsed, tree)) = symbols::parse_with_tree(path, &source)? {
+                let hits = scan_file(path, &source, &parsed, tree.root_node(), patterns)?;
+                if hits.iter().any(|h| {
+                    h.pattern == "created-at-now"
+                        && h.table.as_ref().is_some_and(|t| cutoffs.contains(t))
+                }) {
+                    files.insert(
+                        path.to_owned(),
+                        File {
+                            parsed: Rc::new(parsed),
+                            hits,
+                        },
+                    );
+                }
             }
         }
     }
+    let groups = groups(git, head, &files)?;
     let tables_with = |ids: &[&str]| -> BTreeSet<String> {
         files
             .values()
@@ -399,7 +539,7 @@ pub(super) fn scan(git: &Git, rules: &Rules, base: &str, head: &str) -> Result<S
             .filter(|h| {
                 h.pattern == "tx-boundary"
                     && file.hits.iter().any(|i| {
-                        i.pattern == "ledger-insert" && file.same_symbol(h.cite.line, i.cite.line)
+                        i.pattern == "ledger-insert" && h.symbol.is_some() && h.symbol == i.symbol
                     })
             })
             .cloned()
@@ -409,7 +549,6 @@ pub(super) fn scan(git: &Git, rules: &Rules, base: &str, head: &str) -> Result<S
             h
         }));
     }
-    let groups = groups(git, head, &files)?;
     let mut evidence: Vec<_> = files.into_values().flat_map(|f| f.hits).collect();
     evidence.sort_unstable();
     evidence.dedup();
@@ -418,7 +557,8 @@ pub(super) fn scan(git: &Git, rules: &Rules, base: &str, head: &str) -> Result<S
         .filter_map(|h| {
             let mut h = h.clone();
             match h.pattern.as_str() {
-                "balance-add" | "pending-read" | "unlocked-settle" | "writer-transaction" => {
+                "balance-add" | "pending-read" | "unlocked-settle" | "writer-transaction"
+                | "same-settle-tx" | "separate-settle-tx" => {
                     return None;
                 }
                 "cron-job" | "effect-retry" => h.pattern = "cron-retry".to_owned(),
@@ -429,7 +569,7 @@ pub(super) fn scan(git: &Git, rules: &Rules, base: &str, head: &str) -> Result<S
         })
         .collect();
     detections.sort_unstable();
-    detections.dedup();
+    detections.dedup_by(|a, b| a.pattern == b.pattern && a.cite == b.cite && a.table == b.table);
     Ok(Scan {
         facts: Facts {
             base: base.to_owned(),
@@ -450,44 +590,59 @@ fn groups(git: &Git, head: &str, files: &BTreeMap<String, File>) -> Result<Vec<V
             edges[b].push(a);
         }
     };
-    let mut first = BTreeMap::new();
+    let mut anchors = BTreeMap::new();
+    for (i, &path) in paths.iter().enumerate() {
+        for h in &files[path].hits {
+            if matches!(
+                h.pattern.as_str(),
+                "row-lock" | "rmw-progress" | "status-settle"
+            ) && let Some(table) = &h.table
+            {
+                anchors.entry(table).or_insert(i);
+            }
+        }
+    }
     let mut scope = None;
     for (i, &path) in paths.iter().enumerate() {
         let file = &files[path];
         for h in &file.hits {
-            if !matches!(h.pattern.as_str(), "pending-read" | "balance-add")
-                && let Some(table) = &h.table
-            {
-                let j = *first.entry(table).or_insert(i);
-                connect(i, j);
+            if let Some(j) = h.table.as_ref().and_then(|table| anchors.get(table)) {
+                connect(i, *j);
             }
         }
         if file.hits.iter().any(|h| h.pattern == "cron-job") {
             if scope.is_none() {
-                scope = Some(Scope::load(git, head)?);
+                let loaded = Scope::load(git, head)?;
+                for (path, file) in files {
+                    loaded.remember_parsed(path, Rc::clone(&file.parsed));
+                }
+                scope = Some(loaded);
             }
             let scope = scope.as_ref().context("loading import scope")?;
-            for (j, &other) in paths.iter().enumerate().filter(|(j, _)| *j != i) {
-                let parsed = &file.parsed;
-                if files[other].parsed.symbols.iter().any(|s| {
-                    parsed.imports.iter().any(|name| {
-                        let original = parsed
+            let parsed = &file.parsed;
+            let refs: Vec<_> = parsed
+                .identifiers
+                .iter()
+                .filter_map(|r| match &r.role {
+                    Role::Name => {
+                        let import = parsed.import_from.get(&r.name)?;
+                        Some((r, import.name.as_deref()?))
+                    }
+                    Role::Member(alias)
+                        if parsed
                             .import_from
-                            .get(name)
-                            .and_then(|i| i.name.as_deref())
-                            .unwrap_or(name);
-                        (s.ident == original || original == "default" && s.exported)
-                            && match scope.binding(path, parsed, name) {
-                                Binding::File(target) => &target == other,
-                                Binding::Package(dir) => under(other, &dir) && s.exported,
-                                Binding::Unresolved => s.exported,
-                                _ => false,
-                            }
-                    }) || parsed.identifiers.iter().any(|r| {
-                        r.name == s.ident
-                            && matches!(&r.role, Role::Member(alias)
-                            if parsed.import_from.get(alias).is_some_and(|i| i.name.is_none()))
-                            && scope.reaches(path, parsed, r, other, s)
+                            .get(alias)
+                            .is_some_and(|i| i.name.is_none()) =>
+                    {
+                        Some((r, r.name.as_str()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for (j, &other) in paths.iter().enumerate().filter(|(j, _)| *j != i) {
+                if files[other].parsed.symbols.iter().any(|s| {
+                    refs.iter().any(|(r, name)| {
+                        *name == s.ident && scope.reaches(path, parsed, r, other, s)
                     })
                 }) {
                     connect(i, j);

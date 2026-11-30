@@ -7,6 +7,7 @@ mod results;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,28 +16,29 @@ use clap::Subcommand;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::findings::Severity;
 use crate::git::Git;
 use crate::rules::Rules;
 use crate::symbols;
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Scan committed code, draft the FV map and generate the catalogue's TLA+ files.
+    /// Scan committed code and write the facts and editable FV map.
     Extract {
         #[arg(long)]
         base: String,
         #[arg(long)]
         head: String,
-        /// Previous head for marking actions with changed citations.
-        #[arg(long)]
+        /// Previous head for carrying model edits and marking changed citations.
+        #[arg(long, conflicts_with = "fresh")]
         from: Option<String>,
-        /// Replace the map, discarding any model edits.
+        /// Replace the editable map, discarding any model edits.
         #[arg(long)]
         fresh: bool,
     },
-    /// Check the FV map, citations and generated files.
+    /// Check the editable FV map and citations.
     Validate { map: PathBuf },
-    /// Check every configuration with everystate, reusing unchanged results.
+    /// Generate and check every configuration with everystate, reusing unchanged results.
     Check { map: PathBuf },
     /// Write the standalone report with prose slots.
     Render {
@@ -61,10 +63,22 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
         Command::Validate { map } | Command::Check { map } | Command::Render { map, .. } => map,
     };
     let map: FvMap = read_json(path)?;
-    let root = path.parent().context("FV map has no parent folder")?;
-    let catalogue = Catalogue::load()?;
-    let scan = scan_map(git, rules, &map)?;
-    let problems = validate(git, root, &catalogue, &scan, &map)?;
+    let root = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    ensure!(
+        crate::validate::is_sha(&map.base)
+            && crate::validate::is_sha(&map.head)
+            && git.rev(&map.base)? == map.base
+            && git.rev(&map.head)? == map.head,
+        "FV map needs full base and head commit IDs"
+    );
+    let patterns = detect::Patterns::load()?;
+    let catalogue = Catalogue::load(&patterns)?;
+    let scan = detect::scan(git, rules, &map.base, &map.head, &patterns)?;
+    let model = draft(&catalogue, &scan, &map);
+    let problems = validate(git, root, &model, &map)?;
     if !problems.is_empty() {
         for problem in problems {
             eprintln!("{problem}");
@@ -73,8 +87,10 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
     }
     match command {
         Command::Validate { .. } => println!("ok"),
-        Command::Check { .. } => return results::check(git, root, &map),
-        Command::Render { fresh, .. } => report::render(git, root, &catalogue, &scan, &map, fresh)?,
+        Command::Check { .. } => return results::check(git, root, &catalogue, &model, &map),
+        Command::Render { fresh, .. } => {
+            report::render(git, root, &catalogue, &scan, &model, &map, fresh)?
+        }
         Command::Extract { .. } => unreachable!(),
     }
     Ok(true)
@@ -82,23 +98,18 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(title = "FV map v1")]
+#[schemars(title = "FV map")]
 struct FvMap {
     #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
     base: String,
     #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
     head: String,
-    catalogue: String,
-    groups: Vec<Group>,
-    promises: Vec<Promise>,
-    actions: Vec<Action>,
-    constants: Vec<Constant>,
-    configs: Vec<Config>,
+    overrides: BTreeMap<String, Override>,
     assumptions: Vec<Assumption>,
+    added: Vec<Promise>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 struct Group {
     id: String,
     files: Vec<String>,
@@ -112,44 +123,14 @@ struct Promise {
     module: String,
     group: String,
     severity: Severity,
-    source: Source,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-enum Severity {
-    Critical,
-    High,
-    Medium,
-    Low,
-}
-
-impl Severity {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Critical => "critical",
-            Self::High => "high",
-            Self::Medium => "medium",
-            Self::Low => "low",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-enum Source {
-    Catalogue,
-    Added,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 struct Action {
     module: String,
     group: String,
     name: String,
-    cites: Vec<Cite>,
-    stale: bool,
+    cites: BTreeSet<Cite>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
@@ -160,19 +141,7 @@ struct Cite {
     symbol: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Constant {
-    module: String,
-    group: String,
-    name: String,
-    value: Scalar,
-    from: String,
-    #[serde(rename = "override")]
-    adjustment: Option<Override>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 enum Scalar {
     Bool(bool),
@@ -189,46 +158,48 @@ impl std::fmt::Display for Scalar {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Override {
-    value: Scalar,
+    value: bool,
     reason: String,
     cite: Cite,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    group: String,
-    file: String,
-    kind: Kind,
-    expect: Option<i32>,
-    breaks: Option<String>,
-}
-
-impl Config {
-    fn module(&self) -> &str {
-        self.file.split('.').next().unwrap_or_default()
-    }
-
-    fn key(&self) -> String {
-        format!("{}/{}", self.group, self.file)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    Main,
-    Mutation,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stale: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Assumption {
     text: String,
-    worst: String,
+    cite: Cite,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stale: bool,
+}
+
+struct Config<'a> {
+    group: String,
+    file: String,
+    mutation: Option<&'a Mutation>,
+}
+
+impl Config<'_> {
+    fn module(&self) -> &str {
+        self.file.split('.').next().unwrap_or_default()
+    }
+
+    fn promise(&self) -> Option<&str> {
+        self.mutation.map(|m| m.breaks.as_str()).or_else(|| {
+            self.file
+                .strip_suffix(".cfg")?
+                .split_once('.')
+                .map(|(_, name)| name)
+        })
+    }
+
+    fn key(&self) -> String {
+        format!("{}/{}", self.group, self.file)
+    }
 }
 
 #[derive(Deserialize)]
@@ -240,34 +211,131 @@ struct Catalogue {
 #[derive(Deserialize)]
 struct Module {
     name: String,
+    #[cfg(test)]
+    description: String,
     triggers: Vec<String>,
-    actions: BTreeMap<String, Vec<String>>,
+    anchor: Option<String>,
+    actions: BTreeMap<String, ActionRule>,
     constants: BTreeMap<String, ConstantRule>,
-    promises: BTreeMap<String, Severity>,
+    promises: BTreeMap<String, PromiseRule>,
     #[serde(default)]
-    properties: Vec<String>,
-    mutation: Option<Mutation>,
-    assumption: Option<String>,
+    mutations: Vec<Mutation>,
+    assumptions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ActionRule {
+    #[cfg(test)]
+    description: String,
+    #[serde(flatten)]
+    evidence: Evidence,
+}
+
+#[derive(Deserialize)]
+struct Evidence {
+    patterns: Vec<String>,
+    #[serde(default)]
+    scope: Scope,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Scope {
+    #[default]
+    Group,
+    Anchor,
+}
+
+impl Evidence {
+    fn matches(&self, hit: &detect::Detection, anchors: &[&detect::Detection]) -> bool {
+        self.patterns.contains(&hit.pattern) && self.in_scope(hit, anchors)
+    }
+
+    fn in_scope(&self, hit: &detect::Detection, anchors: &[&detect::Detection]) -> bool {
+        match self.scope {
+            Scope::Group => true,
+            Scope::Anchor => anchors.iter().any(|a| hit.at_anchor(a)),
+        }
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ConstantRule {
-    Pattern(String),
     Bound(u32),
+    Detected {
+        #[serde(flatten)]
+        evidence: Evidence,
+        absent_if: Option<String>,
+    },
+}
+
+#[derive(Deserialize)]
+struct PromiseRule {
+    severity: Severity,
+    #[cfg(test)]
+    text: String,
+    impact: String,
+    #[serde(default)]
+    property: bool,
 }
 
 #[derive(Deserialize)]
 struct Mutation {
     name: String,
     constants: BTreeMap<String, Scalar>,
-    expect: i32,
     breaks: String,
 }
 
 impl Catalogue {
-    fn load() -> Result<Self> {
-        serde_json::from_str(include_str!("../fv-promises.json")).context("reading FV catalogue")
+    fn load(patterns: &detect::Patterns) -> Result<Self> {
+        let catalogue: Self = serde_json::from_str(include_str!("../fv-promises.json"))
+            .context("reading FV catalogue")?;
+        catalogue.validate(patterns)?;
+        Ok(catalogue)
+    }
+
+    fn validate(&self, patterns: &detect::Patterns) -> Result<()> {
+        for module in &self.modules {
+            let constants = module.constants.values().filter_map(|c| match c {
+                ConstantRule::Detected {
+                    evidence,
+                    absent_if,
+                } => Some((evidence, absent_if)),
+                ConstantRule::Bound(_) => None,
+            });
+            let ids = module
+                .triggers
+                .iter()
+                .chain(module.anchor.iter())
+                .chain(module.actions.values().flat_map(|a| &a.evidence.patterns))
+                .chain(constants.flat_map(|(e, a)| e.patterns.iter().chain(a)));
+            for id in ids {
+                ensure!(
+                    patterns.knows(id),
+                    "{} references unknown FV rule {id}",
+                    module.name
+                );
+            }
+            for mutation in &module.mutations {
+                ensure!(
+                    module.promises.contains_key(&mutation.breaks),
+                    "{}.{} breaks unknown promise {}",
+                    module.name,
+                    mutation.name,
+                    mutation.breaks
+                );
+                for constant in mutation.constants.keys() {
+                    ensure!(
+                        module.constants.contains_key(constant),
+                        "{}.{} changes unknown constant {constant}",
+                        module.name,
+                        mutation.name
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     fn module(&self, name: &str) -> Result<&Module> {
@@ -275,6 +343,89 @@ impl Catalogue {
             .iter()
             .find(|m| m.name == name)
             .with_context(|| format!("unknown catalogue module {name}"))
+    }
+
+    #[cfg(test)]
+    fn documentation(&self) -> String {
+        let mut text = String::from(
+            "<!-- Generated from fv-promises.json. Run UPDATE_SCHEMA=1 cargo test fv::tests. -->\n\n             # TLA+ catalogue\n\n             `overview-me fv extract` selects modules from detections in each file group.              `overview-me fv check` writes one config per promise and includes the finite `TypeOK`              invariant in every config. Each config disables deadlock checking so a completed              model can stop. A type failure or a mutation that misses its target is a model error.\n\n             The scanner reads committed non-test code. A detected lock or status update connects              files that share its table. A scheduled retry can also connect to code it imports.              Confirm transaction scope and guards against the cited code before interpreting a result.              A cited override can change an inferred boolean.\n",
+        );
+        for module in &self.modules {
+            let _ = writeln!(text, "\n## {}\n\n{}\n", module.name, module.description);
+            let triggers = module
+                .triggers
+                .iter()
+                .map(|t| format!("`{t}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(text, "Required detections are {triggers}.\n\n### Actions\n");
+            for (name, rule) in &module.actions {
+                let _ = writeln!(text, "- `{name}`. {}", rule.description);
+            }
+            text.push_str("\n### Constants\n\n");
+            for (name, rule) in &module.constants {
+                match rule {
+                    ConstantRule::Bound(value) => {
+                        let _ = writeln!(text, "- `{name} = {value}`");
+                    }
+                    ConstantRule::Detected {
+                        evidence,
+                        absent_if,
+                    } => {
+                        let ids = evidence
+                            .patterns
+                            .iter()
+                            .map(|id| format!("`{id}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let anchor = match evidence.scope {
+                            Scope::Group => String::new(),
+                            Scope::Anchor => format!(
+                                " near `{}` on the same table and in the same symbol",
+                                module.anchor.as_deref().unwrap_or_default()
+                            ),
+                        };
+                        let except = absent_if
+                            .as_ref()
+                            .map_or_else(String::new, |id| format!(" unless `{id}` is detected"));
+                        let _ = writeln!(text, "- `{name}` uses {ids}{anchor}{except}.");
+                    }
+                }
+            }
+            text.push_str("\n### Promises\n\n");
+            for (name, rule) in &module.promises {
+                let _ = writeln!(
+                    text,
+                    "- `{name}` ({}). {} {}",
+                    rule.severity.label().to_ascii_lowercase(),
+                    rule.text,
+                    rule.impact
+                );
+            }
+            if !module.mutations.is_empty() {
+                text.push_str("\n### Mutations\n\n");
+                for m in &module.mutations {
+                    let values = m
+                        .constants
+                        .iter()
+                        .map(|(name, value)| format!("`{name} = {value}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(
+                        text,
+                        "- `{}` sets {values} and breaks `{}` with exit {}.",
+                        m.name,
+                        m.breaks,
+                        module.expected_exit(&m.breaks)
+                    );
+                }
+            }
+            text.push_str("\n### Assumptions\n\n");
+            for a in &module.assumptions {
+                let _ = writeln!(text, "- {a}");
+            }
+        }
+        text
     }
 }
 
@@ -290,52 +441,36 @@ impl Module {
         })
     }
 
-    fn configs(&self, group: &str) -> Vec<Config> {
-        let mut configs = vec![Config {
-            group: group.to_owned(),
-            file: format!("{}.cfg", self.name),
-            kind: Kind::Main,
-            expect: None,
-            breaks: None,
-        }];
-        if let Some(m) = &self.mutation {
-            configs.push(Config {
-                group: group.to_owned(),
-                file: format!("{}.{}.cfg", self.name, m.name),
-                kind: Kind::Mutation,
-                expect: Some(m.expect),
-                breaks: Some(m.breaks.clone()),
-            });
+    fn expected_exit(&self, promise: &str) -> i32 {
+        if self.promises[promise].property {
+            13
+        } else {
+            12
         }
-        configs
     }
 
-    fn cfg(&self, config: &Config, constants: &BTreeMap<&str, Scalar>) -> String {
-        use std::fmt::Write as _;
+    fn configs(&self, group: &str) -> impl Iterator<Item = Config<'_>> {
+        self.promises
+            .keys()
+            .map(|name| (name, None))
+            .chain(self.mutations.iter().map(|m| (&m.name, Some(m))))
+            .map(move |(name, mutation)| Config {
+                group: group.to_owned(),
+                file: format!("{}.{name}.cfg", self.name),
+                mutation,
+            })
+    }
+
+    fn cfg(&self, config: &Config, constants: BTreeMap<&str, Scalar>) -> String {
         let mut text = "SPECIFICATION Spec\nCONSTANTS\n".to_owned();
-        let mutation = self
-            .mutation
-            .as_ref()
-            .filter(|_| config.kind == Kind::Mutation);
         for (name, value) in constants {
-            let value = mutation
-                .and_then(|m| m.constants.get(*name))
-                .unwrap_or(value);
             let _ = writeln!(text, "  {name} = {value}");
         }
-        let mut invariants = vec!["TypeOK"];
-        // A mutation can break more than one invariant. Check its target first.
-        if let Some(m) = mutation.filter(|m| !self.properties.contains(&m.breaks)) {
-            invariants.push(&m.breaks);
-        }
-        for name in self.promises.keys() {
-            if !self.properties.contains(name) && !invariants.contains(&name.as_str()) {
-                invariants.push(name);
-            }
-        }
-        let _ = writeln!(text, "INVARIANTS {}", invariants.join(" "));
-        for name in &self.properties {
-            let _ = writeln!(text, "PROPERTY {name}");
+        let promise = config.promise().expect("catalogue config names a promise");
+        if self.promises[promise].property {
+            let _ = writeln!(text, "INVARIANT TypeOK\nPROPERTY {promise}");
+        } else {
+            let _ = writeln!(text, "INVARIANTS TypeOK {promise}");
         }
         text.push_str("CHECK_DEADLOCK FALSE\n");
         text
@@ -353,6 +488,10 @@ fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
     fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))
 }
 
+fn quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\"'\"'"))
+}
+
 fn extract(
     git: &Git,
     rules: &Rules,
@@ -361,54 +500,75 @@ fn extract(
     from: Option<&str>,
     fresh: bool,
 ) -> Result<PathBuf> {
+    results::version()?;
     let (base, head) = (git.rev(base)?, git.rev(head)?);
-    let scan = detect::scan(git, rules, &base, &head)?;
-    let catalogue = Catalogue::load()?;
-    let mut expected = draft(&catalogue, &scan);
-    let root = git.store()?.join(format!("{head}.fv"));
+    let patterns = detect::Patterns::load()?;
+    let catalogue = Catalogue::load(&patterns)?;
+    let scan = detect::scan(git, rules, &base, &head, &patterns)?;
+    let store = git.store()?;
+    let root = store.join(format!("{head}.fv"));
     let path = root.join("fv-map.json");
-    let kept = !fresh && path.exists();
-    let mut map = if kept {
-        read_json(&path)?
-    } else {
-        draft(&catalogue, &scan)
-    };
-    if kept {
+    let existing = !fresh && path.exists();
+    let mut map = if existing {
+        let map: FvMap = read_json(&path).with_context(
+            || "reading the editable FV map (use --fresh to replace a previous-format map)",
+        )?;
         ensure!(
             map.base == base && map.head == head,
-            "map uses a different base or head; run fv extract --fresh to replace it"
+            "map uses a different base or head; run fv extract --fresh to replace the editable map"
         );
-    }
-    if let Some(from) = from {
-        let changed = crate::facts::changed_head_lines(git, &git.rev(from)?, &head)?;
-        for action in &mut map.actions {
-            action.stale = action.cites.iter().any(|cite| {
-                changed
-                    .get(&cite.path)
-                    .is_some_and(|ranges| ranges.iter().any(|range| range.contains(&cite.line)))
-            });
+        map
+    } else {
+        FvMap {
+            base,
+            head,
+            overrides: BTreeMap::new(),
+            assumptions: Vec::new(),
+            added: Vec::new(),
+        }
+    };
+    if let Some(previous) = from {
+        let previous = git.rev(previous)?;
+        let previous_root = store.join(format!("{previous}.fv"));
+        let previous_map = previous_root.join("fv-map.json");
+        let carry = !existing && previous_map.exists();
+        let changes = crate::facts::changed_head_lines(git, &previous, &map.head)?;
+        if carry {
+            let old: FvMap = read_json(&previous_map)?;
+            ensure!(
+                old.head == previous,
+                "previous FV map uses a different head"
+            );
+            map.overrides =
+                carry_overrides(old.overrides, &previous_root, &scan.facts.groups, &changes)?;
+            map.assumptions = old.assumptions;
+        }
+        let changed = |cite: &mut Cite| {
+            if carry {
+                changes.carry(&mut cite.path, &mut cite.line)
+            } else {
+                changes.changed(&cite.path, cite.line)
+            }
+        };
+        for o in map.overrides.values_mut() {
+            o.stale |= changed(&mut o.cite);
+        }
+        for a in &mut map.assumptions {
+            a.stale |= changed(&mut a.cite);
         }
     }
-    for constant in &mut expected.constants {
-        constant.adjustment = map
-            .constants
-            .iter()
-            .find(|c| same_constant(c, constant))
-            .and_then(|c| c.adjustment.clone());
-    }
+    let model = draft(&catalogue, &scan, &map);
     fs::create_dir_all(&root)?;
-    for (name, content) in generated(&catalogue, &expected)? {
-        let file = root.join(name);
-        fs::create_dir_all(file.parent().context("generated file has no parent")?)?;
-        fs::write(file, content)?;
-    }
     write_json(&root.join("facts.json"), &scan.facts)?;
-    if !kept || from.is_some() {
+    if !existing || from.is_some() {
         write_json(&path, &map)?;
     }
-    println!("{} {}", if kept { "Kept" } else { "Wrote" }, path.display());
-    for group in &expected.groups {
+    println!("Editable map {}", path.display());
+    for group in &model.groups {
+        let folder = root.join(&group.id);
+        fs::create_dir_all(&folder)?;
         println!("{}: {}", group.id, group.files.join(", "));
+        println!("  Model folder {}", folder.display());
         for hit in &scan.facts.detections {
             if group.files.contains(&hit.cite.path) {
                 println!(
@@ -422,35 +582,110 @@ fn extract(
                 );
             }
         }
-        for module in &group.modules {
-            let promises: Vec<_> = expected
-                .promises
-                .iter()
-                .filter(|p| p.group == group.id && &p.module == module)
-                .map(|p| p.name.as_str())
-                .collect();
-            println!("  {module}: {}", promises.join(", "));
+        for name in &group.modules {
+            let module = catalogue.module(name)?;
+            let promises: Vec<_> = module.promises.keys().map(String::as_str).collect();
+            println!("  {name}: {}", promises.join(", "));
+            for constant in module.constants.keys() {
+                let key = format!("{}/{name}/{constant}", group.id);
+                if let Some(value @ Scalar::Bool(_)) = model.constants.get(&key) {
+                    println!("    {key} = {value}");
+                }
+            }
         }
     }
+    for problem in stale_edits(&map) {
+        println!("{problem}");
+    }
+    let arg = quote(&path);
+    println!(
+        "overview-me fv validate {arg}\noverview-me fv check {arg}\noverview-me fv render {arg}"
+    );
     Ok(path)
 }
 
-fn draft(catalogue: &Catalogue, scan: &detect::Scan) -> FvMap {
-    let facts = &scan.facts;
-    let mut map = FvMap {
-        base: facts.base.clone(),
-        head: facts.head.clone(),
-        catalogue: catalogue.version.clone(),
+// Group numbers are assigned from sorted paths and can move when another group is added.
+fn carry_overrides(
+    overrides: BTreeMap<String, Override>,
+    previous: &Path,
+    current: &[Vec<String>],
+    changed: &crate::facts::HeadChanges,
+) -> Result<BTreeMap<String, Override>> {
+    if overrides.is_empty() {
+        return Ok(overrides);
+    }
+    #[derive(Deserialize)]
+    struct PreviousFacts {
+        groups: Vec<Vec<String>>,
+    }
+    let previous: PreviousFacts = read_json(&previous.join("facts.json"))?;
+    let mut carried = BTreeMap::new();
+    for (key, mut adjustment) in overrides {
+        let (group, constant) = key
+            .split_once('/')
+            .context("previous override has no group")?;
+        let files = group
+            .strip_prefix('g')
+            .and_then(|id| id.parse::<usize>().ok())
+            .and_then(|id| previous.groups.get(id.checked_sub(1)?))
+            .with_context(|| format!("previous override {key} has no matching group"))?;
+        let candidates: Vec<_> = current
+            .iter()
+            .enumerate()
+            .filter(|(_, to)| {
+                files
+                    .iter()
+                    .filter_map(|p| changed.path_at_head(p))
+                    .any(|path| to.iter().any(|p| p == path))
+            })
+            .collect();
+        let group = if let [(index, _)] = candidates.as_slice() {
+            Some(*index)
+        } else {
+            changed
+                .path_at_head(&adjustment.cite.path)
+                .and_then(|path| {
+                    candidates
+                        .iter()
+                        .find(|(_, to)| to.iter().any(|p| p == path))
+                        .map(|(index, _)| *index)
+                })
+        };
+        let next = if let Some(index) = group {
+            format!("g{}/{constant}", index + 1)
+        } else if changed.carry(&mut adjustment.cite.path, &mut adjustment.cite.line) {
+            key
+        } else {
+            bail!(
+                "cannot carry override {key} to a current group; use the previous map to review it"
+            );
+        };
+        ensure!(
+            carried.insert(next.clone(), adjustment).is_none(),
+            "previous overrides both map to {next}; review them before carrying them forward"
+        );
+    }
+    Ok(carried)
+}
+
+struct Model<'a> {
+    groups: Vec<Group>,
+    actions: Vec<Action>,
+    constants: BTreeMap<String, Scalar>,
+    configs: Vec<Config<'a>>,
+}
+
+fn draft<'a>(catalogue: &'a Catalogue, scan: &detect::Scan, map: &FvMap) -> Model<'a> {
+    let mut model = Model {
         groups: Vec::new(),
-        promises: Vec::new(),
         actions: Vec::new(),
-        constants: Vec::new(),
+        constants: BTreeMap::new(),
         configs: Vec::new(),
-        assumptions: Vec::new(),
     };
-    for (index, files) in facts.groups.iter().enumerate() {
+    for (index, files) in scan.facts.groups.iter().enumerate() {
         let id = format!("g{}", index + 1);
-        let detections: Vec<_> = facts
+        let detections: Vec<_> = scan
+            .facts
             .detections
             .iter()
             .filter(|h| files.contains(&h.cite.path))
@@ -474,123 +709,90 @@ fn draft(catalogue: &Catalogue, scan: &detect::Scan) -> FvMap {
                 continue;
             }
             group.modules.push(module.name.clone());
-            map.configs.extend(module.configs(&id));
-            map.promises
-                .extend(module.promises.iter().map(|(name, &severity)| Promise {
-                    name: name.clone(),
-                    severity,
-                    module: module.name.clone(),
-                    group: id.clone(),
-                    source: Source::Catalogue,
-                }));
-            let updates: Vec<_> = detections
+            model.configs.extend(module.configs(&id));
+            let anchors: Vec<_> = detections
                 .iter()
                 .copied()
-                .filter(|h| match module.name.as_str() {
-                    "SettleOnce" => h.pattern == "status-settle",
-                    "RmwProgress" => h.pattern == "rmw-progress",
-                    _ => false,
-                })
+                .filter(|h| module.anchor.as_ref() == Some(&h.pattern))
                 .collect();
-            let related_read = |read: &detect::Detection, update: &detect::Detection| {
-                read.cite.path == update.cite.path
-                    && read.cite.symbol == update.cite.symbol
-                    && read.cite.line <= update.cite.line
-                    && read.table == update.table
-            };
-            map.actions
-                .extend(module.actions.iter().map(|(name, patterns)| {
-                    let cites: BTreeSet<_> = evidence
-                        .iter()
-                        .filter(|h| {
-                            patterns.contains(&h.pattern)
-                                && (name != "Read"
-                                    || updates.is_empty()
-                                    || updates.iter().any(|u| related_read(h, u)))
-                        })
-                        .map(|h| h.cite.clone())
-                        .collect();
-                    Action {
-                        module: module.name.clone(),
-                        group: id.clone(),
-                        name: name.clone(),
-                        cites: cites.into_iter().collect(),
-                        stale: false,
-                    }
-                }));
-            for (name, rule) in &module.constants {
-                let (value, from) = match rule {
-                    ConstantRule::Bound(value) => {
-                        (Scalar::Number(*value), "catalogue bound".to_owned())
-                    }
-                    ConstantRule::Pattern(pattern) => {
-                        let hits: Vec<_> = detections
-                            .iter()
-                            .copied()
-                            .filter(|h| h.pattern == *pattern)
-                            .collect();
-                        let found = if pattern == "row-lock" && module.name == "SettleOnce" {
-                            !evidence.iter().any(|h| h.pattern == "unlocked-settle")
-                        } else {
-                            !hits.is_empty()
-                        };
-                        let from = if found {
-                            hits.iter()
-                                .filter(|h| {
-                                    updates.is_empty()
-                                        || pattern != "row-lock"
-                                        || updates.iter().any(|u| related_read(h, u))
-                                })
-                                .map(|h| format!("{pattern} {}:{}", h.cite.path, h.cite.line))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        } else {
-                            format!("{pattern} not detected for every modeled operation")
-                        };
-                        (Scalar::Bool(found), from)
-                    }
-                };
-                map.constants.push(Constant {
+            for (name, action) in &module.actions {
+                let cites = evidence
+                    .iter()
+                    .filter(|h| action.evidence.matches(h, &anchors))
+                    .map(|h| h.cite.clone())
+                    .collect();
+                model.actions.push(Action {
                     module: module.name.clone(),
                     group: id.clone(),
                     name: name.clone(),
-                    value,
-                    from,
-                    adjustment: None,
+                    cites,
                 });
             }
-            if let Some(assumption) = &module.assumption {
-                map.assumptions.push(Assumption {
-                    text: format!("{id} {}. {assumption}", module.name),
-                    worst: String::new(),
-                });
+            for (name, rule) in &module.constants {
+                let value = match rule {
+                    ConstantRule::Bound(value) => Scalar::Number(*value),
+                    ConstantRule::Detected {
+                        evidence: rule,
+                        absent_if,
+                    } => Scalar::Bool(
+                        evidence.iter().any(|h| rule.matches(h, &anchors))
+                            && !absent_if.as_ref().is_some_and(|absent| {
+                                evidence
+                                    .iter()
+                                    .any(|h| h.pattern == *absent && rule.in_scope(h, &anchors))
+                            }),
+                    ),
+                };
+                model
+                    .constants
+                    .insert(format!("{id}/{}/{name}", module.name), value);
             }
         }
-        map.groups.push(group);
+        model.groups.push(group);
     }
-    map
+    let added: BTreeSet<_> = map.added.iter().map(|p| (&p.group, &p.module)).collect();
+    model
+        .configs
+        .extend(added.into_iter().map(|(group, module)| Config {
+            group: group.clone(),
+            file: format!("{module}.cfg"),
+            mutation: None,
+        }));
+    model
 }
 
-fn same_constant(a: &Constant, b: &Constant) -> bool {
-    a.module == b.module && a.group == b.group && a.name == b.name
-}
-
-fn constants_for<'a>(map: &'a FvMap, config: &Config) -> BTreeMap<&'a str, Scalar> {
-    map.constants
-        .iter()
-        .filter(|c| c.group == config.group && c.module == config.module())
-        .map(|c| {
-            (
-                c.name.as_str(),
-                c.adjustment.as_ref().map_or(c.value, |a| a.value),
-            )
+fn effective_constants<'a>(
+    model: &Model,
+    config: &Config,
+    module: &'a Module,
+    map: &FvMap,
+) -> BTreeMap<&'a str, Scalar> {
+    module
+        .constants
+        .keys()
+        .map(|name| {
+            let key = format!("{}/{}/{name}", config.group, module.name);
+            let value = config
+                .mutation
+                .and_then(|m| m.constants.get(name).copied())
+                .or_else(|| map.overrides.get(&key).map(|o| Scalar::Bool(o.value)))
+                .unwrap_or(model.constants[&key]);
+            (name.as_str(), value)
         })
         .collect()
 }
 
-fn generated(catalogue: &Catalogue, map: &FvMap) -> Result<BTreeMap<String, String>> {
+fn generated(
+    catalogue: &Catalogue,
+    model: &Model,
+    map: &FvMap,
+) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
-    for config in &map.configs {
+    for config in model
+        .configs
+        .iter()
+        .filter(|c| !c.module().starts_with("Added"))
+    {
         let module = catalogue.module(config.module())?;
         files.insert(
             format!("{}/{}.tla", config.group, module.name),
@@ -598,100 +800,51 @@ fn generated(catalogue: &Catalogue, map: &FvMap) -> Result<BTreeMap<String, Stri
         );
         files.insert(
             config.key(),
-            module.cfg(config, &constants_for(map, config)),
+            module.cfg(config, effective_constants(model, config, module, map)),
         );
     }
     Ok(files)
 }
 
-fn scan_map(git: &Git, rules: &Rules, map: &FvMap) -> Result<detect::Scan> {
-    ensure!(
-        crate::validate::is_sha(&map.base)
-            && crate::validate::is_sha(&map.head)
-            && git.rev(&map.base)? == map.base
-            && git.rev(&map.head)? == map.head,
-        "FV map needs full base and head commit IDs"
-    );
-    detect::scan(git, rules, &map.base, &map.head)
+fn stale_edits(map: &FvMap) -> Vec<String> {
+    let location = |c: &Cite| format!("{}:{}", c.path, c.line);
+    map.overrides
+        .iter()
+        .filter(|(_, o)| o.stale)
+        .map(|(key, o)| format!("override {key} has stale citation {}", location(&o.cite)))
+        .chain(
+            map.assumptions
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.stale)
+                .map(|(i, a)| {
+                    format!(
+                        "assumption {} has stale citation {}",
+                        i + 1,
+                        location(&a.cite)
+                    )
+                }),
+        )
+        .collect()
 }
 
-fn validate(
-    git: &Git,
-    root: &Path,
-    catalogue: &Catalogue,
-    scan: &detect::Scan,
-    map: &FvMap,
-) -> Result<Vec<String>> {
-    let mut expected = draft(catalogue, scan);
-    let mut problems = Vec::new();
-    if map.catalogue != expected.catalogue || map.groups != expected.groups {
-        problems.push("groups or catalogue version differ from extraction".to_owned());
-    }
-    if map
-        .promises
-        .iter()
-        .filter(|p| p.source == Source::Catalogue)
-        .ne(&expected.promises)
-    {
-        problems
-            .push("required catalogue promises or severities differ from extraction".to_owned());
-    }
-    if map.configs != expected.configs {
-        problems
-            .push("main configurations or required mutations differ from the catalogue".to_owned());
-    }
-    if map.actions.len() != expected.actions.len()
-        || map.actions.iter().zip(&expected.actions).any(|(a, b)| {
-            a.module != b.module || a.group != b.group || a.name != b.name || a.cites != b.cites
-        })
-    {
-        problems.push("actions or citations differ from extraction".to_owned());
-    }
-    if map.constants.len() != expected.constants.len()
-        || map
-            .constants
-            .iter()
-            .zip(&expected.constants)
-            .any(|(a, b)| !same_constant(a, b) || a.value != b.value || a.from != b.from)
-    {
-        problems.push("inferred constants differ from extraction".to_owned());
-    }
-    for assumption in &expected.assumptions {
-        if !map.assumptions.iter().any(|a| a.text == assumption.text) {
-            problems.push(format!(
-                "missing catalogue assumption '{}'",
-                assumption.text
-            ));
-        }
-    }
+fn validate(git: &Git, root: &Path, model: &Model, map: &FvMap) -> Result<Vec<String>> {
+    let mut problems = stale_edits(map);
     let mut cites = BTreeSet::new();
-    for a in &map.actions {
-        if a.stale {
-            problems.push(format!(
-                "{}/{}.{} has stale citations; review them and extract --fresh",
-                a.group, a.module, a.name
-            ));
-        }
-        cites.extend(&a.cites);
-    }
-    for c in &map.constants {
-        let Some(o) = &c.adjustment else { continue };
-        if o.reason.trim().is_empty()
-            || !matches!((c.value, o.value), (Scalar::Bool(_), Scalar::Bool(_)))
+    for (key, o) in &map.overrides {
+        if o.reason.trim().is_empty() || !matches!(model.constants.get(key), Some(Scalar::Bool(_)))
         {
             problems.push(format!(
-                "{}/{}.{} override needs a reason and a boolean inferred constant",
-                c.group, c.module, c.name
+                "{key} override needs a reason and a boolean inferred constant"
             ));
         }
         cites.insert(&o.cite);
-        if let Some(c) = expected
-            .constants
-            .iter_mut()
-            .find(|candidate| same_constant(candidate, c))
-        {
-            c.adjustment = Some(o.clone());
+    }
+    for a in &map.assumptions {
+        if a.text.trim().is_empty() {
+            problems.push("assumption needs text".to_owned());
         }
+        cites.insert(&a.cite);
     }
     let mut files = BTreeMap::new();
     for cite in cites {
@@ -732,21 +885,14 @@ fn validate(
             ));
         }
     }
-    for (name, want) in generated(catalogue, &expected)? {
-        if fs::read_to_string(root.join(&name)).as_deref().ok() != Some(&want) {
-            problems.push(format!(
-                "{name} differs from the catalogue; run fv extract to regenerate"
-            ));
-        }
-    }
     let mut added = BTreeSet::new();
-    for p in map.promises.iter().filter(|p| p.source == Source::Added) {
+    for p in &map.added {
         let id =
             |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         if !p.module.starts_with("Added")
             || !id(&p.module)
             || !id(&p.name)
-            || !expected.groups.iter().any(|g| g.id == p.group)
+            || !model.groups.iter().any(|g| g.id == p.group)
             || !added.insert((&p.group, &p.module, &p.name))
         {
             problems.push(format!(
@@ -767,22 +913,4 @@ fn validate(
         }
     }
     Ok(problems)
-}
-
-fn configs(map: &FvMap) -> Vec<Config> {
-    let mut configs = map.configs.clone();
-    let added: BTreeSet<_> = map
-        .promises
-        .iter()
-        .filter(|p| p.source == Source::Added)
-        .map(|p| (&p.group, &p.module))
-        .collect();
-    configs.extend(added.into_iter().map(|(group, module)| Config {
-        group: group.clone(),
-        file: format!("{module}.cfg"),
-        kind: Kind::Main,
-        expect: None,
-        breaks: None,
-    }));
-    configs
 }

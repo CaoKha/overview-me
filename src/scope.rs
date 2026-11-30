@@ -182,6 +182,12 @@ impl<'a> Scope<'a> {
         p
     }
 
+    pub(crate) fn remember_parsed(&self, path: &str, parsed: Rc<Parsed>) {
+        self.parsed
+            .borrow_mut()
+            .insert(path.to_owned(), Some(parsed));
+    }
+
     /// The repo file a relative specifier in `from` points to, with TypeScript's rules: `.js`
     /// stands for `.ts`, the extension can be left out, and a folder means its `index` file.
     fn resolve_path(&self, from: &str, spec: &str) -> Option<String> {

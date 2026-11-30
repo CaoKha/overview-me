@@ -5,56 +5,142 @@
       "name": "SettleOnce",
       "triggers": ["status-settle"],
       "actions": {
-        "Read": ["row-lock", "pending-read"],
-        "Settle": ["status-settle"],
-        "Commit": ["tx-boundary"]
+        "Read": {"patterns": ["row-lock", "pending-read"], "description": "Select a pending row and optionally lock it through commit.", "scope": "anchor"},
+        "Settle": {"patterns": ["status-settle"], "description": "Update the status, optionally rechecking it under the write lock."},
+        "Commit": {"patterns": ["tx-boundary"], "description": "Publish the status and, in a shared transaction, the credit."},
+        "Credit": {"patterns": ["balance-add"], "description": "Commit the credit after the status was committed separately."},
+        "Fail": {"patterns": [], "description": "Stop after the status commits and before a separate credit commits."}
       },
-      "constants": {"RowLock": "row-lock", "Rows": 2, "StatusRecheck": "status-settle", "Workers": 2},
-      "promises": {"BalanceMatchesSettled": "critical", "SettledOnce": "critical"},
-      "mutation": {"name": "no-lock-no-recheck", "constants": {"RowLock": false, "StatusRecheck": false}, "expect": 12, "breaks": "SettledOnce"}
+      "constants": {
+        "RowLock": {"patterns": ["row-lock"], "scope": "anchor", "absent_if": "unlocked-settle"},
+        "Rows": 2,
+        "StatusRecheck": {"patterns": ["status-settle"]},
+        "Workers": 2,
+        "SameTx": {"patterns": ["same-settle-tx"], "scope": "anchor", "absent_if": "separate-settle-tx"}
+      },
+      "promises": {
+        "BalanceMatchesSettled": {"severity": "critical", "text": "The balance equals the total for rows that settled.", "impact": "A settled row can go uncredited or an amount can be credited twice."},
+        "SettledOnce": {"severity": "critical", "text": "Each row settles at most once.", "impact": "The same row settles twice."}
+      },
+      "anchor": "status-settle",
+      "description": "Select a pending row, update its status and credit its balance.",
+      "assumptions": ["Bounds as listed.", "A status recheck that skips a row also skips its credit.", "Each settled row contributes one unit to the balance."],
+      "mutations": [
+        {
+          "name": "no-lock-no-recheck",
+          "constants": {"RowLock": false, "StatusRecheck": false},
+          "breaks": "SettledOnce"
+        },
+        {
+          "name": "separate-tx",
+          "constants": {"SameTx": false},
+          "breaks": "BalanceMatchesSettled"
+        }
+      ]
     },
     {
       "name": "CutoffSweep",
       "triggers": ["status-settle", "created-at-now", "cron-retry"],
       "actions": {
-        "Begin": ["created-at-now"],
-        "Insert": ["ledger-insert"],
-        "Commit": ["writer-transaction"],
-        "Tick": [],
-        "Cut": ["cron-job"],
-        "Select": ["cutoff-query"],
-        "Settle": ["status-settle"],
-        "Done": ["cron-job"],
-        "Retry": ["effect-retry"]
+        "Begin": {"patterns": ["created-at-now", "ledger-insert"], "description": "Begin the writer transaction and stage an invisible row."},
+        "Commit": {"patterns": ["writer-transaction"], "description": "Make the row visible and assign its timestamp if using commit time."},
+        "Tick": {"patterns": [], "description": "Advance the model clock."},
+        "Cut": {"patterns": ["cron-job"], "description": "Capture the cutoff when a scheduled attempt starts."},
+        "Select": {"patterns": ["cutoff-query"], "description": "Read visible pending rows older than the cutoff."},
+        "Settle": {"patterns": ["status-settle", "cron-job"], "description": "Settle the selected rows and complete the run."},
+        "Retry": {"patterns": ["effect-retry"], "description": "Restart a failed attempt before settlement."}
       },
-      "constants": {"CreatedAtIsTxStart": "created-at-now", "MaxClock": 3, "Retries": 1, "Runs": 2, "Txs": 2},
-      "promises": {"SweepCoversCutoff": "low"}
+      "constants": {
+        "CreatedAtIsTxStart": {"patterns": ["created-at-now"]},
+        "MaxClock": 3,
+        "Retries": 1,
+        "Runs": 2,
+        "Txs": 2
+      },
+      "promises": {
+        "SweepCoversCutoff": {"severity": "low", "text": "Every committed row older than a completed run’s cutoff has settled.", "impact": "A completed sweep can leave an eligible row pending."}
+      },
+      "description": "Check a scheduled sweep against rows with timestamps older than its cutoff.",
+      "assumptions": ["Bounds as listed.", "Database-side current timestamps use transaction-start time when configured.", "A retry restarts the attempt before settlement."]
     },
     {
       "name": "RmwProgress",
       "triggers": ["rmw-progress"],
-      "actions": {"Read": ["row-lock"], "Write": ["rmw-progress", "ledger-insert"], "Commit": ["tx-boundary"]},
-      "constants": {"Cap": 2, "Delta": 1, "RowLock": "row-lock", "Workers": 2},
-      "promises": {"CapHeld": "critical", "ProgressMatchesLedger": "critical"},
-      "mutation": {"name": "no-lock", "constants": {"RowLock": false}, "expect": 12, "breaks": "ProgressMatchesLedger"}
+      "actions": {
+        "Read": {"patterns": ["row-lock"], "description": "Read progress and optionally lock the row through commit.", "scope": "anchor"},
+        "Write": {"patterns": ["rmw-progress", "ledger-insert"], "description": "Stage the computed value and ledger insert if the value fits under the cap."},
+        "Commit": {"patterns": ["tx-boundary"], "description": "Publish the update and ledger entry together."}
+      },
+      "constants": {
+        "Cap": 2,
+        "Delta": 1,
+        "RowLock": {"patterns": ["row-lock"], "scope": "anchor"},
+        "Workers": 2
+      },
+      "promises": {
+        "CapHeld": {"severity": "critical", "text": "Progress stays within the cap.", "impact": "Progress can exceed the limit."},
+        "ProgressMatchesLedger": {"severity": "critical", "text": "Progress equals the sum of committed ledger entries.", "impact": "The recorded progress can undercount the committed increments."}
+      },
+      "anchor": "rmw-progress",
+      "description": "Read progress, write an increment within a cap and record a ledger entry.",
+      "assumptions": ["Bounds as listed.", "The update and ledger insert share a transaction.", "The update enforces the cap against the computed value."],
+      "mutations": [
+        {
+          "name": "no-lock",
+          "constants": {"RowLock": false},
+          "breaks": "ProgressMatchesLedger"
+        }
+      ]
     },
     {
       "name": "SavepointLedger",
       "triggers": ["savepoint-fallback", "ledger-insert"],
-      "actions": {"Write": ["ledger-insert"], "Fallback": ["savepoint-fallback"], "Charge": ["balance-add"], "Commit": ["tx-boundary"], "Abort": []},
-      "constants": {"Amount": 1, "WriteInCallerTx": "savepoint-fallback"},
-      "promises": {"RowIffCharged": "critical"},
-      "mutation": {"name": "outside-caller-tx", "constants": {"WriteInCallerTx": false}, "expect": 12, "breaks": "RowIffCharged"}
+      "actions": {
+        "Write": {"patterns": ["ledger-insert", "balance-add"], "description": "Stage the charge and nested insert, or publish the insert from an independent transaction."},
+        "Fallback": {"patterns": ["savepoint-fallback"], "description": "Roll back a failed insert and return the original input."},
+        "Commit": {"patterns": ["tx-boundary"], "description": "Publish the caller’s writes."},
+        "Abort": {"patterns": [], "description": "Roll back the caller’s transaction."}
+      },
+      "constants": {
+        "WriteInCallerTx": {"patterns": ["savepoint-fallback"]}
+      },
+      "promises": {
+        "RowIffCharged": {"severity": "critical", "text": "The ledger entry and charge appear together.", "impact": "A ledger entry can be committed without its charge."}
+      },
+      "description": "Check the caller’s charge against a nested ledger write that can fail.",
+      "assumptions": ["Bounds as listed.", "The fallback returns the original input and skips the caller’s charge.", "Each successful charge and ledger insert represent the same unit amount."],
+      "mutations": [
+        {
+          "name": "outside-caller-tx",
+          "constants": {"WriteInCallerTx": false},
+          "breaks": "RowIffCharged"
+        }
+      ]
     },
     {
       "name": "LockTimeout",
       "triggers": ["lock-timeout"],
-      "actions": {"First": ["row-lock"], "Second": ["row-lock"], "Timeout": ["lock-timeout"], "Commit": ["tx-boundary"]},
-      "constants": {"HasTimeout": "lock-timeout", "Txs": 2},
-      "properties": ["Terminates"],
-      "assumption": "Two transactions can acquire two locks in opposite order. A waiting transaction can abort and release its locks on timeout.",
-      "promises": {"Terminates": "low"},
-      "mutation": {"name": "no-timeout", "constants": {"HasTimeout": false}, "expect": 13, "breaks": "Terminates"}
+      "actions": {
+        "First": {"patterns": ["row-lock"], "description": "Acquire the first lock."},
+        "Second": {"patterns": ["row-lock"], "description": "Acquire the second lock."},
+        "Timeout": {"patterns": ["lock-timeout"], "description": "Abort a waiting transaction and release its locks."},
+        "Commit": {"patterns": ["tx-boundary"], "description": "Commit and release the locks."}
+      },
+      "constants": {
+        "HasTimeout": {"patterns": ["lock-timeout"]}
+      },
+      "promises": {
+        "Terminates": {"severity": "low", "text": "Both transactions eventually end.", "impact": "Two transactions can remain blocked indefinitely.", "property": true}
+      },
+      "description": "Check termination when two transactions contend for two locks.",
+      "assumptions": ["Bounds as listed.", "Two transactions can take the two locks in opposite order.", "A waiting transaction can abort and release its locks on timeout.", "Each transaction’s steps are weakly fair."],
+      "mutations": [
+        {
+          "name": "no-timeout",
+          "constants": {"HasTimeout": false},
+          "breaks": "Terminates"
+        }
+      ]
     }
   ]
 }
