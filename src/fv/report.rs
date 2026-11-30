@@ -112,8 +112,40 @@ fn short(c: &Cite) -> String {
     )
 }
 
-/// A counterexample as lanes: one column per process copy, one row per step, and the model
-/// variables the step changed. The last row, where the promise breaks, is marked ✗.
+/// A step's SQL in a few words: `lock tradesInPerp · update referees`.
+fn gist(what: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for part in what.split(", ") {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        let (op, table) = match words.as_slice() {
+            [op, table, "(lock)"] if *op == "select" => ("lock", *table),
+            [op, table, ..] => (if *op == "select" { "read" } else { *op }, *table),
+            _ => continue,
+        };
+        let item = format!("{op} {table}");
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out.join(" · ")
+}
+
+/// A TLA+ value for reading: strings without their quotes, processes by name.
+fn plain(v: &str, keys: &[&str]) -> String {
+    let v = v.trim();
+    let mut v = v
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .unwrap_or(v)
+        .to_owned();
+    for key in keys {
+        v = v.replace(key, &who(key, keys));
+    }
+    v
+}
+
+/// A counterexample as numbered steps: consecutive steps of one process read as one line, with
+/// the process and the model values it changed. The last line is where the promise breaks.
 fn trace_lanes(md: &mut String, group: &Group, trace: &[TraceStep]) {
     let Some(first) = trace.first().and_then(|s| s.state.as_object()) else {
         return;
@@ -122,29 +154,21 @@ fn trace_lanes(md: &mut String, group: &Group, trace: &[TraceStep]) {
     let keys: Vec<&str> = entries(&pc)
         .map(|e| e.into_iter().map(|(k, _)| k).collect())
         .unwrap_or_default();
-    let start: Vec<String> = first
-        .iter()
-        .filter(|(k, _)| !BOOKKEEPING.contains(&k.as_str()))
-        .map(|(k, v)| {
-            let v = text(v);
-            match entries(&v) {
-                Some(e) if !e.is_empty() && e.windows(2).all(|w| w[0].1 == w[1].1) => {
-                    format!("`{k}` `{}` for each", cell(e[0].1))
-                }
-                _ => format!("`{k}` `{}`", cell(&v)),
-            }
-        })
-        .collect();
-    let _ = writeln!(md, "Start: {}.\n", start.join(", "));
+    let shown = |k: &str| !BOOKKEEPING.contains(&k) && k != "clock";
+    // Each step: its lane, its words, and the model values it changed.
+    struct Row {
+        lane: usize,
+        title: String,
+        changes: Vec<String>,
+    }
     let ticks = trace.iter().any(|s| s.action.as_deref() == Some("Tick"));
     let mut head: Vec<String> = keys.iter().map(|k| who(k, &keys)).collect();
     if ticks {
-        head.push("clock".to_owned());
+        head.push("time".to_owned());
     }
-    let _ = writeln!(md, "| # | {} | Changes |", head.join(" | "));
-    let _ = writeln!(md, "|---|{}---|", "---|".repeat(head.len()));
-    let last = trace.len().saturating_sub(2);
-    for (i, pair) in trace.windows(2).enumerate() {
+    let mut changed_vars = std::collections::BTreeSet::new();
+    let mut rows: Vec<Row> = Vec::new();
+    for pair in trace.windows(2) {
         let (before, after) = (&pair[0].state, &pair[1].state);
         let action = pair[1].action.as_deref().unwrap_or("step");
         let action = action.split(['(', ' ', '[']).next().unwrap_or(action);
@@ -152,64 +176,121 @@ fn trace_lanes(md: &mut String, group: &Group, trace: &[TraceStep]) {
             before.get("pc").map(text).unwrap_or_default(),
             after.get("pc").map(text).unwrap_or_default(),
         );
-        // The lane: the process whose program counter moved, or the clock.
-        let lane = entries(&pc_before)
+        let moved = entries(&pc_before)
             .zip(entries(&pc_after))
             .and_then(|(b, a)| b.iter().zip(&a).position(|(x, y)| x.1 != y.1));
         let known = group.actions.iter().find(|a| a.name == action);
-        let words = if action == "Tick" {
-            "time passes".to_owned()
+        let (lane, title, _detail) = if action == "Tick" {
+            (head.len() - 1, "tick".to_owned(), String::new())
         } else if action.ends_with("_fail") {
-            "fails, rolls back".to_owned()
-        } else if action.ends_with("_timeout") {
-            "lock wait times out, rolls back".to_owned()
-        } else {
-            known.map_or_else(
-                || action.to_owned(),
-                |a| format!("{} · {}", a.what, short(&a.cite)),
+            (
+                moved.unwrap_or_default(),
+                "fails".to_owned(),
+                "rolls back".to_owned(),
             )
-        };
-        let mut cells = vec![String::new(); head.len()];
-        let column = if action == "Tick" {
-            (ticks).then(|| head.len() - 1)
+        } else if action.ends_with("_timeout") {
+            (
+                moved.unwrap_or_default(),
+                "lock timeout".to_owned(),
+                "rolls back".to_owned(),
+            )
         } else {
-            lane
+            let lane = moved.unwrap_or_default();
+            match known {
+                Some(a) if a.what == "begins a transaction" => {
+                    (lane, "begin".to_owned(), short(&a.cite))
+                }
+                Some(a) if a.what == "commits" => (lane, "commit".to_owned(), short(&a.cite)),
+                Some(a) => {
+                    let name = a.cite.symbol.rsplit('.').next().unwrap_or(&a.cite.symbol);
+                    let name = if name.is_empty() {
+                        gist(&a.what)
+                    } else {
+                        name.to_owned()
+                    };
+                    (
+                        lane,
+                        name,
+                        format!("{} · {}", gist(&a.what), short(&a.cite)),
+                    )
+                }
+                None => (lane, action.to_owned(), String::new()),
+            }
         };
-        if let Some(c) = column {
-            cells[c] = cell(&words);
-        }
         let mut changes = Vec::new();
         if let (Some(b), Some(a)) = (before.as_object(), after.as_object()) {
-            for (k, new) in a
-                .iter()
-                .filter(|(k, _)| !BOOKKEEPING.contains(&k.as_str()) && k.as_str() != "clock")
-            {
+            for (k, new) in a.iter().filter(|(k, _)| shown(k)) {
                 let (old, new) = (b.get(k).map(text).unwrap_or_default(), text(new));
                 if old == new {
                     continue;
                 }
+                changed_vars.insert(k.clone());
                 match (entries(&old), entries(&new)) {
                     (Some(o), Some(n)) if o.len() == n.len() => {
-                        for ((key, ov), (_, nv)) in o.iter().zip(&n).filter(|(x, y)| x.1 != y.1) {
+                        for ((key, _), (_, nv)) in o.iter().zip(&n).filter(|(x, y)| x.1 != y.1) {
                             changes.push(format!(
-                                "`{k}[{}]` {} → {}",
+                                "`{k}[{}]` = {}",
                                 who(key, &keys),
-                                cell(ov),
-                                cell(nv)
+                                cell(&plain(nv, &keys))
                             ));
                         }
                     }
-                    _ => changes.push(format!("`{k}` {} → {}", cell(&old), cell(&new))),
+                    _ => changes.push(format!("`{k}` = {}", cell(&plain(&new, &keys)))),
                 }
             }
         }
+        // Consecutive steps of one process read as one line.
+        if let Some(prev) = rows.last_mut()
+            && prev.lane == lane
+        {
+            // Several statements of one function read as that function once.
+            if prev.title.rsplit(" · ").next() != Some(title.as_str()) {
+                prev.title = format!("{} · {}", prev.title, title);
+            }
+            prev.changes.extend(changes);
+            continue;
+        }
+        rows.push(Row {
+            lane,
+            title,
+            changes,
+        });
+    }
+    // The start, for the variables the trace changes.
+    let start: Vec<String> = first
+        .iter()
+        .filter(|(k, _)| changed_vars.contains(*k))
+        .map(|(k, v)| {
+            let v = text(v);
+            match entries(&v) {
+                Some(e) if !e.is_empty() && e.windows(2).all(|w| w[0].1 == w[1].1) => {
+                    format!("`{k}` = {} for each", cell(&plain(e[0].1, &keys)))
+                }
+                _ => format!("`{k}` = {}", cell(&plain(&v, &keys))),
+            }
+        })
+        .collect();
+    if !start.is_empty() {
+        let _ = writeln!(md, "   At the start: {}.\n", start.join(", "));
+    }
+    let last = rows.len().saturating_sub(1);
+    for (i, row) in rows.iter().enumerate() {
+        let changes = if row.changes.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", row.changes.join(", "))
+        };
         let _ = writeln!(
             md,
-            "| {}{} | {} | {} |",
-            if i == last { "✗ " } else { "" },
+            "   {}. `{}` ({}){changes}{}",
             i + 1,
-            cells.join(" | "),
-            changes.join(", ")
+            row.title,
+            cell(&head[row.lane]),
+            if i == last {
+                ". **The promise breaks here.**"
+            } else {
+                ""
+            }
         );
     }
 }
@@ -222,7 +303,7 @@ pub(super) fn render(
     map: &FvMap,
     fresh: bool,
 ) -> Result<()> {
-    let (version, results, timings) = results::load(git, root, configs)?;
+    let (version, results, _) = results::load(git, root, configs)?;
     let mut findings: Vec<(&Group, Promise, &results::Verdict)> = Vec::new();
     let mut errors = Vec::new();
     for group in groups {
@@ -260,6 +341,12 @@ pub(super) fn render(
         plural(findings.len(), "violation", "violations"),
         plural(errors.len(), "model error", "model errors"),
     );
+    let main_of = |group: &Group, promise: &str| {
+        configs.iter().find(|c| {
+            c.group == group.id
+                && matches!(&c.kind, ConfigKind::Main { promise: q } if q == promise)
+        })
+    };
     let held = configs
         .iter()
         .filter(|c| matches!(c.kind, ConfigKind::Main { .. }) && results[&c.key()].exit == 0)
@@ -279,66 +366,48 @@ pub(super) fn render(
             if n == 1 { "promise is" } else { "promises are" }
         ),
     };
+
+    // Verdict: every promise, worst first, with its model and state count.
     let _ = writeln!(
         md,
-        "\n## Verdict\n\n**{headline}** {held} {} at the bounds below. With its guards switched off, each model must break a promise, so a pass is not vacuous. The CLI wrote each model's processes, steps, transactions and locks from the code; the model wrote the state, the effects and the promise formulas.\n",
+        "\n## Verdict\n\n**{headline}** {held} {} at the bounds below. The CLI wrote each model's processes, steps, transactions and locks from the code; the model wrote the state, the effects and the promise formulas.\n",
         if held == 1 {
             "promise holds"
         } else {
             "promises hold"
         }
     );
-    md.push_str(
-        "| Promise | Model | Result | Severity | Guards off |\n| --- | --- | --- | --- | --- |\n",
-    );
+    md.push_str("| Promise | Result | Model | Distinct states |\n| --- | --- | --- | --- |\n");
     let mut verdicts: Vec<(usize, String)> = Vec::new();
     for group in groups {
-        for c in configs.iter().filter(|c| c.group == group.id) {
-            let ConfigKind::Main { promise } = &c.kind else {
+        let text = fs::read_to_string(root.join(group.spec())).unwrap_or_default();
+        let added = skeleton::added_promises(&skeleton::regions(&text).1);
+        for p in group.promises.iter().chain(&added) {
+            let Some(c) = main_of(group, &p.name) else {
                 continue;
             };
             let result = &results[&c.key()];
-            let Some(p) = group
-                .promises
-                .iter()
-                .find(|p| &p.name == promise)
-                .cloned()
-                .or_else(|| {
-                    let text = fs::read_to_string(root.join(group.spec())).ok()?;
-                    skeleton::added_promises(&skeleton::regions(&text).1)
-                        .into_iter()
-                        .find(|p| &p.name == promise)
-                })
-            else {
-                continue;
-            };
             let (rank, verdict) = if !result.valid_for(c) {
-                (1, "⚠ model error")
+                (1, "⚠ model error".to_owned())
             } else if result.exit == 0 {
-                (2, "✓ holds")
+                (2, "✓ holds".to_owned())
             } else {
-                (0, "✗ violated")
+                (
+                    0,
+                    format!("✗ violated, {}", p.severity.label().to_ascii_lowercase()),
+                )
             };
-            let off = configs
-                .iter()
-                .find(|m| {
-                    m.group == group.id
-                        && matches!(&m.kind, ConfigKind::Mutation { promise: q } if q == promise)
-                })
-                .map_or("—", |m| {
-                    if results[&m.key()].exit != 0 {
-                        "✓ breaks"
-                    } else {
-                        "⚠ still holds"
-                    }
-                });
+            let states = result
+                .output
+                .distinct
+                .map_or_else(|| "—".to_owned(), |n| n.to_string());
             verdicts.push((
                 rank,
                 format!(
-                    "| {} | {} | {verdict} | {} | {off} |\n",
+                    "| `{}`: {} | {verdict} | {} | {states} |\n",
                     p.name,
-                    group.id,
-                    p.severity.label().to_ascii_lowercase()
+                    cell(&p.text),
+                    group.id
                 ),
             ));
         }
@@ -347,25 +416,75 @@ pub(super) fn render(
     for (_, row) in verdicts {
         md.push_str(&row);
     }
-    if !findings.is_empty() {
-        md.push_str("\n## Violations\n\n");
-        for (group, p, _) in &findings {
-            let reading = slot("tell the trace in one paragraph, in the code's own words");
-            let outcome = slot(&format!(
-                "give the concrete worst outcome of {} in this codebase",
-                p.name
-            ));
-            let _ = writeln!(
-                md,
-                // A tight item (line breaks, no blank lines) so the page turns **severity** into a chip.
-                "- **{}** {} in {}: {}  \n  {reading}  \n  Worst outcome: {outcome}",
-                p.severity.label().to_ascii_lowercase(),
-                p.name,
-                group.id,
-                p.text
-            );
-        }
+    md.push('\n');
+    for group in groups {
+        let runs: Vec<String> = group
+            .processes
+            .iter()
+            .map(|p| {
+                let name = p.source.cite.symbol.rsplit('.').next().unwrap_or_default();
+                let retry = if p.retries > 0 {
+                    format!(", {} retry", p.retries)
+                } else {
+                    String::new()
+                };
+                format!("{} × `{name}`{retry}", p.copies)
+            })
+            .collect();
+        let clock = if group.timestamps.is_empty() {
+            ""
+        } else {
+            ", a clock of 3 ticks"
+        };
+        let _ = writeln!(
+            md,
+            "{}: {}{clock}, and any step can fail and roll back.  ",
+            group.id,
+            runs.join(", ")
+        );
     }
+
+    // One section per violation: the story, the steps, the outcome, a fix.
+    for (index, (group, p, result)) in findings.iter().enumerate() {
+        let _ = writeln!(
+            md,
+            "\n## Finding {}: {} in {} ({})\n\n{}\n",
+            index + 1,
+            p.name,
+            group.id,
+            p.severity.label().to_ascii_lowercase(),
+            p.text
+        );
+        let _ = writeln!(
+            md,
+            "{}\n",
+            slot("tell what happens in one paragraph, in the code's own words, citing path:line")
+        );
+        if let Some(trace) = &result.output.trace {
+            md.push_str("Steps:\n\n");
+            trace_lanes(&mut md, group, trace);
+        }
+        match result.output.loop_to {
+            Some(target) if target >= 0 => {
+                let _ = writeln!(md, "\nThe trace then loops back to step {target}.");
+            }
+            Some(_) => md.push_str(
+                "\nFrom the last step on, nothing more happens: the waiting step never runs.\n",
+            ),
+            None => {}
+        }
+        let _ = writeln!(
+            md,
+            "\n**Worst realistic outcome:** {}\n\n**Possible fix:** {}",
+            slot(&format!(
+                "the concrete worst outcome of {} in this codebase",
+                p.name
+            )),
+            slot("a fix to consider, or why none is needed")
+        );
+    }
+
+    // The models: what each runs and which code each action stands for.
     for group in groups {
         let roots: Vec<String> = group
             .processes
@@ -381,83 +500,81 @@ pub(super) fn render(
             })
             .collect();
         let _ = writeln!(md, "\n## Model {}: {}\n", group.id, roots.join(" and "));
-        md.push_str("What it runs:\n\n");
-        for p in &group.processes {
-            let _ = writeln!(
-                md,
-                "- `{}` (`{}:{}`), {} {}{}: {} {}.",
-                p.source.cite.symbol,
-                p.source.cite.path,
-                p.source.cite.line,
-                p.copies,
-                if p.copies == 1 {
-                    "copy"
-                } else {
-                    "copies at once"
-                },
-                if p.retries > 0 {
-                    format!(", {} retry", p.retries)
-                } else {
-                    String::new()
-                },
-                p.steps.len(),
-                if p.steps.len() == 1 { "step" } else { "steps" }
-            );
-        }
-        md.push_str("- Any step can fail and roll back its open transaction.\n");
-        if !group.timestamps.is_empty() {
-            md.push_str(
-                "- A clock advances; rows are stamped with their transaction's start time.\n",
-            );
-        }
-        md.push_str("\nPromises:\n\n");
-        for p in &group.promises {
-            let _ = writeln!(
-                md,
-                "- **{}** ({}): {}",
-                p.name,
-                p.severity.label().to_ascii_lowercase(),
-                p.text
-            );
-        }
-        for (_, p, result) in findings.iter().filter(|(g, _, _)| g.id == group.id) {
-            let _ = writeln!(md, "\n### Counterexample: {} breaks\n", p.name);
-            if let Some(trace) = &result.output.trace {
-                trace_lanes(&mut md, group, trace);
-            }
-            // `loopTo` is a 0-based trace index; -1 means the last state repeats forever.
-            match result.output.loop_to {
-                Some(target) if target >= 0 => {
-                    let _ = writeln!(md, "\nThe trace then loops back to step {target}.");
-                }
-                Some(_) => md.push_str(
-                    "\nFrom the last step on, nothing more happens: the waiting step never runs.\n",
-                ),
-                None => {}
-            }
-        }
+        let promises: Vec<String> = group
+            .promises
+            .iter()
+            .map(|p| format!("`{}`", p.name))
+            .collect();
         let _ = writeln!(
             md,
-            "\n### Steps and code\n\n| Step | What it does | Code at head |\n| --- | --- | --- |"
+            "It checks {} over every interleaving of these processes. Each SQL statement is one atomic step, under READ COMMITTED; a transaction's writes become visible at its commit.\n",
+            promises.join(", ")
         );
+        md.push_str("| Action | Code it stands for |\n| --- | --- |\n");
         for a in &group.actions {
-            let _ = writeln!(
-                md,
-                "| {} | {} | {} |",
-                a.name,
-                cell(&a.what),
-                citations([&a.cite])
-            );
+            let code = if a.what == "begins a transaction" || a.what == "commits" {
+                format!(
+                    "{} {}",
+                    if a.what == "commits" {
+                        "Commit of"
+                    } else {
+                        "Start of"
+                    },
+                    citations([&a.cite])
+                )
+            } else {
+                format!("{}: {}", citations([&a.cite]), cell(&gist(&a.what)))
+            };
+            let _ = writeln!(md, "| `{}` | {code} |", a.name);
         }
-        for g in &group.guards {
-            let _ = writeln!(
-                md,
-                "\nGuard `{}`: {} at {}",
-                g.name,
-                g.kind,
-                citations([&g.cite])
-            );
-        }
+    }
+
+    // Mutations: guards switched off, and whether a promise caught it.
+    md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail. A model whose mutations all pass ignores its guards: a model error.\n\n| Model | Switched off | Promise | Caught | Trace |\n| --- | --- | --- | --- | --- |\n");
+    for c in configs {
+        let ConfigKind::Mutation { promise } = &c.kind else {
+            continue;
+        };
+        let Some(group) = groups.iter().find(|g| g.id == c.group) else {
+            continue;
+        };
+        let property = group
+            .promises
+            .iter()
+            .any(|p| &p.name == promise && p.property);
+        let off: Vec<String> = group
+            .guards
+            .iter()
+            .filter(|g| (g.kind == "timeout") == property)
+            .map(|g| format!("{} at {}", g.kind, short(&g.cite)))
+            .collect();
+        let result = &results[&c.key()];
+        let (caught, trace) = if !result.valid_for(c) {
+            ("⚠ model error".to_owned(), "—".to_owned())
+        } else if result.exit == 0 {
+            ("⚠ still holds".to_owned(), "—".to_owned())
+        } else {
+            (
+                "✓ breaks".to_owned(),
+                result
+                    .output
+                    .trace
+                    .as_ref()
+                    .map_or_else(|| "—".to_owned(), |t| format!("{} steps", t.len())),
+            )
+        };
+        let _ = writeln!(
+            md,
+            "| {} | {} | `{promise}` | {caught} | {trace} |",
+            c.group,
+            off.join(", ")
+        );
+    }
+    for group in results::guards_ignored(configs, |c| results.get(&c.key())) {
+        let _ = writeln!(
+            md,
+            "\n**Model error in {group}:** switching every guard off breaks no promise."
+        );
     }
     if !errors.is_empty() {
         md.push_str("\n## Model errors\n\n");
@@ -476,37 +593,24 @@ pub(super) fn render(
             );
         }
     }
-    md.push_str("\n## Bounds and state counts\n\nA pass covers the reachable states of the model at these bounds: the listed copies of each process, one retry where the code retries, and a clock of 3 ticks where rows are timestamped.\n\n| Configuration | Distinct | Generated | Seconds |\n| --- | --- | --- | --- |\n");
-    for c in configs {
-        let key = c.key();
-        let result = &results[&key];
-        let count = |n: Option<u64>| n.map_or_else(|| "—".to_owned(), |n| n.to_string());
-        let _ = writeln!(
-            md,
-            "| `{key}` | {} | {} | {} |",
-            count(result.output.distinct),
-            count(result.output.generated),
-            timings
-                .get(&key)
-                .map_or_else(|| "—".to_owned(), |s| format!("{s:.3}"))
-        );
-    }
-    md.push_str("\n## Assumptions\n\n- Locks are per table: a lock on one row is modelled as blocking every row of that table. An UPDATE or DELETE locks its table until commit, and a step takes all its locks when it starts.\n- A failure rolls back the open transaction; a job with retries restarts from its first step.\n- Postgres resolves lock cycles itself, so only a holder that never commits keeps a waiter waiting.\n");
+
+    md.push_str("\n## Assumptions and not checked\n\n### The model trusts\n\n- Locks are per table: a lock on one row is modelled as blocking every row of that table. An UPDATE or DELETE locks its table until commit, and a step takes all its locks when it starts.\n- A failure rolls back the open transaction; a job with retries restarts from its first step.\n- Postgres resolves lock cycles itself, so only a holder that never commits keeps a waiter waiting.\n");
     for a in &map.assumptions {
         let _ = writeln!(md, "- {} {}", a.text, citations([&a.cite]));
     }
-    md.push_str("\n## What was not checked\n\n- Code outside the groups below, interleavings beyond the bounds, and statements the scanner did not recognise.\n- Processes in files the PR did not change: a writer there that races with the changed code is not a candidate.\n- A lock timeout inside a savepoint rolls back the whole transaction in the model; in the code only the savepoint rolls back.\n");
+    md.push_str("\n### Not checked\n\n- Interleavings beyond the bounds above: a pass covers the model at those bounds, not the running system.\n- Processes in files the PR did not change: a writer there that races with the changed code is not a candidate.\n- A lock timeout inside a savepoint rolls back the whole transaction in the model; in the code only the savepoint rolls back.\n");
     for group in groups {
         for p in &group.omitted {
             let _ = writeln!(
                 md,
-                "- Process `{}` in {} ({}): shares a table with this group; only the two partners that the PR changes most were modelled.",
+                "- `{}` ({}) also writes {}'s tables; it was not modelled.",
                 p.source.cite.symbol,
-                group.id,
-                citations([&p.source.cite])
+                citations([&p.source.cite]),
+                group.id
             );
         }
     }
+
     md.push_str("\n## Rerun\n\nRun the checks again through `fv check`, which caps each run's time and memory (set `OVERVIEW_ME_FV_MEMORY_MB` to at most half the free memory):\n\n```sh\n");
     let map_path = shell_quote(&fs::canonicalize(root)?.join("fv-map.json"));
     let _ = writeln!(

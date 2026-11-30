@@ -313,10 +313,10 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
         .expect("render")
     );
     let report = fs::read_to_string(root.join("report.md")).expect("report");
-    assert!(report.contains("| WindowCovers | g1 | ✗ violated | low | ✓ breaks |"));
-    assert!(report.contains("| SettledAtMostOnce | g1 | ✓ holds | critical | ✓ breaks |"));
+    assert!(report.contains("| `WindowCovers`: ") && report.contains("✗ violated, low"));
+    assert!(report.contains("## Finding 1: WindowCovers in g1 (low)"));
     assert!(
-        report.contains("| ✗ "),
+        report.contains("**The promise breaks here.**"),
         "the step that breaks the promise is marked"
     );
 }
