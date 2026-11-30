@@ -227,12 +227,7 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
         .iter()
         .flat_map(|(_, f)| f.syntax.transactions.iter().cloned())
         .collect();
-    let tables: BTreeSet<String> = statements
-        .iter()
-        .flat_map(|s| s.all())
-        .map(|s| s.table.clone())
-        .collect();
-    let processes = statement::processes(git, head, &files, &statements, &tables)?;
+    let processes = statement::processes(git, head, &files, &statements)?;
     let changed = |s: &statement::Statement| {
         s.all().any(|x| {
             scan.changed.get(&x.source.cite.path).is_some_and(|r| {
@@ -362,13 +357,7 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             .cloned()
             .collect();
         let facts = facts_of(&statements, &members, &timestamps);
-        let has_timeout = members.iter().flat_map(|p| &p.steps).any(|s| {
-            s.transaction.as_deref().is_some_and(|t| {
-                transactions
-                    .iter()
-                    .any(|x| x.id == t && !x.timeouts.is_empty())
-            })
-        });
+        let has_timeout = times_out(&members, &transactions);
         // Two seeds that reach the same changed code on the same tables make the same model.
         let signature: BTreeSet<(&str, usize)> = members
             .iter()
@@ -565,9 +554,15 @@ fn times_out(processes: &[statement::Process], transactions: &[statement::Transa
     })
 }
 
+/// A symbol without its container: `Class.method` → `method`.
+fn short_symbol(symbol: &str) -> &str {
+    symbol.rsplit('.').next().unwrap_or(symbol)
+}
+
 /// A process's name in plans and specs: its root symbol.
 fn root_of(p: &statement::Process) -> String {
-    skeleton::ident(p.source.cite.symbol.rsplit('.').next().unwrap_or("proc"))
+    let name = short_symbol(&p.source.cite.symbol);
+    skeleton::ident(if name.is_empty() { "proc" } else { name })
 }
 
 /// Why a planned step is not one atomic action in the code, if it is not. A step is one
@@ -985,16 +980,13 @@ fn extract(
         );
     }
     let map_path = dir.join("fv-map.json");
-    let mut map = match read_json::<FvMap>(&map_path) {
-        Ok(map) if !fresh && map.base == base && map.head == head => map,
-        _ => FvMap {
-            base: base.clone(),
-            head: head.clone(),
-            assumptions: Vec::new(),
-            also: Vec::new(),
-            plans: Vec::new(),
-        },
-    };
+    let mut map = old.unwrap_or_else(|| FvMap {
+        base: base.clone(),
+        head: head.clone(),
+        assumptions: Vec::new(),
+        also: Vec::new(),
+        plans: Vec::new(),
+    });
     map.also.extend(add.iter().cloned());
     map.also.sort_unstable();
     map.also.dedup();

@@ -141,17 +141,29 @@ fn limit(var: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
-/// Resident memory of a process in MB, from `ps` (Linux and macOS).
+/// Resident memory of a process in MB: `/proc` on Linux, `ps` elsewhere.
 fn rss_mb(pid: u32) -> Option<u64> {
-    let out = Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(|kb| kb / 1024)
+    // Linux: read it without spawning a process on every poll.
+    let kb = if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmRSS:"))?
+            .trim()
+            .trim_end_matches("kB")
+            .trim()
+            .parse::<u64>()
+            .ok()?
+    } else {
+        let out = Command::new("ps")
+            .args(["-o", "rss=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<u64>()
+            .ok()?
+    };
+    Some(kb / 1024)
 }
 
 /// Runs everystate, stopping it past `OVERVIEW_ME_FV_SECONDS` (default 120) or

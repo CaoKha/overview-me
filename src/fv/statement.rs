@@ -164,7 +164,7 @@ pub(super) fn scan(
         transactions,
         ..Syntax::default()
     };
-    let (recheck, skip_locked, cutoff, retry) = statement_patterns();
+    let found = |id: &str, text: &str| patterns.matches(id, text).next().is_some();
     let mut queries = Vec::new();
     let mut definitions = Vec::new();
     // Same-file helpers a predicate may call, such as `where(isPending({ cutoff }))`.
@@ -195,7 +195,7 @@ pub(super) fn scan(
         }
         if node
             .child_by_field_name("function")
-            .is_some_and(|f| &source[f.byte_range()] == "cronJob")
+            .is_some_and(|f| found("cron-job", &format!("{}(", &source[f.byte_range()])))
             && let Some(symbol) = enclosing(parsed, node.start_byte())
         {
             let decl = &masked[parsed.symbols[symbol].bytes.clone()];
@@ -205,9 +205,15 @@ pub(super) fn scan(
             }
             syntax.schedules.insert(
                 symbol,
-                retry
-                    .captures(decl)
-                    .map_or(0, |m| u32::from(m[1].bytes().any(|b| b != b'0'))),
+                patterns
+                    .matches("effect-retry", decl)
+                    .next()
+                    .map_or(0, |m| {
+                        u32::from(
+                            m.name("times")
+                                .is_some_and(|t| t.as_str().bytes().any(|b| b != b'0')),
+                        )
+                    }),
             );
         }
         let operation = method(node, source);
@@ -249,14 +255,14 @@ pub(super) fn scan(
                     {
                         lock = Some(Lock {
                             mode: mode.to_owned(),
-                            skip_locked: skip_locked.is_match(&masked[call.byte_range()]),
+                            skip_locked: found("skip-locked", &masked[call.byte_range()]),
                             cite: method_cite(call, cite(call)),
                         });
                     }
                 }
                 Some("where") => {
                     let predicate = &masked[call.byte_range()];
-                    if operation == "update" && recheck.is_match(predicate) {
+                    if operation == "update" && found("status-recheck", predicate) {
                         guard = Some(method_cite(call, cite(call)));
                     }
                     if operation == "select" {
@@ -265,9 +271,9 @@ pub(super) fn scan(
                             .filter_map(|m| helpers.get(&m[1]).copied());
                         for text in std::iter::once(predicate).chain(called) {
                             cutoffs.extend(
-                                cutoff
-                                    .captures_iter(text)
-                                    .map(|m| (m[1].to_owned(), m[2].to_owned())),
+                                patterns
+                                    .matches("cutoff-query", text)
+                                    .map(|m| (m["table"].to_owned(), m["column"].to_owned())),
                             );
                         }
                     }
@@ -412,19 +418,6 @@ fn helper_call() -> &'static Regex {
     CALL.get_or_init(|| Regex::new(r"\b([A-Za-z_$][\w$]*)\s*\(").expect("valid call pattern"))
 }
 
-fn statement_patterns() -> &'static (Regex, Regex, Regex, Regex) {
-    static PATTERNS: std::sync::OnceLock<(Regex, Regex, Regex, Regex)> = std::sync::OnceLock::new();
-    PATTERNS.get_or_init(|| {
-        let re = |s| Regex::new(s).expect("valid SQL syntax pattern");
-        (
-            re(r#"\b(?:eq\s*\(\s*(?:[\w$.]+\.)?status\s*,\s*['"][^'"]+['"]|(?:[\w$.]+\.)?\bstatus\s*=\s*['"][^'"]+['"])"#),
-            re(r"\bskipLocked\s*:\s*true\b"),
-            re(r"\b(?:lt|lte)\s*\(\s*([\w$]+)\s*\.\s*([\w$]+)\s*,"),
-            re(r"\bEffect\s*\.\s*retry\s*\(\s*\{[^}]*\btimes\s*:\s*([0-9]+)\b"),
-        )
-    })
-}
-
 fn method_cite(call: Node<'_>, mut cite: Cite) -> Cite {
     if let Some(p) = call
         .child_by_field_name("function")
@@ -505,10 +498,6 @@ impl Statement {
     pub fn all(&self) -> impl Iterator<Item = &Self> {
         std::iter::once(self).chain(&self.parts)
     }
-
-    pub fn touches(&self, tables: &BTreeSet<String>) -> bool {
-        self.all().any(|s| tables.contains(&s.table))
-    }
 }
 
 type Symbol = (usize, usize);
@@ -582,7 +571,6 @@ pub(super) fn processes(
     head: &str,
     files: &[(&str, &File)],
     statements: &[Statement],
-    tables: &BTreeSet<String>,
 ) -> Result<Vec<Process>> {
     let scoped = files
         .iter()
@@ -696,7 +684,7 @@ pub(super) fn processes(
         {
             continue;
         }
-        if candidates.iter().any(|(k, _, _)| k == key) {
+        if candidates.iter().any(|(k, _)| k == key) {
             continue;
         }
         let (i, j) = *key;
@@ -704,17 +692,12 @@ pub(super) fn processes(
         let symbol = &file.parsed.symbols[j];
         let mut steps = Vec::new();
         order.inline(*key, None, None, &mut BTreeSet::new(), &mut steps);
-        let score = steps
-            .iter()
-            .filter(|step| statements[step.statement].touches(tables))
-            .count();
-        if score == 0 {
+        if steps.is_empty() {
             continue;
         }
         covered.extend(steps.iter().map(|s| s.statement));
         candidates.push((
             *key,
-            score,
             Process {
                 source: Source {
                     cite: Cite {
@@ -724,13 +707,13 @@ pub(super) fn processes(
                     },
                     end: symbol.end,
                 },
-                copies: 2,
+                copies: 1,
                 retries: file.syntax.schedules.get(&j).copied().unwrap_or_default(),
                 steps,
             },
         ));
     }
-    let mut all: Vec<_> = candidates.into_iter().map(|(_, _, p)| p).collect();
+    let mut all: Vec<_> = candidates.into_iter().map(|(_, p)| p).collect();
     all.sort_by(|a, b| a.source.cite.cmp(&b.source.cite));
     Ok(all)
 }

@@ -36,6 +36,16 @@ pub(super) struct Action {
     pub parts: Vec<(String, usize, usize)>,
     /// What the step does, in words: "insert ledger, update referees".
     pub what: String,
+    pub kind: ActionKind,
+}
+
+/// Which part of a transaction an action is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ActionKind {
+    Begin,
+    Step,
+    Commit,
 }
 
 /// A promise the model must state, from the kinds whose facts the group has.
@@ -133,11 +143,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
         .collect();
 
     // Labels per process, named after the root symbol and the statement's position.
-    let names: Vec<String> = input
-        .processes
-        .iter()
-        .map(|p| ident(p.source.cite.symbol.rsplit('.').next().unwrap_or("proc")))
-        .collect();
+    let names: Vec<String> = input.processes.iter().map(super::root_of).collect();
     let mut labels: Vec<Vec<Label>> = Vec::new();
     for (p, process) in input.processes.iter().enumerate() {
         let mut list = Vec::new();
@@ -355,7 +361,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
         .collect();
     if has_timeout && input.terminates {
         promises.push(Promise {
-            name: "Terminates".to_owned(),
+            name: super::TERMINATES.to_owned(),
             severity: crate::findings::Severity::Low,
             text: "A transaction waiting for a lock eventually stops waiting, even when the holder never commits.".to_owned(),
             hint: None,
@@ -497,6 +503,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         end: t.source.cite.line,
                         parts: Vec::new(),
                         what: "begins a transaction".to_owned(),
+                        kind: ActionKind::Begin,
                     });
                     if input.timestamps {
                         body.push_str("  /\\ txStart' = [txStart EXCEPT ![p] = clock]\n");
@@ -546,6 +553,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                             })
                             .collect::<Vec<_>>()
                             .join(", "),
+                        kind: ActionKind::Step,
                     });
                     let recheck = guards.iter().find(|g| {
                         g.kind == "recheck" && g.name == format!("Recheck_{}", label.name)
@@ -613,6 +621,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         end: t.source.cite.line,
                         parts: Vec::new(),
                         what: "commits".to_owned(),
+                        kind: ActionKind::Commit,
                     });
                     let _ = writeln!(out, "{}_effect(p) ==", label.name);
                     hole(

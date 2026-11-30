@@ -662,7 +662,8 @@ pub(crate) fn generated_paths(git: &Git, head: &str, paths: &[&str]) -> Result<H
     let mut args = vec!["check-attr", "--source", head, "-z", "diff", "--"];
     args.extend(paths);
     // `-z`: path NUL attribute NUL value NUL, for each path.
-    let out = match git.run(&args) {
+    // English messages, so an old git's "unknown option" is recognized in any locale.
+    let out = match git.run_env(&[("LC_ALL", "C")], &args) {
         Err(e)
             if e.to_string()
                 .contains("failed: error: unknown option `source'") =>

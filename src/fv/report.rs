@@ -9,10 +9,10 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 
 use super::results::{self, TraceStep};
-use super::skeleton::{self, Promise};
+use super::skeleton::{self, ActionKind, Promise};
 use super::{Cite, Config, ConfigKind, FvMap, Group, shell_quote};
 use crate::git::Git;
-use crate::render::{SLOT, slot};
+use crate::render::{SLOT, plural, slot};
 
 fn cell(value: &str) -> String {
     value.replace('|', "\\|").replace(['\r', '\n'], " ")
@@ -103,15 +103,6 @@ fn text(v: &Value) -> String {
 /// Variables the skeleton keeps for itself; the step's words already say what they show.
 const BOOKKEEPING: &[&str] = &["pc", "holder", "tries", "txStart"];
 
-/// The file and line of a cite, for a lane cell: `close-trades-at-price.ts:54`.
-fn short(c: &Cite) -> String {
-    format!(
-        "{}:{}",
-        c.path.rsplit('/').next().unwrap_or(&c.path),
-        c.line
-    )
-}
-
 /// A step's SQL in a few words: `lock tradesInPerp · update referees`.
 fn gist(what: &str) -> String {
     let mut out: Vec<String> = Vec::new();
@@ -180,41 +171,29 @@ fn trace_lanes(md: &mut String, group: &Group, trace: &[TraceStep]) {
             .zip(entries(&pc_after))
             .and_then(|(b, a)| b.iter().zip(&a).position(|(x, y)| x.1 != y.1));
         let known = group.actions.iter().find(|a| a.name == action);
-        let (lane, title, _detail) = if action == "Tick" {
-            (head.len() - 1, "tick".to_owned(), String::new())
+        let lane = moved.unwrap_or_default();
+        let (lane, title) = if action == "Tick" {
+            (head.len() - 1, "tick".to_owned())
         } else if action.ends_with("_fail") {
-            (
-                moved.unwrap_or_default(),
-                "fails".to_owned(),
-                "rolls back".to_owned(),
-            )
+            (lane, "fails".to_owned())
         } else if action.ends_with("_timeout") {
-            (
-                moved.unwrap_or_default(),
-                "lock timeout".to_owned(),
-                "rolls back".to_owned(),
-            )
+            (lane, "lock timeout".to_owned())
         } else {
-            let lane = moved.unwrap_or_default();
             match known {
-                Some(a) if a.what == "begins a transaction" => {
-                    (lane, "begin".to_owned(), short(&a.cite))
-                }
-                Some(a) if a.what == "commits" => (lane, "commit".to_owned(), short(&a.cite)),
+                Some(a) if a.kind == ActionKind::Begin => (lane, "begin".to_owned()),
+                Some(a) if a.kind == ActionKind::Commit => (lane, "commit".to_owned()),
                 Some(a) => {
-                    let name = a.cite.symbol.rsplit('.').next().unwrap_or(&a.cite.symbol);
-                    let name = if name.is_empty() {
-                        gist(&a.what)
-                    } else {
-                        name.to_owned()
-                    };
+                    let name = super::short_symbol(&a.cite.symbol);
                     (
                         lane,
-                        name,
-                        format!("{} · {}", gist(&a.what), short(&a.cite)),
+                        if name.is_empty() {
+                            gist(&a.what)
+                        } else {
+                            name.to_owned()
+                        },
                     )
                 }
-                None => (lane, action.to_owned(), String::new()),
+                None => (lane, action.to_owned()),
             }
         };
         let mut changes = Vec::new();
@@ -299,13 +278,6 @@ fn trace_lanes(md: &mut String, group: &Group, trace: &[TraceStep]) {
 /// the tables the steps lock or write.
 fn flow_block(group: &Group) -> String {
     use serde_json::{Map, json};
-    let label = |s: &str| {
-        if s.chars().count() > 25 {
-            format!("{}…", s.chars().take(24).collect::<String>())
-        } else {
-            s.to_owned()
-        }
-    };
     let mut nodes = Map::new();
     let mut tiers = Vec::new();
     let mut edges: Vec<Value> = Vec::new();
@@ -325,7 +297,7 @@ fn flow_block(group: &Group) -> String {
         for (k, step) in p.steps.iter().enumerate() {
             let st = &group.statements[step.statement];
             let key = format!("p{pi}s{k}");
-            let name = st.source.cite.symbol.rsplit('.').next().unwrap_or_default();
+            let name = super::short_symbol(&st.source.cite.symbol);
             let what: Vec<String> = st
                 .all()
                 .map(|x| {
@@ -340,7 +312,7 @@ fn flow_block(group: &Group) -> String {
             nodes.insert(
                 key.clone(),
                 json!({
-                    "label": label(if name.is_empty() { &st.table } else { name }),
+                    "label": crate::flow::label(if name.is_empty() { &st.table } else { name }),
                     "note": gist(&what.join(", ")),
                     "paths": [format!("{}:{}", st.source.cite.path, st.source.cite.line)],
                 }),
@@ -364,7 +336,7 @@ fn flow_block(group: &Group) -> String {
             }
             ids.push(key);
         }
-        let root = p.source.cite.symbol.rsplit('.').next().unwrap_or_default();
+        let root = super::short_symbol(&p.source.cite.symbol);
         let name = if p.copies > 1 {
             format!("{root} ×{}", p.copies)
         } else {
@@ -375,7 +347,7 @@ fn flow_block(group: &Group) -> String {
     for (key, path) in &tables {
         nodes.insert(
             key.clone(),
-            json!({ "label": label(key.trim_start_matches("t_")), "kind": "existing store", "paths": [path] }),
+            json!({ "label": crate::flow::label(key.trim_start_matches("t_")), "kind": "existing store", "paths": [path] }),
         );
     }
     // The tables sit between the first process and the others, so arrows run straight to them.
@@ -426,18 +398,16 @@ pub(super) fn render(
         }
     }
     // The line under the title becomes the page's fact pills (see assets/scripts/header.js).
-    let plural =
-        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let mut md = format!(
         "# PR model check\n\n{}...{} · sha {} · checker: {} · {} · {} · {} · {}\n",
         map.base,
         map.head,
         map.head,
         version.trim(),
-        plural(groups.len(), "group", "groups"),
-        plural(configs.len(), "configuration", "configurations"),
-        plural(findings.len(), "violation", "violations"),
-        plural(errors.len(), "model error", "model errors"),
+        plural(groups.len(), "group"),
+        plural(configs.len(), "configuration"),
+        plural(findings.len(), "violation"),
+        plural(errors.len(), "model error"),
     );
     let main_of = |group: &Group, promise: &str| {
         configs.iter().find(|c| {
@@ -520,7 +490,7 @@ pub(super) fn render(
             .processes
             .iter()
             .map(|p| {
-                let name = p.source.cite.symbol.rsplit('.').next().unwrap_or_default();
+                let name = super::short_symbol(&p.source.cite.symbol);
                 let retry = if p.retries > 0 {
                     format!(", {} retry", p.retries)
                 } else {
@@ -586,15 +556,7 @@ pub(super) fn render(
         let roots: Vec<String> = group
             .processes
             .iter()
-            .map(|p| {
-                p.source
-                    .cite
-                    .symbol
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
+            .map(|p| super::short_symbol(&p.source.cite.symbol).to_owned())
             .collect();
         let _ = writeln!(md, "\n## Model {}: {}\n", group.id, roots.join(" and "));
         let promises: Vec<String> = group
@@ -622,16 +584,11 @@ pub(super) fn render(
                 .filter(|a| a.name.starts_with(&format!("{root}_")))
             {
                 let at = format!("`{}:{}`", a.cite.path, a.cite.line);
-                let (step, code) = match a.what.as_str() {
-                    "begins a transaction" => ("begin".to_owned(), at),
-                    "commits" => ("commit".to_owned(), at),
-                    _ => (
-                        a.cite
-                            .symbol
-                            .rsplit('.')
-                            .next()
-                            .unwrap_or_default()
-                            .to_owned(),
+                let (step, code) = match a.kind {
+                    ActionKind::Begin => ("begin".to_owned(), at),
+                    ActionKind::Commit => ("commit".to_owned(), at),
+                    ActionKind::Step => (
+                        super::short_symbol(&a.cite.symbol).to_owned(),
                         format!("{at} {}", cell(&gist(&a.what))),
                     ),
                 };
@@ -651,14 +608,14 @@ pub(super) fn render(
             .collect();
         sites.sort_unstable();
         sites.dedup();
-        let count = |kind: &str, one: &str, many: &str| {
+        let count = |kind: &str, word: &str| {
             let n = sites.iter().filter(|s| s.0 == kind).count();
-            (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
+            (n > 0).then(|| plural(n, word))
         };
         let kinds: Vec<String> = [
-            count("lock", "lock", "locks"),
-            count("recheck", "recheck", "rechecks"),
-            count("timeout", "lock timeout", "lock timeouts"),
+            count("lock", "lock"),
+            count("recheck", "recheck"),
+            count("timeout", "lock timeout"),
         ]
         .into_iter()
         .flatten()

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use anyhow::{Context, Result};
 use regex::{Captures, Regex};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tree_sitter::Node;
 
 use crate::facts;
@@ -21,13 +21,11 @@ struct Rule {
     id: String,
     #[serde(rename = "match")]
     patterns: Vec<String>,
-    pending: Option<String>,
     prefix: Option<String>,
 }
 
 pub(super) struct Patterns {
     by_id: BTreeMap<String, Vec<Regex>>,
-    pending: Regex,
     table_prefix: String,
 }
 
@@ -44,12 +42,6 @@ impl Patterns {
             .prefix
             .clone()
             .context("missing table definition prefix")?;
-        let pending = Regex::new(
-            rule("status-settle")?
-                .pending
-                .as_deref()
-                .context("missing pending-status regex")?,
-        )?;
         let mut by_id = BTreeMap::new();
         for rule in rules {
             let patterns = rule
@@ -61,7 +53,6 @@ impl Patterns {
         }
         Ok(Self {
             by_id,
-            pending,
             table_prefix,
         })
     }
@@ -77,18 +68,6 @@ impl Patterns {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Ord, PartialOrd, Serialize)]
-pub(super) struct Detection {
-    pub pattern: String,
-    #[serde(flatten)]
-    pub cite: Cite,
-    pub table: Option<String>,
-    #[serde(skip)]
-    pub symbol: Option<usize>,
-    #[serde(skip)]
-    pub byte: usize,
-}
-
 pub(super) struct Scan {
     pub files: BTreeMap<String, File>,
     /// Changed head line ranges per file, from the diff.
@@ -97,49 +76,7 @@ pub(super) struct Scan {
 
 pub(super) struct File {
     pub parsed: Rc<Parsed>,
-    pub hits: Vec<Detection>,
     pub syntax: Syntax,
-}
-
-struct Hits<'a> {
-    path: &'a str,
-    parsed: &'a Parsed,
-    starts: Vec<usize>,
-    hits: Vec<Detection>,
-}
-
-impl Hits<'_> {
-    fn line(&self, byte: usize) -> usize {
-        self.starts.partition_point(|&start| start <= byte)
-    }
-
-    fn symbol(&self, byte: usize) -> Option<usize> {
-        // Symbols are collected children first, so the last enclosing declaration is outermost.
-        self.parsed
-            .symbols
-            .iter()
-            .rposition(|s| s.bytes.contains(&byte))
-    }
-
-    fn add(&mut self, pattern: &str, byte: usize, table: Option<&str>) {
-        self.add_hit(pattern, byte, table, self.symbol(byte));
-    }
-
-    fn add_hit(&mut self, pattern: &str, byte: usize, table: Option<&str>, symbol: Option<usize>) {
-        self.hits.push(Detection {
-            pattern: pattern.to_owned(),
-            cite: Cite {
-                path: self.path.to_owned(),
-                line: self.line(byte),
-                symbol: symbol
-                    .map_or("", |i| &self.parsed.symbols[i].name)
-                    .to_owned(),
-            },
-            table: table.map(str::to_owned),
-            symbol,
-            byte,
-        });
-    }
 }
 
 // Regexes identify spelling and capture table names. The syntax tree limits chained
@@ -183,13 +120,17 @@ pub(super) fn method<'s>(call: Node<'_>, source: &'s str) -> Option<&'s str> {
         .ok()
 }
 
+/// Transactions, SQL statements and timestamp columns of one file at head.
 fn scan_file(
     path: &str,
     source: &str,
     parsed: &Parsed,
     root: Node<'_>,
     patterns: &Patterns,
-) -> Result<(Vec<Detection>, Syntax)> {
+) -> Result<Syntax> {
+    if !symbols::tracks_imports(path) {
+        return Ok(Syntax::default());
+    }
     // Preserve byte offsets and line breaks while masking comments.
     let mut starts = vec![0];
     starts.extend(source.match_indices('\n').map(|(i, _)| i + 1));
@@ -202,71 +143,39 @@ fn scan_file(
         }
     }
     let masked = String::from_utf8(masked)?;
-    let mut file = Hits {
-        path,
-        parsed,
-        starts,
-        hits: Vec::new(),
+    let line = |byte: usize| starts.partition_point(|&start| start <= byte);
+    let cite = |byte: usize| Cite {
+        path: path.to_owned(),
+        line: line(byte),
+        symbol: statement::enclosing(parsed, byte)
+            .map_or_else(String::new, |i| parsed.symbols[i].name.clone()),
     };
-    let mut scoped_transactions = BTreeSet::new();
-    let mut explicit_transactions = BTreeSet::new();
-    for id in [
-        "tx-boundary",
-        "lock-timeout",
-        "savepoint-fallback",
-        "cutoff-query",
-        "ledger-insert",
-        "balance-add",
-        "cron-job",
-        "effect-retry",
-    ] {
-        for m in patterns.matches(id, &masked) {
-            if let Some(hit) = m.get(0) {
-                file.add(id, hit.start(), m.name("table").map(|t| t.as_str()));
-                if id == "tx-boundary" && m.name("scoped").is_some() {
-                    scoped_transactions.insert(hit.start());
-                }
-                if id == "tx-boundary" && m.name("explicit").is_some() {
-                    explicit_transactions.insert(hit.start());
-                }
-            }
-        }
-    }
-    let tx_symbols: BTreeSet<_> = file
-        .hits
-        .iter()
-        .filter(|h| h.pattern == "tx-boundary")
-        .filter_map(|h| h.symbol)
+    // Transaction boundaries: (byte, scoped helper, explicit `transaction(` call).
+    let boundaries: Vec<(usize, bool, bool)> = patterns
+        .matches("tx-boundary", &masked)
+        .filter_map(|m| {
+            Some((
+                m.get(0)?.start(),
+                m.name("scoped").is_some(),
+                m.name("explicit").is_some(),
+            ))
+        })
         .collect();
-    let cron_retry = ["cron-job", "effect-retry"]
+    let transactions: Vec<_> = boundaries
         .iter()
-        .all(|id| file.hits.iter().any(|h| h.pattern == *id));
-    file.hits.retain(|h| match h.pattern.as_str() {
-        "savepoint-fallback" => h.symbol.is_some_and(|s| tx_symbols.contains(&s)),
-        "cron-job" | "effect-retry" => cron_retry,
-        _ => true,
-    });
-
-    if !symbols::tracks_imports(path) {
-        return Ok((file.hits, Syntax::default()));
-    }
-    let transactions: Vec<_> = file
-        .hits
-        .iter()
-        .filter(|h| h.pattern == "tx-boundary")
-        .filter_map(|h| {
-            let node = root.descendant_for_byte_range(h.byte, h.byte + 1)?;
+        .filter_map(|&(byte, scoped, explicit)| {
+            let node = root.descendant_for_byte_range(byte, byte + 1)?;
             let call = std::iter::successors(Some(node), |n| n.parent()).find(|n| {
                 n.kind() == "call_expression"
                     && n.child_by_field_name("function").is_some_and(|callee| {
-                        callee.start_byte() == h.byte
+                        callee.start_byte() == byte
                             || callee
                                 .child_by_field_name("property")
-                                .is_some_and(|property| property.start_byte() == h.byte)
+                                .is_some_and(|property| property.start_byte() == byte)
                     })
             })?;
             // A transaction combinator passed as an argument wraps the enclosing call.
-            let span = if explicit_transactions.contains(&h.byte) {
+            let span = if explicit {
                 call
             } else {
                 call.parent()
@@ -275,11 +184,7 @@ fn scan_file(
                     .filter(|n| n.kind() == "call_expression")
                     .unwrap_or(call)
             };
-            Some((
-                span.byte_range(),
-                scoped_transactions.contains(&h.byte),
-                h.byte,
-            ))
+            Some((span.byte_range(), scoped, byte))
         })
         .collect();
     let tx_at = |byte| {
@@ -289,216 +194,28 @@ fn scan_file(
             // A scoped helper uses an enclosing transaction if there is one.
             .min_by_key(|(span, scoped, _)| (*scoped, span.len()))
     };
-    let arguments = |call: Node<'_>| {
-        call.child_by_field_name("arguments")
-            .map_or("", |n| &masked[n.byte_range()])
-    };
-    let from: BTreeMap<_, _> = patterns
-        .matches("pending-read", &masked)
-        .filter_map(|m| {
-            let byte = m.get(0)?.start();
-            let call = method_call(root, byte)?;
-            Some((call.id(), (call, byte, m.name("table")?.as_str())))
-        })
+    let timeouts: Vec<usize> = patterns
+        .matches("lock-timeout", &masked)
+        .filter_map(|m| m.get(0).map(|m| m.start()))
         .collect();
-    let mut reads = Vec::new();
-    let mut unlocked_reads = Vec::new();
-    for &(call, byte, table) in from.values() {
-        file.add("pending-read", byte, Some(table));
-        let chain = std::iter::successors(Some(call), |&n| outer_call(n));
-        if !std::iter::successors(inner_call(call), |&n| inner_call(n))
-            .any(|n| method(n, source) == Some("select"))
-        {
-            continue;
-        }
-        let has_for = chain.clone().any(|n| method(n, source) == Some("for"));
-        let enclosing = chain.clone().last().and_then(|n| n.parent());
-        // A query saved for later execution can have a lock added at the use site.
-        let unlocked = !has_for
-            && !enclosing.is_some_and(|n| {
-                matches!(n.kind(), "variable_declarator" | "assignment_expression")
-            });
-        reads.push((byte, table, file.symbol(byte), unlocked));
-        if chain
-            .clone()
-            .any(|n| method(n, source) == Some("where") && patterns.pending.is_match(arguments(n)))
-            && !has_for
-            && enclosing
-                .is_some_and(|n| matches!(n.kind(), "await_expression" | "yield_expression"))
-        {
-            unlocked_reads.push((byte, table, file.symbol(byte)));
-        }
-    }
-    for (byte, call) in patterns.matches("row-lock", &masked).filter_map(|m| {
-        let byte = m.get(0)?.start();
-        Some((byte, method_call(root, byte)?))
-    }) {
-        let l = file.line(byte);
-        let table = inner_call(call)
-            .into_iter()
-            .flat_map(|call| std::iter::successors(Some(call), |&n| inner_call(n)))
-            .find_map(|n| from.get(&n.id()))
-            .filter(|(_, at, _)| l.saturating_sub(file.line(*at)) <= 10)
-            .map(|&(_, _, table)| table);
-        file.add("row-lock", byte, table);
-        if let Some(tx) = tx_at(byte) {
-            let has_timeout = file.hits.iter().any(|h| {
-                h.pattern == "lock-timeout"
-                    && tx_at(h.byte) == Some(tx)
-                    && (h.byte < byte
-                        || transactions
-                            .iter()
-                            .any(|(span, _, at)| *at == h.byte && span.contains(&byte)))
-            });
-            file.add("locking-transaction", byte, table);
-            if !has_timeout {
-                file.add("lock-without-timeout", byte, table);
-            }
-        }
-    }
-    let ledger_writes: Vec<_> = file
-        .hits
-        .iter()
-        .filter(|h| h.pattern == "ledger-insert")
-        .cloned()
-        .collect();
-    for insert in ledger_writes {
-        let Some(symbol) = insert.symbol.filter(|s| tx_symbols.contains(s)) else {
-            continue;
-        };
-        let table = insert.table.as_deref();
-        file.add("transactional-ledger", insert.byte, table);
-        // An explicit transaction nested in the caller, or separate from its charge, can commit on its own.
-        if let Some(tx) = tx_at(insert.byte)
-            && explicit_transactions.contains(&tx.2)
-            && transactions.iter().any(|other| {
-                other != tx
-                    && !other.1
-                    && (other.0.contains(&insert.byte)
-                        || file.hits.iter().any(|h| {
-                            h.pattern == "balance-add"
-                                && h.symbol == Some(symbol)
-                                && tx_at(h.byte) == Some(other)
-                        }))
-            })
-        {
-            file.add("independent-ledger", insert.byte, table);
-        }
-        if !file
-            .hits
-            .iter()
-            .any(|h| h.pattern == "savepoint-fallback" && h.symbol == Some(symbol))
-        {
-            file.add("ledger-without-fallback", insert.byte, table);
-        }
-    }
-    for m in patterns.matches("rmw-progress", &masked) {
-        let (Some(hit), Some(table)) = (m.get(0), m.name("table")) else {
-            continue;
-        };
-        let Some(set) = method_call(root, hit.start())
-            .and_then(outer_call)
-            .filter(|&call| method(call, source) == Some("set"))
-        else {
-            continue;
-        };
-        let byte = hit.start();
-        let table = table.as_str();
-        let symbol = file.symbol(byte);
-        let tx = tx_at(byte);
-        if let Some((_, _, _, unlocked)) = reads
-            .iter()
-            .copied()
-            .filter(|&(at, read_table, read_symbol, _)| {
-                at < byte
-                    && read_table == table
-                    && read_symbol == symbol
-                    && symbol.is_some()
-                    && tx.is_some()
-                    && tx_at(at) == tx
-            })
-            .max_by_key(|&(at, _, _, _)| at)
-        {
-            file.add_hit("rmw-progress", byte, Some(table), symbol);
-            if unlocked {
-                file.add_hit("unlocked-rmw", byte, Some(table), symbol);
-            }
-        }
-        let locked = symbol.is_some()
-            && file.hits.iter().any(|h| {
-                h.pattern == "row-lock"
-                    && h.byte < byte
-                    && h.symbol == symbol
-                    && h.table.as_deref() == Some(table)
-            });
-        if symbol.is_none()
-            || patterns
-                .matches("status-settle", arguments(set))
-                .next()
-                .is_none()
-            || !std::iter::successors(outer_call(set), |&n| outer_call(n)).any(|n| {
-                method(n, source) == Some("where") && patterns.pending.is_match(arguments(n))
-            })
-        {
-            continue;
-        }
-        let credits: Vec<_> = file
-            .hits
-            .iter()
-            .filter(|h| h.pattern == "balance-add" && h.symbol == symbol)
-            .collect();
-        if credits.is_empty() {
-            continue;
-        }
-        let mut credit_transactions = credits.iter().map(|h| tx_at(h.byte));
-        let separate = credit_transactions.clone().any(|credit_tx| {
-            // Distinct scoped helpers can use the same caller transaction.
-            tx != credit_tx && !matches!((tx, credit_tx), (Some((_, true, _)), Some((_, true, _))))
-        });
-        let tx_pattern = if separate {
-            "separate-settle-tx"
-        } else if tx.is_some() && credit_transactions.all(|credit_tx| tx == credit_tx) {
-            "same-settle-tx"
-        } else {
-            "settle-tx-unknown"
-        };
-        file.add_hit("status-settle", byte, Some(table), symbol);
-        file.add_hit(tx_pattern, byte, Some(table), symbol);
-        if !locked
-            && unlocked_reads.iter().any(|&(at, read_table, read_symbol)| {
-                at < byte && read_table == table && read_symbol == symbol
-            })
-        {
-            file.add_hit("unlocked-settle", byte, Some(table), symbol);
-        }
-    }
     let txs = transactions
         .iter()
         .map(|(span, scoped, at)| {
             let source = Source {
-                cite: Cite {
-                    path: path.to_owned(),
-                    line: file.line(*at),
-                    symbol: file
-                        .symbol(*at)
-                        .map_or_else(String::new, |i| parsed.symbols[i].name.clone()),
-                },
-                end: file.line(span.end - 1),
+                cite: cite(*at),
+                end: line(span.end - 1),
             };
             Transaction {
                 id: format!(
                     "{path}:{}:{}",
                     source.cite.line,
-                    at - file.starts[source.cite.line - 1] + 1
+                    at - starts[source.cite.line - 1] + 1
                 ),
                 source,
-                timeouts: file
-                    .hits
+                timeouts: timeouts
                     .iter()
-                    .filter(|h| {
-                        h.pattern == "lock-timeout" && tx_at(h.byte).is_some_and(|tx| tx.2 == *at)
-                    })
-                    .map(|h| h.cite.clone())
+                    .filter(|&&t| tx_at(t).is_some_and(|tx| tx.2 == *at))
+                    .map(|&t| cite(t))
                     .collect(),
                 span: span.clone(),
                 scoped: *scoped,
@@ -510,10 +227,10 @@ fn scan_file(
         let (Some(hit), Some(table)) = (m.get(0), m.name("table")) else {
             continue;
         };
-        let Some(symbol) = file.symbol(table.start()) else {
+        let Some(symbol) = statement::enclosing(parsed, table.start()) else {
             continue;
         };
-        let end = file.parsed.symbols[symbol].bytes.end;
+        let end = parsed.symbols[symbol].bytes.end;
         for m in patterns
             .matches("created-at-now", &masked[hit.end()..end])
             .filter_map(|m| m.get(0))
@@ -526,20 +243,18 @@ fn scan_file(
                 .find(|n| n.kind() == "pair")
                 .and_then(|n| n.child_by_field_name("key"));
             if let Some(key) = key {
-                let column = source[key.byte_range()]
-                    .trim_matches(['\'', '"'])
-                    .to_owned();
-                file.add_hit("created-at-now", dot, Some(table.as_str()), Some(symbol));
                 syntax.timestamps.push(Timestamp {
-                    cite: file.hits.last().expect("just added hit").cite.clone(),
+                    cite: cite(dot),
                     table: table.as_str().to_owned(),
-                    column,
+                    column: source[key.byte_range()]
+                        .trim_matches(['\'', '"'])
+                        .to_owned(),
                     visibility: "stamped at transaction start, visible at commit",
                 });
             }
         }
     }
-    Ok((file.hits, syntax))
+    Ok(syntax)
 }
 
 pub(super) fn scan(
@@ -549,7 +264,7 @@ pub(super) fn scan(
     head: &str,
     patterns: &Patterns,
 ) -> Result<Scan> {
-    let mut hits = BTreeMap::new();
+    let mut syntaxes = BTreeMap::new();
     let changes = facts::changes_in_with(
         git,
         rules,
@@ -557,7 +272,7 @@ pub(super) fn scan(
         head,
         None,
         |path, source, parsed, tree| {
-            hits.insert(
+            syntaxes.insert(
                 path.to_owned(),
                 scan_file(path, source, parsed, tree.root_node(), patterns)?,
             );
@@ -576,12 +291,11 @@ pub(super) fn scan(
         .into_iter()
         .filter_map(|f| {
             let parsed = f.parsed?;
-            let (hits, syntax) = hits.remove(&f.path)?;
+            let syntax = syntaxes.remove(&f.path)?;
             Some((
                 f.path,
                 File {
                     parsed: Rc::new(parsed),
-                    hits,
                     syntax,
                 },
             ))
@@ -598,7 +312,7 @@ pub(super) fn scan(
             "grep",
             "-I",
             "-z",
-            "-F",
+            "-E",
             "-e",
             &patterns.table_prefix,
             head,
@@ -633,26 +347,18 @@ pub(super) fn scan(
                 continue;
             };
             if let Some((parsed, tree)) = symbols::parse_with_tree(path, &source)? {
-                let (hits, syntax) = scan_file(path, &source, &parsed, tree.root_node(), patterns)?;
-                if hits.iter().any(|h| {
-                    h.pattern == "created-at-now"
-                        && h.table.as_ref().is_some_and(|t| tables.contains(t))
-                }) {
+                let syntax = scan_file(path, &source, &parsed, tree.root_node(), patterns)?;
+                if syntax.timestamps.iter().any(|t| tables.contains(&t.table)) {
                     files.insert(
                         path.to_owned(),
                         File {
                             parsed: Rc::new(parsed),
-                            hits,
                             syntax,
                         },
                     );
                 }
             }
         }
-    }
-    for file in files.values_mut() {
-        file.hits.sort_unstable();
-        file.hits.dedup();
     }
     Ok(Scan { files, changed })
 }
