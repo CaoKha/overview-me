@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
@@ -82,7 +82,8 @@ impl Verdict {
     }
 }
 
-/// Groups whose guards-off configs all passed: their model ignores the guards.
+/// Groups where no guards-off config broke a promise: their model ignores the guards, or no
+/// mutation finished, so their passes prove nothing.
 pub(super) fn guards_ignored<'a>(
     configs: &'a [Config],
     verdict: impl Fn(&Config) -> Option<&'a Verdict>,
@@ -92,7 +93,8 @@ pub(super) fn guards_ignored<'a>(
         .iter()
         .filter(|c| matches!(c.kind, ConfigKind::Mutation { .. }))
     {
-        let broke = verdict(c).is_some_and(|v| v.exit != 0);
+        // Only a real violation counts: a run stopped at a limit says nothing.
+        let broke = verdict(c).is_some_and(|v| v.valid_for(c) && v.exit != 0);
         *groups.entry(&c.group).or_default() |= broke;
     }
     groups
@@ -166,8 +168,49 @@ fn rss_mb(pid: u32) -> Option<u64> {
     Some(kb / 1024)
 }
 
+/// Runs a program the way `fv check` runs everystate: under an `sh` supervisor that kills it
+/// once the supervisor's stdin reaches EOF. That happens when `fv check` exits in any way
+/// (`SIGKILL` included) or closes the pipe to stop the run: a checker that outlived `fv check`
+/// would run with no memory cap. The supervisor starts the program and reaps it, so it never
+/// signals a reused PID. Returns the supervisor and the program's PID; the supervisor exits
+/// with the program's status.
+// ponytail: a kill landing in the microseconds between `wait` and `kill "$w"` is not covered.
+fn supervised(dir: &Path, out: &Path, program: &str, args: &[&str]) -> Result<(Child, u32)> {
+    const SUPERVISE: &str = r#"out=$1; shift
+exec 3<&0
+"$@" >"$out" 2>/dev/null </dev/null &
+c=$!
+{ cat >/dev/null; kill -9 "$c" 2>/dev/null; } <&3 3<&- &
+w=$!
+exec 3<&-
+echo "$c"
+wait "$c"; s=$?
+kill "$w" 2>/dev/null
+exit "$s""#;
+    let mut child = Command::new("sh")
+        .current_dir(dir)
+        .args(["-c", SUPERVISE, "supervise"])
+        .arg(out)
+        .arg(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("starting the checker's supervisor (sh)")?;
+    let mut line = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        BufReader::new(stdout).read_line(&mut line)?;
+    }
+    let pid = line
+        .trim()
+        .parse()
+        .with_context(|| format!("the supervisor did not report the checker's PID: {line:?}"))?;
+    Ok((child, pid))
+}
+
 /// Runs everystate, stopping it past `OVERVIEW_ME_FV_SECONDS` (default 120) or
-/// `OVERVIEW_ME_FV_MEMORY_MB` (default 4096): a model that large needs a smaller state.
+/// `OVERVIEW_ME_FV_MEMORY_MB` (default 4096). A stopped run has no verdict.
 pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
     let start = Instant::now();
     let (max_seconds, max_mb) = (
@@ -179,19 +222,15 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
     let spec = format!("{}.tla", config.module);
     // Resident memory is polled: everystate reserves gigabytes of address space at start, so
     // a virtual-memory cap (`ulimit -v`) would stop it before it checks anything.
-    let mut command = Command::new("everystate");
-    command.current_dir(dir).args(args).arg(&spec);
-    let spawned = command
-        .stdout(fs::File::create(&out_path)?)
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(e) => {
-            let _ = fs::remove_file(&out_path);
-            return Err(checker_error(e));
-        }
-    };
+    let mut all = args.to_vec();
+    all.push(&spec);
+    let (mut child, pid) = supervised(
+        dir,
+        // Relative: the supervisor runs in `dir`.
+        Path::new(&format!("{}.out", config.file)),
+        "everystate",
+        &all,
+    )?;
     let mut stopped = None;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -200,14 +239,15 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
         let over = if start.elapsed().as_secs() >= max_seconds {
             Some(format!("stopped after {max_seconds} s"))
         } else {
-            rss_mb(child.id())
+            rss_mb(pid)
                 .filter(|&mb| mb > max_mb)
                 .map(|mb| format!("stopped at {mb} MB (limit {max_mb} MB)"))
         };
         if let Some(reason) = over {
-            let _ = child.kill();
+            // Closing the pipe makes the supervisor kill the checker.
+            drop(child.stdin.take());
             stopped = Some(format!(
-                "{reason}: shrink the plan or the state (drop statements, fewer rows, smaller domains)"
+                "{reason}: no verdict yet. Never drop the promise: after a time limit with a small state count, raise OVERVIEW_ME_FV_SECONDS; otherwise make the model smaller"
             ));
             break child.wait()?;
         }
@@ -217,6 +257,11 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
             (waited / 10).clamp(2, 100),
         ));
     };
+    drop(child.stdin.take());
+    if status.code() == Some(127) {
+        let _ = fs::remove_file(&out_path);
+        anyhow::bail!(INSTALL);
+    }
     let stdout = fs::read_to_string(&out_path).unwrap_or_default();
     let _ = fs::remove_file(&out_path);
     let result = stdout
@@ -299,7 +344,11 @@ pub(super) fn check(git: &Git, root: &Path, configs: &[Config]) -> Result<bool> 
                 .name
                 .as_ref()
                 .map_or_else(String::new, |n| format!(" {n}")),
-            if valid { "" } else { " — model error" },
+            match (valid, verdict.output.status.as_str()) {
+                (true, _) => "",
+                (false, "limit") => " — no verdict",
+                (false, _) => " — model error",
+            },
         );
         if !valid && let Some(message) = &verdict.output.message {
             eprintln!("{message}");
@@ -312,7 +361,7 @@ pub(super) fn check(git: &Git, root: &Path, configs: &[Config]) -> Result<bool> 
     println!("Wrote {}", file.display());
     for group in guards_ignored(configs, |c| results.get(&c.key()).map(|e| &e.verdict)) {
         println!(
-            "{group}: model error: switching every guard off breaks no promise; the effects must depend on the guards"
+            "{group}: no guards-off run broke a promise, so its passes have no verdict: the effects must depend on the guards, or a guards-off run stopped at a limit"
         );
         ok = false;
     }
@@ -343,4 +392,56 @@ pub(super) fn load(
         by_config.insert(path, entry.verdict.clone());
     }
     Ok((version, by_config, timings))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    fn running(pid: u32) -> bool {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn the_supervisor_kills_the_checker_when_its_pipe_closes() {
+        let dir = std::env::temp_dir().join(format!("overview-me-sup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let out = dir.join("out");
+        // fv check dies (or stops the run): its end of the pipe closes.
+        let (mut sup, pid) = super::supervised(&dir, &out, "sleep", &["60"]).expect("start");
+        assert!(running(pid));
+        drop(sup.stdin.take());
+        sup.wait().expect("supervisor exits");
+        let start = Instant::now();
+        while running(pid) {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "checker still running"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // A run that ends by itself keeps its exit status and output.
+        // The output path is relative to the run's directory, as `evaluate` passes it.
+        let (mut sup, _) = super::supervised(
+            &dir,
+            std::path::Path::new("out"),
+            "sh",
+            &["-c", "echo done; exit 12"],
+        )
+        .expect("start");
+        // `wait` would close stdin first, which stops the run: poll as `evaluate` does.
+        let status = loop {
+            if let Some(status) = sup.try_wait().expect("try_wait") {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(12));
+        assert_eq!(std::fs::read_to_string(&out).expect("out"), "done\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

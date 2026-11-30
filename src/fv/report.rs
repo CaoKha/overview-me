@@ -5,10 +5,10 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
-use super::results::{self, TraceStep};
+use super::results::{self, TraceStep, Verdict};
 use super::skeleton::{self, ActionKind, Promise};
 use super::{Cite, Config, ConfigKind, FvMap, Group, shell_quote};
 use crate::git::Git;
@@ -392,6 +392,50 @@ pub(super) fn render(
             }
         }
     }
+    // Each violation's trace id: a replay counts only for the trace it followed.
+    let mut traces = std::collections::HashMap::new();
+    for (g, p, result) in &findings {
+        // The loop target is part of a liveness counterexample.
+        let trace = serde_json::to_vec(&(&result.output.trace, result.output.loop_to))?;
+        let id = git.hash_object(&trace)?[..12].to_owned();
+        traces.insert((g.id.clone(), p.name.clone()), id);
+    }
+    let trace_of = |group: &str, promise: &str| traces.get(&(group.to_owned(), promise.to_owned()));
+    let replay = |group: &str, promise: &str| {
+        let id = trace_of(group, promise)?;
+        map.replays
+            .iter()
+            .find(|r| r.group == group && r.promise == promise && &r.trace == id)
+    };
+    for (i, r) in map.replays.iter().enumerate() {
+        // A replay from before trace ids matches nothing.
+        if r.trace.is_empty() {
+            println!(
+                "stale replay ignored: {} in {} has no trace id",
+                r.promise, r.group
+            );
+            continue;
+        }
+        let same =
+            |o: &&super::Replay| o.group == r.group && o.promise == r.promise && o.trace == r.trace;
+        ensure!(
+            !map.replays[..i].iter().any(|o| same(&o)),
+            "two replays of {} in {} (trace {}): keep one",
+            r.promise,
+            r.group,
+            r.trace
+        );
+        if trace_of(&r.group, &r.promise) != Some(&r.trace) {
+            println!(
+                "stale replay ignored: {} in {} (trace {}) is no longer a violation with that trace",
+                r.promise, r.group, r.trace
+            );
+        }
+    }
+    // A violation the real code did not reproduce is a model error, not a finding.
+    let (findings, refuted): (Vec<_>, Vec<_>) = findings
+        .into_iter()
+        .partition(|(g, p, _)| replay(&g.id, &p.name).is_none_or(|r| r.reproduced));
     for c in configs {
         if !results[&c.key()].valid_for(c) {
             errors.push((c, &results[&c.key()]));
@@ -407,7 +451,7 @@ pub(super) fn render(
         plural(groups.len(), "group"),
         plural(configs.len(), "configuration"),
         plural(findings.len(), "violation"),
-        plural(errors.len(), "model error"),
+        plural(errors.len() + refuted.len(), "run without a verdict"),
     );
     let main_of = |group: &Group, promise: &str| {
         configs.iter().find(|c| {
@@ -415,15 +459,37 @@ pub(super) fn render(
                 && matches!(&c.kind, ConfigKind::Main { promise: q } if q == promise)
         })
     };
-    let held = configs
-        .iter()
-        .filter(|c| matches!(c.kind, ConfigKind::Main { .. }) && results[&c.key()].exit == 0)
-        .count();
+    // A pass in a group whose guards change nothing says nothing: `fv check` rejects the group.
+    let ignored = results::guards_ignored(configs, |c| results.get(&c.key()));
+    let passes = |c: &Config| {
+        let r = &results[&c.key()];
+        r.valid_for(c) && r.exit == 0 && !ignored.contains(&c.group.as_str())
+    };
+    let main = || {
+        configs
+            .iter()
+            .filter(|c| matches!(c.kind, ConfigKind::Main { .. }))
+    };
+    let held = main().filter(|c| passes(c)).count();
+    let unverified = main()
+        .filter(|c| !results[&c.key()].valid_for(c) || (results[&c.key()].exit == 0 && !passes(c)))
+        .count()
+        + refuted.len();
     let critical = findings
         .iter()
         .filter(|(_, p, _)| p.severity == crate::findings::Severity::Critical)
         .count();
-    let headline = match (findings.len(), critical) {
+    let missing = format!(
+        "{unverified} {} no verdict yet.",
+        if unverified == 1 {
+            "promise has"
+        } else {
+            "promises have"
+        }
+    );
+    let mut headline = match (findings.len(), critical) {
+        // Missing verdicts lead: the check is not finished.
+        (0, _) if unverified > 0 => format!("{missing} None of the others is violated."),
         (0, _) => "No promise is violated.".to_owned(),
         (n, 0) => format!(
             "{n} {} violated, all low.",
@@ -434,6 +500,9 @@ pub(super) fn render(
             if n == 1 { "promise is" } else { "promises are" }
         ),
     };
+    if unverified > 0 && !findings.is_empty() {
+        headline = format!("{headline} {missing}");
+    }
 
     // Verdict: every promise, worst first, with its model and state count.
     let _ = writeln!(
@@ -456,9 +525,16 @@ pub(super) fn render(
             };
             let result = &results[&c.key()];
             let (rank, verdict) = if !result.valid_for(c) {
-                (1, "⚠ model error".to_owned())
+                (1, no_verdict(result).to_owned())
+            } else if result.exit == 0 && ignored.contains(&group.id.as_str()) {
+                (
+                    1,
+                    "⚠ no verdict: no guards-off run broke a promise".to_owned(),
+                )
             } else if result.exit == 0 {
                 (2, "✓ holds".to_owned())
+            } else if replay(&group.id, &p.name).is_some_and(|r| !r.reproduced) {
+                (1, "⚠ model error: the real code holds".to_owned())
             } else {
                 (
                     0,
@@ -527,6 +603,21 @@ pub(super) fn render(
             md,
             "{}\n",
             slot("tell what happens in one paragraph, in the code's own words, citing path:line")
+        );
+        let _ = writeln!(
+            md,
+            "{}\n",
+            match replay(&group.id, &p.name) {
+                // The replay lives in a scratch worktree, so it is no code citation at head.
+                Some(r) => format!(
+                    "**Reproduced** in the real code by {} (`{}`).",
+                    r.test, r.command
+                ),
+                None => format!(
+                    "**Model only:** no run of the real code has followed this trace (`trace {}`) yet.",
+                    trace_of(&group.id, &p.name).map_or("", String::as_str)
+                ),
+            }
         );
         if let Some(trace) = &result.output.trace {
             trace_lanes(&mut md, group, trace);
@@ -635,7 +726,7 @@ pub(super) fn render(
         };
         let result = &results[&c.key()];
         let (caught, trace) = if !result.valid_for(c) {
-            ("⚠ model error".to_owned(), "—".to_owned())
+            (no_verdict(result).to_owned(), "—".to_owned())
         } else if result.exit == 0 {
             ("⚠ still holds".to_owned(), "—".to_owned())
         } else {
@@ -650,15 +741,42 @@ pub(super) fn render(
         };
         let _ = writeln!(md, "| `{promise}` | {} | {caught} | {trace} |", c.group);
     }
-    for group in results::guards_ignored(configs, |c| results.get(&c.key())) {
+    for group in &ignored {
         let _ = writeln!(
             md,
-            "\n**Model error in {group}:** switching every guard off breaks no promise."
+            "\n**No verdict for {group}'s passes:** no guards-off run broke a promise. Either the effects ignore the guards (a model error) or a guards-off run stopped at a limit."
         );
     }
-    if !errors.is_empty() {
+    // Runs stopped at a limit have no verdict yet; the other invalid runs are model errors.
+    let (stopped, broken): (Vec<_>, Vec<_>) =
+        errors.iter().partition(|(_, r)| r.output.status == "limit");
+    if !stopped.is_empty() {
+        md.push_str("\n## No verdict\n\nThese runs stopped at a limit before a verdict. Rerun them with a larger `OVERVIEW_ME_FV_SECONDS` when the state count is small, else with a smaller model; never drop the promise.\n\n");
+        for (c, result) in &stopped {
+            let _ = writeln!(
+                md,
+                "- `{}`: {}.",
+                c.key(),
+                result
+                    .output
+                    .message
+                    .as_deref()
+                    .and_then(|m| m.split(':').next())
+                    .unwrap_or("stopped at a limit")
+            );
+        }
+    }
+    if !broken.is_empty() || !refuted.is_empty() {
         md.push_str("\n## Model errors\n\n");
-        for (c, result) in &errors {
+        for (group, p, _) in &refuted {
+            let r = replay(&group.id, &p.name).expect("refuted by a replay");
+            let _ = writeln!(
+                md,
+                "- `{}` in {} is violated in the model, but {} (`{}`) drove the real code through its trace and the promise held: the model is wrong until its fills match the code.",
+                p.name, group.id, r.test, r.command
+            );
+        }
+        for (c, result) in &broken {
             let _ = writeln!(
                 md,
                 "- `{}` exited {} with status `{}`{}.",
@@ -708,10 +826,40 @@ pub(super) fn render(
         .with_context(|| format!("opening {} (use --fresh to overwrite)", report.display()))?;
     out.write_all(md.as_bytes())?;
     println!("Wrote {}", report.display());
+    let unplayed = findings
+        .iter()
+        .filter(|(g, p, _)| replay(&g.id, &p.name).is_none())
+        .count();
+    if unplayed > 0 {
+        println!(
+            "replays: {unplayed} of {} violations not replayed in the real code",
+            findings.len()
+        );
+        for (g, p, _) in findings
+            .iter()
+            .filter(|(g, p, _)| replay(&g.id, &p.name).is_none())
+        {
+            println!(
+                "  {} in {}: trace {}",
+                p.name,
+                g.id,
+                trace_of(&g.id, &p.name).map_or("", String::as_str)
+            );
+        }
+    }
     println!(
         "slots: {} to fill (search for \"{SLOT}\")",
         md.matches(SLOT).count()
     );
     println!("overview-me page {}", shell_quote(&report));
     Ok(())
+}
+
+/// The result chip of a run that says nothing about the code.
+fn no_verdict(result: &Verdict) -> &'static str {
+    if result.output.status == "limit" {
+        "⚠ no verdict: stopped at a limit"
+    } else {
+        "⚠ model error"
+    }
 }

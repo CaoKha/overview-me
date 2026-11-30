@@ -183,6 +183,7 @@ fn validate_rejects_skeleton_edits_empty_regions_and_unused_rechecks() {
         assumptions: Vec::new(),
         also: Vec::new(),
         plans: Vec::new(),
+        replays: Vec::new(),
     };
     let write = |text: &str| fs::write(root.join(groups[0].spec()), text).expect("write");
     let problems = |text: &str| {
@@ -306,7 +307,7 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
             &git,
             &rules,
             Command::Render {
-                map: map_path,
+                map: map_path.clone(),
                 fresh: false
             }
         )
@@ -318,6 +319,54 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
     assert!(
         report.contains("**The promise breaks here.**"),
         "the step that breaks the promise is marked"
+    );
+    assert!(report.contains("**Model only:** no run of the real code"));
+    let trace = report
+        .split("(`trace ")
+        .nth(1)
+        .and_then(|rest| rest.get(..12))
+        .expect("trace id")
+        .to_owned();
+    // A replay counts for the trace it followed; one of another trace is ignored.
+    let replayed = |entries: serde_json::Value| {
+        let mut map: serde_json::Value = read_json(&map_path).expect("map");
+        map["replays"] = entries;
+        fs::write(&map_path, map.to_string()).expect("map");
+        run(
+            &git,
+            &rules,
+            Command::Render {
+                map: map_path.clone(),
+                fresh: true,
+            },
+        )
+        .map(|_| fs::read_to_string(root.join("report.md")).expect("report"))
+    };
+    let entry = |trace: &str, reproduced: bool| {
+        serde_json::json!({
+            "group": "g1", "promise": "WindowCovers", "trace": trace, "reproduced": reproduced,
+            "test": "test/cutoff.test.ts:12", "command": "npm test -- cutoff"
+        })
+    };
+    let report = replayed(serde_json::json!([entry("000000000000", false)])).expect("render");
+    assert!(report.contains("## Finding 1"), "a stale replay is ignored");
+    let report = replayed(serde_json::json!([entry(&trace, true)])).expect("render");
+    assert!(report.contains("**Reproduced** in the real code by test/cutoff.test.ts:12"));
+    let report = replayed(serde_json::json!([entry(&trace, false)])).expect("render");
+    assert!(
+        !report.contains("## Finding 1"),
+        "a refuted violation is no finding"
+    );
+    assert!(report.contains("⚠ model error: the real code holds"));
+    assert!(report.contains("1 promise has no verdict yet."));
+    assert!(report.contains("## Model errors\n\n- `WindowCovers` in g1 is violated in the model"));
+    assert!(
+        replayed(serde_json::json!([
+            entry(&trace, false),
+            entry(&trace, true)
+        ]))
+        .is_err(),
+        "two replays of one trace are refused"
     );
 }
 

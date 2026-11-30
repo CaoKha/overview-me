@@ -28,14 +28,35 @@ prose slots.
 `<root>/references/cli.md` for CLI setup, `<root>/skills/pr-overview/SKILL.md` for the writing rules,
 and `<root>/references/fv-promises.md` for the promise kinds.
 
+## Terms
+
+- **promise**: one property a model checks, such as `SettledAtMostOnce`. A safety promise says a
+  bad state never happens. The liveness promise `Terminates` says a waiting transaction stops
+  waiting. A liveness check is much slower per state than a safety check.
+- **plan**: the map's choice per group of processes, copies, steps, dropped statements and
+  promises. You choose the promises once, in step 3. After the first `fv check`, the promise list
+  is frozen.
+- **replay**: a test or script that drives the real code through a violation's trace, one step
+  per numbered step. A violation is **reproduced** when the real code breaks the promise the same
+  way, and **model only** until a replay runs.
+- **verdict**: the result of one promise: holds or violated. Every promise in the plan must end
+  with a verdict. A model error or a run stopped at a limit is not a verdict: it is a problem to
+  fix before you report.
+- **bounds**: the size of the model: copies per process, steps, rows and value domains. The
+  draft's copies are the minimum the CLI allows. Each copy above the draft multiplies the state
+  count.
+- **limit**: `fv check` stops a run past `OVERVIEW_ME_FV_SECONDS` (default 120) or
+  `OVERVIEW_ME_FV_MEMORY_MB` (default 4096) and prints which one it hit.
+
 ## Steps
 
 1. **Find the pushed change.** Run `overview-me base [<PR number or link>]`. If it prints `local`,
    tell the user the model uses the pushed PR head because their local HEAD differs. If it prints
    `stale`, the pushed head could not be fetched: tell the user and stop.
 2. **Extract.** Run `overview-me fv extract --base <base> --head <head>`. On a new push of a PR you
-   checked before, add `--from <previous head>`: fills carry over, and those whose code changed get a
-   `stale:` line. If it reports that everystate is missing, tell the user the skill needs the
+   checked before, add `--from <previous head>` on the first extract only: fills carry over, and those whose code
+   changed get a `stale:` line. Later extracts of the same head drop `--from`, or they reload the
+   old head's fills over yours. If it reports that everystate is missing, tell the user the skill needs the
    everystate model checker, which installs with `npm install -g everystate` or
    `cargo install everystate`, and ask whether you should install it. If they say yes, run the npm
    command (or the cargo one when npm is missing), check `everystate --version`, and rerun extract.
@@ -48,15 +69,18 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    cited code, then edit the plan so the model is as small as the promises allow:
    - `processes`: one to three candidate roots; `copies` 2 for a process that can run twice at
      once (two requests reaching the same handler, a job whose next run or retry can start before
-     the last one commits), 1 otherwise. The CLI never lets you lower the draft's copies. Swap in a candidate that writes what the promises are about if the draft
+     the last one commits), 1 otherwise. The CLI never lets you lower the draft's copies. Each copy
+     above the draft multiplies the state count, most of all for `Terminates`: add one only when a
+     promise needs that process to race with itself. Swap in a candidate that writes what the promises are about if the draft
      picked a weaker partner.
    - `steps`: statement ids per step, one step per atomic action. The draft already merges what
      the code makes atomic; merge less only if a promise depends on an interleaving inside it.
    - `dropped`: a map from statement id to a one-line reason, for statements that cannot affect
      the promises: `"dropped": {"job#3": "reads a config row no modelled process writes"}`.
-   - `promises`: the suggested ones that matter for this PR.
+   - `promises`: the suggested ones that matter for this PR. This is the only step that chooses
+     them, and each one you keep must end with a verdict.
 
-   Rerun the same `fv extract` command: it validates the plan, prints any problem, and writes the
+   Rerun `fv extract` (without `--from`): it validates the plan, prints any problem, and writes the
    skeleton from it. `fv validate` rejects a step that is not atomic in the code (statements not
    consecutive, spanning a commit, a lock after its first statement, or a read without a lock
    before its end), a dropped lock or a dropped write another modelled process can see, and a
@@ -76,20 +100,54 @@ and `<root>/references/fv-promises.md` for the promise kinds.
 5. **Validate and check.** Run the printed `fv validate` until it prints `ok`, then `fv check`.
    A model error means the model is wrong, not the code: a promise that fails `TypeOK`, or a group
    whose guards-off mutations all pass (the effects ignore the guards). Fix the fills, not the
-   promise. Never weaken a promise to get a pass. A run that hits the time or memory limit needs a
-   smaller state: fewer rows, smaller domains, no variable the promises do not read.
+   promise. Never weaken a promise to get a pass.
+
+   **A run stopped at a limit has no verdict yet. Get one; never drop the promise.** Read which
+   limit `fv check` hit and the state counts of the group's other runs:
+   - **Time limit, small state count** (the group's other runs finished under about 100,000
+     distinct states): the model is fine and the run needs more time. This is normal for
+     `Terminates`. Rerun with a larger `OVERVIEW_ME_FV_SECONDS`, for example 900, and the same
+     memory cap.
+   - **Memory limit, or a large state count:** make the model smaller, in this order: copies back to
+     the draft, drop statements the promises do not read, merge steps the code makes atomic,
+     smaller domains (one or two rows, values up to 3). A plan change (copies, drops, steps)
+     changes the skeleton: rerun `fv extract` without `--from`, refill the regions it reports, then
+     `fv validate` and `fv check` with the same promises.
+
+   Never remove a promise from the plan to make `fv check` finish. Never report a stopped run as
+   checked. If a promise still has no verdict after both, keep it in the plan and report it as
+   **no verdict**, with the bounds and limits you tried.
 
    **Cap memory on every everystate run.** A model checker can fill the machine's memory in
    seconds. Before each `fv check`, read the free memory (`free -m` on Linux, `vm_stat` on macOS)
    and set `OVERVIEW_ME_FV_MEMORY_MB` to at most half of it, for example
    `OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check <map>`; `fv check` stops a run past that cap.
    Run everystate only through `fv check`, never directly.
-6. **Render and fill.** Run the printed `fv render`. For each finding, fill the story slot with one
+6. **Render.** Run the printed `fv render`. It prints each violation that has no replay yet, with
+   its trace id.
+7. **Replay each violation** in the real code before you fill anything. A model can be wrong, so a
+   violation is only a model's claim until the code breaks the same way.
+   - Work in a scratch worktree of the head (`git worktree add <dir> <head>`), never in the user's
+     checkout. Commit nothing, and keep the worktree for the user.
+   - Write a test or script with the repo's own test setup that follows the finding's numbered
+     trace: each process copy on its own connection, one step at a time, with a pause point
+     (a barrier, a second connection that waits, an advisory lock) wherever the trace switches
+     process. Then check the promise.
+   - Record each run in the map's `replays` with the trace id `fv render` printed, one entry per
+     trace, then rerun `fv render --fresh`. A replay of an older trace is ignored.
+     `{"group": "g1", "promise": "WindowCovers", "trace": "3f9c2a7b1d04", "reproduced": true, "test": "test/cutoff.test.ts:12", "command": "npm test -- cutoff"}`
+   - `reproduced: false` means the code did not follow the trace: the model is wrong, and the
+     report lists it as a model error. Find the step where the code diverged, fix that fill, and
+     go back to step 5.
+   - If the code cannot run here (no database, no test setup), record nothing. The finding stays
+     **model only**; say why in the hand-off.
+8. **Fill the report.** For each finding, fill the story slot with one
    paragraph in the code's words that cites `path:line`, the outcome slot with the worst realistic
    outcome in this codebase, and the fix slot with a fix to consider (or why none is needed); read
    the code before proposing one, and never apply it. A slot never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite)
    for anything your fills assume that the code does not show.
-7. **Show and hand off.** Run the printed `overview-me page` command as
+9. **Show and hand off.** Run the printed `overview-me page` command as
    `<root>/references/show-page.md` describes. Give the page, what was checked, the bounds and state
-   counts, the violations with their severity, the assumptions, and what was not modelled. A pass
+   counts, the verdict of every promise in the plan (and why any has none), the violations with their severity and whether each was reproduced (the replay's path, or why
+   not), the assumptions, and what was not modelled. A pass
    covers the model at its bounds, not the running system.
