@@ -29,6 +29,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Install everystate
+        run: npm install -g everystate@0.4.4
       - run: cargo test --locked
       # The same install the README gives users, so a green main means `cargo install` works.
       - name: cargo install

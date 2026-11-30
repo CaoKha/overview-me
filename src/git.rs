@@ -199,6 +199,26 @@ impl Git {
         }
     }
 
+    /// Hash blob contents without storing a Git object.
+    pub fn hash_object(&self, contents: &[u8]) -> Result<String> {
+        let mut child = self
+            .command(&["hash-object", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("running git hash-object")?;
+        let written = child.stdin.take().context("git stdin")?.write_all(contents);
+        let out = child
+            .wait_with_output()
+            .context("running git hash-object")?;
+        if !out.status.success() {
+            return Err(failed(&["hash-object", "--stdin"], &out));
+        }
+        written.context("writing to git hash-object")?;
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    }
+
     /// Full sha of a revision.
     ///
     /// # Errors

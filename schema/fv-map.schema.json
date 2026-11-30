@@ -1,0 +1,317 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FV map v1",
+  "type": "object",
+  "properties": {
+    "actions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Action"
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Assumption"
+      }
+    },
+    "base": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "catalogue": {
+      "type": "string"
+    },
+    "configs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Config"
+      }
+    },
+    "constants": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Constant"
+      }
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Group"
+      }
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "promises": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Promise"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "base",
+    "head",
+    "catalogue",
+    "groups",
+    "promises",
+    "actions",
+    "constants",
+    "configs",
+    "assumptions"
+  ],
+  "$defs": {
+    "Action": {
+      "type": "object",
+      "properties": {
+        "cites": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Cite"
+          }
+        },
+        "group": {
+          "type": "string"
+        },
+        "module": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "stale": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "group",
+        "name",
+        "cites",
+        "stale"
+      ]
+    },
+    "Assumption": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "worst": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "worst"
+      ]
+    },
+    "Cite": {
+      "type": "object",
+      "properties": {
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line",
+        "symbol"
+      ]
+    },
+    "Config": {
+      "type": "object",
+      "properties": {
+        "breaks": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expect": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "file": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "group",
+        "file",
+        "kind"
+      ]
+    },
+    "Constant": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "module": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "override": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Override"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "$ref": "#/$defs/Scalar"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "group",
+        "name",
+        "value",
+        "from"
+      ]
+    },
+    "Group": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "files",
+        "modules"
+      ]
+    },
+    "Kind": {
+      "type": "string",
+      "enum": [
+        "main",
+        "mutation"
+      ]
+    },
+    "Override": {
+      "type": "object",
+      "properties": {
+        "cite": {
+          "$ref": "#/$defs/Cite"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/Scalar"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "reason",
+        "cite"
+      ]
+    },
+    "Promise": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "string"
+        },
+        "module": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "module",
+        "group",
+        "severity",
+        "source"
+      ]
+    },
+    "Scalar": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      ]
+    },
+    "Severity": {
+      "type": "string",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "Source": {
+      "type": "string",
+      "enum": [
+        "catalogue",
+        "added"
+      ]
+    }
+  }
+}

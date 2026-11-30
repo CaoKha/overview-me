@@ -1,6 +1,6 @@
 //! Deterministic facts about `base...head`: changed hunks outside tests, split at symbol boundaries.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -244,6 +244,45 @@ fn parse_diff(raw: &[u8]) -> Vec<FileDiff> {
         }
     }
     files
+}
+
+/// Zero-context hunk ranges in head coordinates. A deletion-only hunk has no head lines.
+pub(crate) fn changed_head_lines(
+    git: &Git,
+    previous: &str,
+    head: &str,
+) -> Result<BTreeMap<String, Vec<std::ops::Range<usize>>>> {
+    let diff = git.run_bytes(&[
+        "diff",
+        "-U0",
+        "--diff-algorithm=myers",
+        "--no-indent-heuristic",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--find-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--end-of-options",
+        previous,
+        head,
+        "--",
+    ])?;
+    Ok(parse_diff(&diff)
+        .into_iter()
+        .filter(|f| !f.deleted && !f.bad_path)
+        .map(|f| {
+            let ranges = f
+                .hunks
+                .into_iter()
+                .map(|h| {
+                    let start = h.new_start as usize;
+                    start..start + h.new_count as usize
+                })
+                .collect();
+            (f.path, ranges)
+        })
+        .collect())
 }
 
 /// `@@ -a,b +c,d @@` → `(a, c, d)`; a missing count is 1.

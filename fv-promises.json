@@ -1,0 +1,60 @@
+{
+  "version": "1",
+  "modules": [
+    {
+      "name": "SettleOnce",
+      "triggers": ["status-settle"],
+      "actions": {
+        "Read": ["row-lock", "pending-read"],
+        "Settle": ["status-settle"],
+        "Commit": ["tx-boundary"]
+      },
+      "constants": {"RowLock": "row-lock", "Rows": 2, "StatusRecheck": "status-settle", "Workers": 2},
+      "promises": {"BalanceMatchesSettled": "critical", "SettledOnce": "critical"},
+      "mutation": {"name": "no-lock-no-recheck", "constants": {"RowLock": false, "StatusRecheck": false}, "expect": 12, "breaks": "SettledOnce"}
+    },
+    {
+      "name": "CutoffSweep",
+      "triggers": ["status-settle", "created-at-now", "cron-retry"],
+      "actions": {
+        "Begin": ["created-at-now"],
+        "Insert": ["ledger-insert"],
+        "Commit": ["writer-transaction"],
+        "Tick": [],
+        "Cut": ["cron-job"],
+        "Select": ["cutoff-query"],
+        "Settle": ["status-settle"],
+        "Done": ["cron-job"],
+        "Retry": ["effect-retry"]
+      },
+      "constants": {"CreatedAtIsTxStart": "created-at-now", "MaxClock": 3, "Retries": 1, "Runs": 2, "Txs": 2},
+      "promises": {"SweepCoversCutoff": "low"}
+    },
+    {
+      "name": "RmwProgress",
+      "triggers": ["rmw-progress"],
+      "actions": {"Read": ["row-lock"], "Write": ["rmw-progress", "ledger-insert"], "Commit": ["tx-boundary"]},
+      "constants": {"Cap": 2, "Delta": 1, "RowLock": "row-lock", "Workers": 2},
+      "promises": {"CapHeld": "critical", "ProgressMatchesLedger": "critical"},
+      "mutation": {"name": "no-lock", "constants": {"RowLock": false}, "expect": 12, "breaks": "ProgressMatchesLedger"}
+    },
+    {
+      "name": "SavepointLedger",
+      "triggers": ["savepoint-fallback", "ledger-insert"],
+      "actions": {"Write": ["ledger-insert"], "Fallback": ["savepoint-fallback"], "Charge": ["balance-add"], "Commit": ["tx-boundary"], "Abort": []},
+      "constants": {"Amount": 1, "WriteInCallerTx": "savepoint-fallback"},
+      "promises": {"RowIffCharged": "critical"},
+      "mutation": {"name": "outside-caller-tx", "constants": {"WriteInCallerTx": false}, "expect": 12, "breaks": "RowIffCharged"}
+    },
+    {
+      "name": "LockTimeout",
+      "triggers": ["lock-timeout"],
+      "actions": {"First": ["row-lock"], "Second": ["row-lock"], "Timeout": ["lock-timeout"], "Commit": ["tx-boundary"]},
+      "constants": {"HasTimeout": "lock-timeout", "Txs": 2},
+      "properties": ["Terminates"],
+      "assumption": "Two transactions can acquire two locks in opposite order. A waiting transaction can abort and release its locks on timeout.",
+      "promises": {"Terminates": "low"},
+      "mutation": {"name": "no-timeout", "constants": {"HasTimeout": false}, "expect": 13, "breaks": "Terminates"}
+    }
+  ]
+}
