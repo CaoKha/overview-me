@@ -1,16 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "FV map",
+  "description": "What the model writes besides the specs: cited assumptions.",
   "type": "object",
   "properties": {
-    "added": {
+    "also": {
+      "description": "Ranked groups modelled besides the top two, added with `fv extract --group`.",
       "type": "array",
       "items": {
-        "$ref": "#/$defs/Promise"
+        "type": "string"
       }
     },
     "assumptions": {
       "type": "array",
+      "default": [],
       "items": {
         "$ref": "#/$defs/Assumption"
       }
@@ -22,21 +25,12 @@
     "head": {
       "type": "string",
       "pattern": "^[0-9a-f]{40}$"
-    },
-    "overrides": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/Override"
-      }
     }
   },
   "additionalProperties": false,
   "required": [
     "base",
-    "head",
-    "overrides",
-    "assumptions",
-    "added"
+    "head"
   ],
   "$defs": {
     "Assumption": {
@@ -78,62 +72,6 @@
         "path",
         "line",
         "symbol"
-      ]
-    },
-    "Override": {
-      "type": "object",
-      "properties": {
-        "cite": {
-          "$ref": "#/$defs/Cite"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "stale": {
-          "type": "boolean"
-        },
-        "value": {
-          "type": "boolean"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "value",
-        "reason",
-        "cite"
-      ]
-    },
-    "Promise": {
-      "type": "object",
-      "properties": {
-        "group": {
-          "type": "string"
-        },
-        "module": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "severity": {
-          "$ref": "#/$defs/Severity"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "module",
-        "group",
-        "severity"
-      ]
-    },
-    "Severity": {
-      "type": "string",
-      "enum": [
-        "critical",
-        "high",
-        "medium",
-        "low"
       ]
     }
   }

@@ -46,7 +46,7 @@ Ask in plain words, or run the command:
 | "explain this codebase" | `/overview-me:codebase-overview` | `/skill:codebase-overview` | a map of the repo; PR overviews use it to place a change |
 | "how does the flow diagram feature work?" | `/overview-me:feature-overview` | `/skill:feature-overview` | one feature traced from its entry points in a single flow |
 | "show the bugs in this PR on the flow" | `/overview-me:ocr-overview` | `/skill:ocr-overview` | the PR overview with [OpenCodeReview](https://github.com/alibaba/open-code-review) findings on the flow boxes |
-| "model-check this PR", "can these steps race?" | `/overview-me:fv-overview` | `/skill:fv-overview` | bounded TLA+ checks of detected concurrency patterns, with code citations and counterexamples |
+| "model-check this PR", "can these steps race?" | `/overview-me:fv-overview` | `/skill:fv-overview` | a TLA+ model of the steps the PR changes, written from the code and checked by everystate, with counterexamples in the code's terms |
 
 In Claude Code the overview opens as a private Claude artifact; in pi and other agents it opens as an HTML file in your browser. In SSH sessions, `overview-me page <md> --serve` gives you a tailnet link that expires after 30 minutes.
 
@@ -54,7 +54,7 @@ The page follows your light or dark mode. A picker in its header switches the co
 
 The findings skill needs the `ocr` CLI. See [how to read findings on the flow](docs/tutorial.md#6-read-findings-on-the-flow).
 
-Install the `everystate` CLI with `npm install -g everystate` or `cargo install everystate`. See the [TLA+ catalogue](references/fv-promises.md) for available checks.
+Install the `everystate` CLI with `npm install -g everystate` or `cargo install everystate`. See the [promise kinds](references/fv-promises.md) it checks.
 
 ## Update
 

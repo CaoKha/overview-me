@@ -1,43 +1,63 @@
 ---
 name: fv-overview
-description: Model-check the concurrency design of a pushed PR with the fixed TLA+ catalogue and everystate. Use when the user asks to "model-check this PR", "can these steps race", or "check this PR for races with TLA+". Use it for explicit concurrency or model-checking requests about a PR. Plain review requests belong to the normal code review workflow.
+description: Model-check the concurrency design of a pushed PR with TLA+ and everystate. The CLI writes a spec skeleton from the PR's code and you fill its marked regions. Use when the user asks to "model-check this PR", "can these steps race", or "check this PR for races with TLA+". Use it for explicit concurrency or model-checking requests about a PR. Plain review requests belong to the normal code review workflow.
 ---
 
 # PR model check
 
-The CLI detects patterns in the PR, generates and checks the fixed models, and renders the verdicts,
-bounds, assumptions and counterexamples. You check whether the model fits the code and fill the
-report's prose slots.
+A model checker tries every order of the steps in a small model of the code. This skill asks
+whether the steps a PR adds or changes can run in an order that breaks a promise: a row settled
+twice, a lost update, a row a cutoff misses, a transaction that waits forever.
+
+The CLI does the mechanical work, so two runs on the same commits check the same model. From git
+and the code it finds the processes that run the changed statements and the processes that write
+the same tables, and writes a TLA+ skeleton per group:
+
+- one action per SQL statement, in code order, with its `path:line`;
+- transaction begin, commit and failure (rollback, then retry where the code retries);
+- locks (`FOR UPDATE`), status rechecks and lock timeouts as guard constants;
+- bounds (two copies of the changed process, one of each partner);
+- the promises the code calls for, and one config per promise plus a guards-off mutation.
+
+You fill only the regions between `\* fill <id>:` and `\* end <id>` lines: the state, the effect of
+each statement, what a failure undoes, and each promise's formula. You then fill the report's
+prose slots.
 
 `<root>` is the overview-me plugin root, two levels above this SKILL.md. Read
 `<root>/references/cli.md` for CLI setup, `<root>/skills/pr-overview/SKILL.md` for the writing rules,
-and `<root>/references/fv-promises.md` for the catalogue.
+and `<root>/references/fv-promises.md` for the promise kinds.
 
 ## Steps
 
-1. **Find the pushed change.** Run `overview-me base [<PR number or link>]`. If `base` prints
-   `local`, tell the user the model uses the pushed PR head because their local HEAD differs.
-   If `base` prints `stale <sha>`, tell the user the fetch of pushed PR head `<sha>` failed and the
-   command used local HEAD, then stop.
-   If there is no pushed PR, ask for one and stop.
-2. **Extract.** Run `overview-me fv extract --base <base> --head <head>` with the printed commit IDs.
-   When comparing to a previous head, pass `--from <prev-head>`. If extraction reports an everystate
-   installation error, relay it and stop. Read the detected code at head and decide whether it
-   supports the catalogue's transaction boundaries, actions and guards. If an inferred constant is
-   wrong, edit the override in the printed map using the
-   [FV map schema](../../schema/fv-map.schema.json). Use the printed constant key and supply a
-   reason and a head citation. Add cited assumptions if the code calls for them. For any stale
-   entry, review its evidence and update or remove the entry.
-3. **Validate and check.** Run the printed commands. Fix any validation errors before checking.
-   Treat checker and mutation errors as model errors. Never weaken a property to get a pass.
-4. **Render and fill.** Run the printed render command. Fill each trace slot with one paragraph in
-   the code's words, and each outcome slot with the concrete worst outcome in this codebase.
-   Explain where the code supports or rules out the model's steps. Keep the verdicts and severities.
-5. **Show and hand off.** Run the printed page command as `<root>/references/show-page.md` describes.
-   Give the page, what was checked, the bounds and counts, findings with severity, assumptions and
-   overrides, and what was left out. A pass covers the reachable states of the model at its bounds.
-   Use code or a recorded execution to establish whether the application follows those steps.
-
-Optional extra promises may use an `Added*` module and a matching config in a group folder printed
-by extract. Register each promise in the map's `added` field. Verify that a deliberate break produces
-the expected counterexample and report that check. The added results depend on the supplied model.
+1. **Find the pushed change.** Run `overview-me base [<PR number or link>]`. If it prints `local`,
+   tell the user the model uses the pushed PR head because their local HEAD differs. If it prints
+   `stale`, the pushed head could not be fetched: tell the user and stop.
+2. **Extract.** Run `overview-me fv extract --base <base> --head <head>`. On a new push of a PR you
+   checked before, add `--from <previous head>`: fills carry over, and those whose code changed get a
+   `stale:` line. If it reports that everystate is missing, relay the install command and stop.
+   It prints the ranked groups. The top two are modelled; add another with `--group <id>` only when
+   the user asks for it or a listed group is plainly the PR's main concern.
+3. **Fill each spec** printed by extract. Read the cited code first. Never edit outside a region.
+   - `state`: `VARIABLES` for the rows and values the statements read and write, named after the
+     code's tables and columns, then `StateVars`, `StateInit` and `StateTypeOK`. Keep domains small
+     and finite (one or two rows, values up to 3).
+   - Each statement: its effect as primed variables, `UNCHANGED` for the rest. Postgres runs READ
+     COMMITTED: a write inside a transaction is visible to others only at its commit, so stage it
+     per process and publish it in the commit region. A statement whose guard is a recheck
+     (`Recheck_*`) must apply its status condition only when that constant is TRUE.
+   - `<process>_undo`: discard what the open transaction staged.
+   - Each promise: a formula over your variables, following its hint. Never `TRUE`.
+   - Optional extra promises go in the `added` region, each after a line
+     `\* promise Name (critical|low): one sentence`.
+4. **Validate and check.** Run the printed `fv validate` until it prints `ok`, then `fv check`.
+   A model error means the model is wrong, not the code: a promise that fails `TypeOK`, or a group
+   whose guards-off mutations all pass (the effects ignore the guards). Fix the fills, not the
+   promise. Never weaken a promise to get a pass.
+5. **Render and fill.** Run the printed `fv render`. Fill each trace slot with one paragraph in the
+   code's words, and each outcome slot with the concrete worst outcome in this codebase. A slot
+   never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite)
+   for anything your fills assume that the code does not show.
+6. **Show and hand off.** Run the printed `overview-me page` command as
+   `<root>/references/show-page.md` describes. Give the page, what was checked, the bounds and state
+   counts, the violations with their severity, the assumptions, and what was not modelled. A pass
+   covers the model at its bounds, not the running system.

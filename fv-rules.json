@@ -7,10 +7,11 @@
   {"id": "status-settle", "match": ["(?:^|[,{])\\s*(?:(?:status|'status'|\"status\")\\s*:|status\\s*[,}])"], "pending": "(?:'pending'|\"pending\")"},
   {"id": "balance-add", "match": ["\\badd\\s*\\(", "(?s)\\bsql\\s*`[^`]*[+][^`]*`"]},
   {"id": "pending-read", "match": ["\\.from\\s*\\(\\s*(?P<table>[a-zA-Z_$][\\w$]*)\\s*\\)"]},
-  {"id": "cutoff-query", "match": ["\\blt\\s*\\(\\s*(?P<table>[a-zA-Z_$][\\w$]*)\\s*\\.\\s*{{column}}\\s*,"]},
+  {"id": "cutoff-query", "match": ["\\blt\\s*\\(\\s*(?P<table>[a-zA-Z_$][\\w$]*)\\s*\\.\\s*[a-zA-Z_$][\\w$]*\\s*,"]},
   {"id": "table-definition", "match": ["\\bexport[ \\t]+const[ \\t]+(?P<table>[a-zA-Z_$][\\w$]*)[ \\t]*=[ \\t]*(?:pgTable|[a-zA-Z_$][\\w$]*[ \\t]*\\.[ \\t]*table)[ \\t]*\\("], "prefix": "export"},
-  {"id": "created-at-now", "match": ["\\.defaultNow\\s*\\("], "column": "createdAt"},
+  {"id": "created-at-now", "match": ["\\.defaultNow\\s*\\("]},
   {"id": "cron-job", "match": ["\\bcronJob\\s*\\("]},
   {"id": "effect-retry", "match": ["\\bEffect\\s*\\.\\s*retry\\s*\\("]},
-  {"id": "ledger-insert", "match": ["\\.insert\\s*\\(\\s*(?P<table>[a-zA-Z_$][\\w$]*)\\s*\\)"]}
+  {"id": "ledger-insert", "match": ["\\.insert\\s*\\(\\s*(?P<table>[a-zA-Z_$][\\w$]*)\\s*\\)"]},
+  {"id": "skip-path", "match": ["(?:^|/)seeds?(?:/|\\.)", "(?:^|/)scripts/", "(?:^|/)fixtures?/"]}
 ]

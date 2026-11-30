@@ -261,14 +261,6 @@ const DIFF_FLAGS: &[&str] = &[
 pub(crate) struct HeadChanges(Vec<FileDiff>);
 
 impl HeadChanges {
-    pub(crate) fn path_at_head<'a>(&'a self, path: &'a str) -> Option<&'a str> {
-        match self.0.iter().find(|f| f.old_path == path) {
-            Some(f) if f.deleted || f.bad_path => None,
-            Some(f) => Some(&f.path),
-            None => Some(path),
-        }
-    }
-
     pub(crate) fn changed(&self, path: &str, line: usize) -> bool {
         self.0.iter().any(|f| {
             f.path == path
