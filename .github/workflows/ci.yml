@@ -42,6 +42,8 @@ jobs:
           echo "$sum  $RUNNER_TEMP/everystate.tgz" | shasum -a 256 -c
           mkdir -p "$RUNNER_TEMP/everystate"
           tar xzf "$RUNNER_TEMP/everystate.tgz" -C "$RUNNER_TEMP/everystate"
+          # The release tarball stores the binary without its execute bit.
+          chmod +x "$RUNNER_TEMP/everystate/everystate"
           echo "$RUNNER_TEMP/everystate" >> "$GITHUB_PATH"
       - run: cargo test --locked
       # The same install the README gives users, so a green main means `cargo install` works.
