@@ -1324,6 +1324,8 @@ fn order_rows(tiers: &mut [Value], edges: &[Value]) {
         }
         place
     };
+    // Sweeps usually cut crossings but can add some: keep the best order seen.
+    let mut best = (crossings(&links, &places(tiers)), tiers.to_vec());
     for sweep in 0..4 {
         let order: Vec<usize> = if sweep % 2 == 0 {
             (0..tiers.len()).collect()
@@ -1359,13 +1361,79 @@ fn order_rows(tiers: &mut [Value], edges: &[Value]) {
             };
             ids.sort_by(|a, b| key(a).total_cmp(&key(b)));
         }
+        let now = crossings(&links, &places(tiers));
+        if now < best.0 {
+            best = (now, tiers.to_vec());
+        }
     }
+    tiers.clone_from_slice(&best.1);
+}
+
+/// Arrows between neighbouring rows that cross: pairs whose ends are in opposite orders.
+fn crossings(links: &[(String, String)], place: &HashMap<String, (usize, f64)>) -> usize {
+    let spans: Vec<(usize, f64, f64)> = links
+        .iter()
+        .filter_map(|(a, b)| {
+            let (ra, xa) = place.get(a)?;
+            let (rb, xb) = place.get(b)?;
+            match rb.checked_sub(*ra) {
+                Some(1) => Some((*ra, *xa, *xb)),
+                _ if ra.checked_sub(*rb) == Some(1) => Some((*rb, *xb, *xa)),
+                _ => None,
+            }
+        })
+        .collect();
+    let mut n = 0;
+    for (i, p) in spans.iter().enumerate() {
+        for q in &spans[i + 1..] {
+            if p.0 == q.0 && (p.1 - q.1) * (p.2 - q.2) < 0.0 {
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::TempRepo;
+
+    #[test]
+    fn row_order_never_adds_crossings() {
+        let mut tiers = vec![
+            json!([{ "name": "a", "ids": ["A", "B", "C"] }]),
+            json!([{ "name": "b", "ids": ["D", "E", "F"] }]),
+            json!([{ "name": "c", "ids": ["G", "H", "I"] }]),
+        ];
+        let edges: Vec<Value> = [("A", "D"), ("A", "E"), ("A", "F"), ("B", "F"), ("D", "I")]
+            .iter()
+            .map(|(a, b)| json!([a, b]))
+            .collect();
+        let before = tiers.clone();
+        order_rows(&mut tiers, &edges);
+        let links: Vec<(String, String)> = edges
+            .iter()
+            .map(|e| {
+                (
+                    e[0].as_str().expect("id").to_owned(),
+                    e[1].as_str().expect("id").to_owned(),
+                )
+            })
+            .collect();
+        let count = |t: &[Value]| {
+            let mut place = HashMap::new();
+            for (r, tier) in t.iter().enumerate() {
+                let ids = tier[0]["ids"].as_array().expect("ids");
+                for (i, id) in ids.iter().enumerate() {
+                    place.insert(id.as_str().expect("id").to_owned(), (r, i as f64));
+                }
+            }
+            crossings(&links, &place)
+        };
+        assert_eq!(count(&before), 0);
+        assert_eq!(count(&tiers), 0, "{tiers:?}");
+    }
 
     #[test]
     fn rows_order_boxes_under_their_neighbours() {

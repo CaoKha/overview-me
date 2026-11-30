@@ -136,14 +136,22 @@ function drawFlow(arch, spec, before) {
       const r = boxes[k].getBoundingClientRect();
       R[k] = { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
     }
-    // Each edge leaves and enters a box side; edges sharing a side spread along it.
+    // Visual rows: boxes whose heights overlap, top to bottom. A wrapped lane makes several.
+    const rows = [];
+    for (const k of Object.keys(R).sort((p, q) => R[p].y - R[q].y)) {
+      const r = R[k], last = rows[rows.length - 1];
+      if (last && r.y < last.bottom - 4) { last.keys.push(k); last.bottom = Math.max(last.bottom, r.y + r.h); } else rows.push({ top: r.y, bottom: r.y + r.h, keys: [k] });
+    }
+    const rowOf = {};
+    rows.forEach((row, n) => { for (const k of row.keys) rowOf[k] = n; });
+    // Each edge leaves and enters a box side; edges sharing a side spread along it. Boxes of
+    // one row link side to side, whatever their heights.
     const ports = {};
     edges.forEach((e, i) => {
       const a = R[e[0]], b = R[e[1]];
-      const acy = a.y + a.h / 2, bcy = b.y + b.h / 2;
       let sa, sb;
-      if (Math.abs(acy - bcy) < 8) [sa, sb] = a.x < b.x ? ['right', 'left'] : ['left', 'right'];
-      else [sa, sb] = bcy > acy ? ['bottom', 'top'] : ['top', 'bottom'];
+      if (rowOf[e[0]] === rowOf[e[1]]) [sa, sb] = a.x < b.x ? ['right', 'left'] : ['left', 'right'];
+      else [sa, sb] = rowOf[e[1]] > rowOf[e[0]] ? ['bottom', 'top'] : ['top', 'bottom'];
       for (const [nid, side, other, self] of [[e[0], sa, b, 0], [e[1], sb, a, 1]]) {
         (ports[`${nid}:${side}`] ||= []).push({ i, other, self });
       }
@@ -162,19 +170,14 @@ function drawFlow(arch, spec, before) {
         pos[`${p.i}:${p.self}`] = { x, y, side };
       });
     }
-    // Visual rows: boxes whose heights overlap, top to bottom. A wrapped lane makes several.
-    const rows = [];
-    for (const k of Object.keys(R).sort((p, q) => R[p].y - R[q].y)) {
-      const r = R[k], last = rows[rows.length - 1];
-      if (last && r.y < last.bottom - 4) { last.keys.push(k); last.bottom = Math.max(last.bottom, r.y + r.h); } else rows.push({ top: r.y, bottom: r.y + r.h, keys: [k] });
-    }
-    const rowOf = {};
-    rows.forEach((row, n) => { for (const k of row.keys) rowOf[k] = n; });
-    // The middle of the gap above row n (n = rows.length: below the last row).
-    const gapY = (n) => (n <= 0 ? rows[0].top - 14 : n >= rows.length ? rows[rows.length - 1].bottom + 14 : (rows[n - 1].bottom + rows[n].top) / 2);
-    // An x near `want` that no box of rows lo..hi covers: arrows pass between boxes, not over them.
+    // The gap above row n (n = rows.length: below the last row), as [top, bottom].
+    const gap = (n) => (n <= 0 ? [rows[0].top - 16, rows[0].top - 4]
+      : n >= rows.length ? [rows[rows.length - 1].bottom + 4, rows[rows.length - 1].bottom + 16]
+        : [rows[n - 1].bottom + 4, rows[n].top - 4]);
+    // The free span nearest `want` that no box of rows lo..hi covers, as [left, right]:
+    // arrows pass between boxes, not over them.
     const channel = (lo, hi, want) => {
-      const m = 10;
+      const m = 8;
       const covered = [];
       for (let n = lo; n <= hi; n++) for (const k of rows[n].keys) covered.push([R[k].x - m, R[k].x + R[k].w + m]);
       covered.sort((p, q) => p[0] - q[0]);
@@ -182,18 +185,21 @@ function drawFlow(arch, spec, before) {
       let x = 2;
       for (const [a, b] of covered) { if (a > x) free.push([x, a]); x = Math.max(x, b); }
       if (x < base.width - 2) free.push([x, base.width - 2]);
-      let best = want, dist = Infinity;
+      let best = [want, want], dist = Infinity;
       for (const [a, b] of free) {
-        const c = Math.min(Math.max(want, a + Math.min(6, (b - a) / 2)), b - Math.min(6, (b - a) / 2));
-        if (Math.abs(c - want) < dist) [best, dist] = [c, Math.abs(c - want)];
+        const d = want < a ? a - want : want > b ? want - b : 0;
+        if (d < dist) [best, dist] = [[a, b], d];
       }
       return best;
     };
-    // Arrows sharing a gap or a channel spread apart so each stays traceable.
-    const lanesUsed = {};
-    const spread = (key, v) => {
-      const n = (lanesUsed[key] = (lanesUsed[key] || 0) + 1) - 1;
-      return v + (n % 2 ? -1 : 1) * Math.ceil(n / 2) * 6;
+    // Arrows sharing a gap or a channel spread apart, but never past its edges: when it is full
+    // they share a line rather than leave it.
+    const used = {};
+    const spread = (key, want, [lo, hi]) => {
+      const mid = Math.min(Math.max(want, lo), hi);
+      const n = (used[key] = (used[key] || 0) + 1) - 1;
+      const v = mid + (n % 2 ? -1 : 1) * Math.ceil(n / 2) * 6;
+      return v < lo || v > hi ? mid : v;
     };
     // An orthogonal path through points, with rounded corners.
     const orth = (pts) => {
@@ -208,33 +214,48 @@ function drawFlow(arch, spec, before) {
       const [lx, ly] = pts[pts.length - 1];
       return `${d} L${lx},${ly}`;
     };
+    // A routed arrow's label sits on its longest horizontal run, in a gap between rows.
+    const flatMid = (pts) => {
+      let best = null;
+      for (let k = 1; k < pts.length; k++) {
+        const [px, py] = pts[k - 1], [x, y] = pts[k];
+        if (py === y && (!best || Math.abs(x - px) > best.len)) best = { x: (x + px) / 2, y, len: Math.abs(x - px) };
+      }
+      return best;
+    };
     edges.forEach((e, i) => {
       const s = pos[`${i}:0`], t = pos[`${i}:1`];
       let ex = t.x, ey = t.y;
       if (t.side === 'top') ey -= 4; else if (t.side === 'bottom') ey += 4; else if (t.side === 'left') ex -= 4; else ex += 4;
       const ra = rowOf[e[0]], rb = rowOf[e[1]];
       const between = (lo, hi) => rows[ra].keys.some((k) => k !== e[0] && k !== e[1] && R[k].x + R[k].w > lo && R[k].x < hi);
-      let d;
-      if (s.side === 'top' || s.side === 'bottom') {
-        const down = s.side === 'bottom';
-        if (Math.abs(ra - rb) <= 1) {
+      let d, at = null;
+      if (ra !== rb) {
+        const down = rb > ra;
+        if (Math.abs(ra - rb) === 1) {
           const dy = Math.max(30, Math.abs(ey - s.y) / 2), sg = down ? 1 : -1;
           d = `M${s.x},${s.y} C${s.x},${s.y + sg * dy} ${ex},${ey - sg * dy} ${ex},${ey}`;
         } else {
           // Out into the gap next to the source row, along a free channel past the rows between,
           // then across the gap next to the target row and into it.
           const g1 = down ? ra + 1 : ra, g2 = down ? rb : rb + 1;
-          const y1 = spread(`g${g1}`, gapY(g1)), y2 = spread(`g${g2}`, gapY(g2));
+          const y1 = spread(`g${g1}`, (gap(g1)[0] + gap(g1)[1]) / 2, gap(g1));
+          const y2 = spread(`g${g2}`, (gap(g2)[0] + gap(g2)[1]) / 2, gap(g2));
           const lo = Math.min(ra, rb) + 1, hi = Math.max(ra, rb) - 1;
-          const cx = spread(`c${lo}:${hi}:${Math.round(channel(lo, hi, (s.x + ex) / 2))}`, channel(lo, hi, (s.x + ex) / 2));
-          d = orth([[s.x, s.y], [s.x, y1], [cx, y1], [cx, y2], [ex, y2], [ex, ey]]);
+          const span = channel(lo, hi, (s.x + ex) / 2);
+          const cx = spread(`c${lo}:${hi}:${Math.round(span[0])}`, (s.x + ex) / 2, span);
+          const pts = [[s.x, s.y], [s.x, y1], [cx, y1], [cx, y2], [ex, y2], [ex, ey]];
+          d = orth(pts);
+          at = flatMid(pts);
         }
       } else if (between(Math.min(s.x, ex), Math.max(s.x, ex))) {
         // A box sits between two boxes of one row: go over it through the gap above the row.
-        const y = spread(`g${ra}`, gapY(ra));
+        const y = spread(`g${ra}`, (gap(ra)[0] + gap(ra)[1]) / 2, gap(ra));
         const sy = R[e[0]].y, ty = R[e[1]].y - 4;
         const sx = R[e[0]].x + R[e[0]].w / 2, tx = R[e[1]].x + R[e[1]].w / 2;
-        d = orth([[sx, sy], [sx, y], [tx, y], [tx, ty]]);
+        const pts = [[sx, sy], [sx, y], [tx, y], [tx, ty]];
+        d = orth(pts);
+        at = flatMid(pts);
       } else {
         const dx = Math.max(30, Math.abs(ex - s.x) / 2), sx = s.side === 'right' ? 1 : -1;
         d = `M${s.x},${s.y} C${s.x + sx * dx},${s.y} ${ex - sx * dx},${ey} ${ex},${ey}`;
@@ -242,11 +263,11 @@ function drawFlow(arch, spec, before) {
       paths[i].setAttribute('d', d);
       hits[i]?.setAttribute('d', d);
       if (labels[i]) {
-        const m = paths[i].getPointAtLength(paths[i].getTotalLength() / 2);
+        const m = at || paths[i].getPointAtLength(paths[i].getTotalLength() / 2);
         // Centred on the edge, but shifted inward when that would cut it off at the diagram's side.
         const half = labels[i].offsetWidth / 2, pad = 4;
         labels[i].style.left = `${Math.min(Math.max(m.x, half + pad), base.width - half - pad)}px`;
-        labels[i].style.top = `${s.side === 'left' || s.side === 'right' ? m.y - 13 : m.y}px`;
+        labels[i].style.top = `${!at && (s.side === 'left' || s.side === 'right') ? m.y - 13 : m.y}px`;
       }
     });
   }
