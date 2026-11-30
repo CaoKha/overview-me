@@ -385,7 +385,7 @@ pub(super) fn render(
         for p in &group.processes {
             let _ = writeln!(
                 md,
-                "- `{}` (`{}:{}`), {} {}{}: {} steps.",
+                "- `{}` (`{}:{}`), {} {}{}: {} {}.",
                 p.source.cite.symbol,
                 p.source.cite.path,
                 p.source.cite.line,
@@ -400,7 +400,8 @@ pub(super) fn render(
                 } else {
                     String::new()
                 },
-                p.steps.len()
+                p.steps.len(),
+                if p.steps.len() == 1 { "step" } else { "steps" }
             );
         }
         md.push_str("- Any step can fail and roll back its open transaction.\n");
