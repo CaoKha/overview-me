@@ -1,9 +1,16 @@
-// `path:line` code spans in the text: a forge link and a preview button.
+// `path:line` code spans in the text: a forge link and a preview button. The span shows only
+// `file:line`; the full path is in its tooltip, the link and the preview panel.
 for (const code of out.querySelectorAll(':not(pre) > code')) {
-  if (!/:\d+(-\d+)?$/.test(code.textContent)) continue;
+  const ref = code.textContent;
+  if (!/:\d+(-\d+)?$/.test(ref)) continue;
   const before = isBefore(code);
-  const preview = codePreview(code.textContent, previewRev(before));
-  const href = forgeHref(code.textContent, code);
+  const preview = codePreview(ref, previewRev(before));
+  const href = forgeHref(ref, code);
+  const name = ref.replace(/^.*\//, '');
+  if (name !== ref) {
+    code.textContent = name;
+    code.title = ref;
+  }
   let reference = code;
   if (href) {
     const a = el('a');
@@ -17,9 +24,9 @@ for (const code of out.querySelectorAll(':not(pre) > code')) {
   if (preview) {
     const button = iconButton(EYE, 'Preview');
     button.className = 'peek';
-    button.setAttribute('aria-label', `Preview ${code.textContent}`);
+    button.setAttribute('aria-label', `Preview ${ref}`);
     button.setAttribute('aria-expanded', 'false');
-    button.addEventListener('click', () => showCode(code.textContent, preview, href, button, before));
+    button.addEventListener('click', () => showCode(ref, preview, href, button, before));
     reference.after(button);
   }
 }
