@@ -178,15 +178,15 @@
           "type": "string"
         },
         "trace": {
-          "description": "The trace id `fv render` prints for the violation. A replay of another trace is ignored.",
-          "type": "string"
+          "description": "The trace id `fv render` prints for the violation. A replay of another trace (or of none)\nis ignored.",
+          "type": "string",
+          "default": ""
         }
       },
       "additionalProperties": false,
       "required": [
         "group",
         "promise",
-        "trace",
         "reproduced",
         "test",
         "command"

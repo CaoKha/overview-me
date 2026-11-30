@@ -519,7 +519,10 @@ pub(super) fn render(
             let (rank, verdict) = if !result.valid_for(c) {
                 (1, no_verdict(result).to_owned())
             } else if result.exit == 0 && ignored.contains(&group.id.as_str()) {
-                (1, "⚠ model error: the guards change nothing".to_owned())
+                (
+                    1,
+                    "⚠ no verdict: no guards-off run broke a promise".to_owned(),
+                )
             } else if result.exit == 0 {
                 (2, "✓ holds".to_owned())
             } else if replay(&group.id, &p.name).is_some_and(|r| !r.reproduced) {

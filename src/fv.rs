@@ -111,7 +111,9 @@ struct Replay {
     group: String,
     /// The violated promise.
     promise: String,
-    /// The trace id `fv render` prints for the violation. A replay of another trace is ignored.
+    /// The trace id `fv render` prints for the violation. A replay of another trace (or of none)
+    /// is ignored.
+    #[serde(default)]
     trace: String,
     /// Whether the real code broke the promise the way the trace does. `false` makes the
     /// violation a model error: the model is wrong until its fills match the code.

@@ -82,7 +82,8 @@ impl Verdict {
     }
 }
 
-/// Groups whose guards-off configs all passed: their model ignores the guards.
+/// Groups where no guards-off config broke a promise: their model ignores the guards, or no
+/// mutation finished, so their passes prove nothing.
 pub(super) fn guards_ignored<'a>(
     configs: &'a [Config],
     verdict: impl Fn(&Config) -> Option<&'a Verdict>,
@@ -92,7 +93,8 @@ pub(super) fn guards_ignored<'a>(
         .iter()
         .filter(|c| matches!(c.kind, ConfigKind::Mutation { .. }))
     {
-        let broke = verdict(c).is_some_and(|v| v.exit != 0);
+        // Only a real violation counts: a run stopped at a limit says nothing.
+        let broke = verdict(c).is_some_and(|v| v.valid_for(c) && v.exit != 0);
         *groups.entry(&c.group).or_default() |= broke;
     }
     groups
@@ -178,10 +180,10 @@ fn supervised(dir: &Path, out: &Path, program: &str, args: &[&str]) -> Result<(C
 exec 3<&0
 "$@" >"$out" 2>/dev/null </dev/null &
 c=$!
-echo "$c"
 { cat >/dev/null; kill -9 "$c" 2>/dev/null; } <&3 3<&- &
 w=$!
 exec 3<&-
+echo "$c"
 wait "$c"; s=$?
 kill "$w" 2>/dev/null
 exit "$s""#;
@@ -222,7 +224,13 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
     // a virtual-memory cap (`ulimit -v`) would stop it before it checks anything.
     let mut all = args.to_vec();
     all.push(&spec);
-    let (mut child, pid) = supervised(dir, &out_path, "everystate", &all)?;
+    let (mut child, pid) = supervised(
+        dir,
+        // Relative: the supervisor runs in `dir`.
+        Path::new(&format!("{}.out", config.file)),
+        "everystate",
+        &all,
+    )?;
     let mut stopped = None;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -417,8 +425,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         // A run that ends by itself keeps its exit status and output.
-        let (mut sup, _) =
-            super::supervised(&dir, &out, "sh", &["-c", "echo done; exit 12"]).expect("start");
+        // The output path is relative to the run's directory, as `evaluate` passes it.
+        let (mut sup, _) = super::supervised(
+            &dir,
+            std::path::Path::new("out"),
+            "sh",
+            &["-c", "echo done; exit 12"],
+        )
+        .expect("start");
         // `wait` would close stdin first, which stops the run: poll as `evaluate` does.
         let status = loop {
             if let Some(status) = sup.try_wait().expect("try_wait") {
