@@ -163,20 +163,9 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
     let out_path = dir.join(format!("{}.out", config.file));
     let args = ["-json", "-workers", "auto", "-config", &config.file];
     let spec = format!("{}.tla", config.module);
-    // On Linux the kernel also enforces a cap (virtual memory, twice the resident limit), so a
-    // spike between two polls cannot take the machine's memory.
-    let mut command = if cfg!(target_os = "linux") {
-        let mut c = Command::new("sh");
-        c.arg("-c")
-            .arg(format!(
-                "ulimit -v {}; exec everystate \"$@\"",
-                max_mb * 2 * 1024
-            ))
-            .arg("sh");
-        c
-    } else {
-        Command::new("everystate")
-    };
+    // Resident memory is polled: everystate reserves gigabytes of address space at start, so
+    // a virtual-memory cap (`ulimit -v`) would stop it before it checks anything.
+    let mut command = Command::new("everystate");
     command.current_dir(dir).args(args).arg(&spec);
     let spawned = command
         .stdout(fs::File::create(&out_path)?)
@@ -208,7 +197,11 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
             ));
             break child.wait()?;
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Poll fast at first so small models report their real time, then every 100 ms.
+        let waited = start.elapsed().as_millis() as u64;
+        std::thread::sleep(std::time::Duration::from_millis(
+            (waited / 10).clamp(2, 100),
+        ));
     };
     let stdout = fs::read_to_string(&out_path).unwrap_or_default();
     let _ = fs::remove_file(&out_path);

@@ -83,9 +83,7 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    seconds. Before each `fv check`, read the free memory (`free -m` on Linux, `vm_stat` on macOS)
    and set `OVERVIEW_ME_FV_MEMORY_MB` to at most half of it, for example
    `OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check <map>`; `fv check` stops a run past that cap.
-   Run everystate only through `fv check`. If you must run it directly, use
-   `bash -c 'ulimit -v <KB>; exec everystate -workers 4 …'` on Linux; on macOS, where `ulimit -v`
-   is not enforced, use `fv check` only.
+   Run everystate only through `fv check`, never directly.
 6. **Render and fill.** Run the printed `fv render`. Fill each trace slot with one paragraph in the
    code's words, and each outcome slot with the concrete worst outcome in this codebase. A slot
    never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite)

@@ -82,9 +82,11 @@ fn state_changes(previous: Option<&Value>, state: &Value) -> String {
         }
     };
     if let Some(new) = state.as_object() {
+        // The skeleton's own bookkeeping repeats the Action column; show the model's state.
         let names: BTreeSet<_> = new
             .keys()
             .chain(old.into_iter().flat_map(|s| s.keys()))
+            .filter(|n| !matches!(n.as_str(), "pc" | "holder" | "tries" | "txStart"))
             .collect();
         let changes: Vec<_> = names
             .into_iter()
@@ -154,8 +156,9 @@ pub(super) fn render(
         }
     }
     let mut md = format!(
-        "# PR model check\n\n{} groups, {} checked configurations, {} violations, {} model errors.\n\nBase `{}` · sha {} · {}\n",
+        "# PR model check\n\n{} {}, {} checked configurations, {} violations, {} model errors.\n\nBase `{}` · sha {} · {}\n",
         groups.len(),
+        if groups.len() == 1 { "group" } else { "groups" },
         configs.len(),
         findings.len(),
         errors.len(),
