@@ -176,12 +176,17 @@
         "test": {
           "description": "The test or script, as `path:line`.",
           "type": "string"
+        },
+        "trace": {
+          "description": "The trace id `fv render` prints for the violation. A replay of another trace is ignored.",
+          "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
         "group",
         "promise",
+        "trace",
         "reproduced",
         "test",
         "command"

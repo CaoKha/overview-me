@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
@@ -166,22 +166,45 @@ fn rss_mb(pid: u32) -> Option<u64> {
     Some(kb / 1024)
 }
 
-/// Kills `child` once `parent` is gone. A checker that outlives `fv check` (killed by a timeout
-/// or a signal, even `SIGKILL`) no longer has its memory polled, so it must not keep running.
-fn watchdog(parent: u32, child: u32) -> Option<std::process::Child> {
-    Command::new("sh")
-        .args([
-            "-c",
-            r#"while kill -0 "$1" 2>/dev/null; do sleep 1; done; kill -9 "$2" 2>/dev/null"#,
-            "watchdog",
-            &parent.to_string(),
-            &child.to_string(),
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+/// Runs a program the way `fv check` runs everystate: under an `sh` supervisor that kills it
+/// once the supervisor's stdin reaches EOF. That happens when `fv check` exits in any way
+/// (`SIGKILL` included) or closes the pipe to stop the run: a checker that outlived `fv check`
+/// would run with no memory cap. The supervisor starts the program and reaps it, so it never
+/// signals a reused PID. Returns the supervisor and the program's PID; the supervisor exits
+/// with the program's status.
+// ponytail: a kill landing in the microseconds between `wait` and `kill "$w"` is not covered.
+fn supervised(dir: &Path, out: &Path, program: &str, args: &[&str]) -> Result<(Child, u32)> {
+    const SUPERVISE: &str = r#"out=$1; shift
+exec 3<&0
+"$@" >"$out" 2>/dev/null </dev/null &
+c=$!
+echo "$c"
+{ cat >/dev/null; kill -9 "$c" 2>/dev/null; } <&3 3<&- &
+w=$!
+exec 3<&-
+wait "$c"; s=$?
+kill "$w" 2>/dev/null
+exit "$s""#;
+    let mut child = Command::new("sh")
+        .current_dir(dir)
+        .args(["-c", SUPERVISE, "supervise"])
+        .arg(out)
+        .arg(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
-        .ok()
+        .context("starting the checker's supervisor (sh)")?;
+    let mut line = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        BufReader::new(stdout).read_line(&mut line)?;
+    }
+    let pid = line
+        .trim()
+        .parse()
+        .with_context(|| format!("the supervisor did not report the checker's PID: {line:?}"))?;
+    Ok((child, pid))
 }
 
 /// Runs everystate, stopping it past `OVERVIEW_ME_FV_SECONDS` (default 120) or
@@ -197,20 +220,9 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
     let spec = format!("{}.tla", config.module);
     // Resident memory is polled: everystate reserves gigabytes of address space at start, so
     // a virtual-memory cap (`ulimit -v`) would stop it before it checks anything.
-    let mut command = Command::new("everystate");
-    command.current_dir(dir).args(args).arg(&spec);
-    let spawned = command
-        .stdout(fs::File::create(&out_path)?)
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(e) => {
-            let _ = fs::remove_file(&out_path);
-            return Err(checker_error(e));
-        }
-    };
-    let mut guard = watchdog(std::process::id(), child.id());
+    let mut all = args.to_vec();
+    all.push(&spec);
+    let (mut child, pid) = supervised(dir, &out_path, "everystate", &all)?;
     let mut stopped = None;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -219,12 +231,13 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
         let over = if start.elapsed().as_secs() >= max_seconds {
             Some(format!("stopped after {max_seconds} s"))
         } else {
-            rss_mb(child.id())
+            rss_mb(pid)
                 .filter(|&mb| mb > max_mb)
                 .map(|mb| format!("stopped at {mb} MB (limit {max_mb} MB)"))
         };
         if let Some(reason) = over {
-            let _ = child.kill();
+            // Closing the pipe makes the supervisor kill the checker.
+            drop(child.stdin.take());
             stopped = Some(format!(
                 "{reason}: no verdict yet. Never drop the promise: after a time limit with a small state count, raise OVERVIEW_ME_FV_SECONDS; otherwise make the model smaller"
             ));
@@ -236,9 +249,10 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
             (waited / 10).clamp(2, 100),
         ));
     };
-    if let Some(guard) = guard.as_mut() {
-        let _ = guard.kill();
-        let _ = guard.wait();
+    drop(child.stdin.take());
+    if status.code() == Some(127) {
+        let _ = fs::remove_file(&out_path);
+        anyhow::bail!(INSTALL);
     }
     let stdout = fs::read_to_string(&out_path).unwrap_or_default();
     let _ = fs::remove_file(&out_path);
@@ -377,21 +391,43 @@ mod tests {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
+    fn running(pid: u32) -> bool {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
     #[test]
-    fn watchdog_kills_the_checker_when_fv_check_dies() {
-        let sleep = || Command::new("sleep").arg("60").spawn().expect("sleep");
-        let (mut parent, mut child) = (sleep(), sleep());
-        let mut guard = super::watchdog(parent.id(), child.id()).expect("watchdog");
-        parent.kill().expect("kill");
-        parent.wait().expect("wait");
+    fn the_supervisor_kills_the_checker_when_its_pipe_closes() {
+        let dir = std::env::temp_dir().join(format!("overview-me-sup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let out = dir.join("out");
+        // fv check dies (or stops the run): its end of the pipe closes.
+        let (mut sup, pid) = super::supervised(&dir, &out, "sleep", &["60"]).expect("start");
+        assert!(running(pid));
+        drop(sup.stdin.take());
+        sup.wait().expect("supervisor exits");
         let start = Instant::now();
-        while child.try_wait().expect("try_wait").is_none() {
+        while running(pid) {
             assert!(
                 start.elapsed() < Duration::from_secs(5),
                 "checker still running"
             );
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(20));
         }
-        guard.wait().expect("watchdog exits");
+        // A run that ends by itself keeps its exit status and output.
+        let (mut sup, _) =
+            super::supervised(&dir, &out, "sh", &["-c", "echo done; exit 12"]).expect("start");
+        // `wait` would close stdin first, which stops the run: poll as `evaluate` does.
+        let status = loop {
+            if let Some(status) = sup.try_wait().expect("try_wait") {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(12));
+        assert_eq!(std::fs::read_to_string(&out).expect("out"), "done\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

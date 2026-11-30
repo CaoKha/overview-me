@@ -54,8 +54,9 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    tell the user the model uses the pushed PR head because their local HEAD differs. If it prints
    `stale`, the pushed head could not be fetched: tell the user and stop.
 2. **Extract.** Run `overview-me fv extract --base <base> --head <head>`. On a new push of a PR you
-   checked before, add `--from <previous head>`: fills carry over, and those whose code changed get a
-   `stale:` line. If it reports that everystate is missing, tell the user the skill needs the
+   checked before, add `--from <previous head>` on the first extract only: fills carry over, and those whose code
+   changed get a `stale:` line. Later extracts of the same head drop `--from`, or they reload the
+   old head's fills over yours. If it reports that everystate is missing, tell the user the skill needs the
    everystate model checker, which installs with `npm install -g everystate` or
    `cargo install everystate`, and ask whether you should install it. If they say yes, run the npm
    command (or the cargo one when npm is missing), check `everystate --version`, and rerun extract.
@@ -79,7 +80,7 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    - `promises`: the suggested ones that matter for this PR. This is the only step that chooses
      them, and each one you keep must end with a verdict.
 
-   Rerun the same `fv extract` command: it validates the plan, prints any problem, and writes the
+   Rerun `fv extract` (without `--from`): it validates the plan, prints any problem, and writes the
    skeleton from it. `fv validate` rejects a step that is not atomic in the code (statements not
    consecutive, spanning a commit, a lock after its first statement, or a read without a lock
    before its end), a dropped lock or a dropped write another modelled process can see, and a
@@ -109,7 +110,9 @@ and `<root>/references/fv-promises.md` for the promise kinds.
      memory cap.
    - **Memory limit, or a large state count:** make the model smaller, in this order: copies back to
      the draft, drop statements the promises do not read, merge steps the code makes atomic,
-     smaller domains (one or two rows, values up to 3). Then rerun.
+     smaller domains (one or two rows, values up to 3). A plan change (copies, drops, steps)
+     changes the skeleton: rerun `fv extract` without `--from`, refill the regions it reports, then
+     `fv validate` and `fv check` with the same promises.
 
    Never remove a promise from the plan to make `fv check` finish. Never report a stopped run as
    checked. If a promise still has no verdict after both, keep it in the plan and report it as
@@ -120,7 +123,8 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    and set `OVERVIEW_ME_FV_MEMORY_MB` to at most half of it, for example
    `OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check <map>`; `fv check` stops a run past that cap.
    Run everystate only through `fv check`, never directly.
-6. **Render.** Run the printed `fv render`. It prints how many violations have no replay.
+6. **Render.** Run the printed `fv render`. It prints each violation that has no replay yet, with
+   its trace id.
 7. **Replay each violation** in the real code before you fill anything. A model can be wrong, so a
    violation is only a model's claim until the code breaks the same way.
    - Work in a scratch worktree of the head (`git worktree add <dir> <head>`), never in the user's
@@ -129,8 +133,9 @@ and `<root>/references/fv-promises.md` for the promise kinds.
      trace: each process copy on its own connection, one step at a time, with a pause point
      (a barrier, a second connection that waits, an advisory lock) wherever the trace switches
      process. Then check the promise.
-   - Record each run in the map's `replays`, then rerun `fv render --fresh`:
-     `{"group": "g1", "promise": "WindowCovers", "reproduced": true, "test": "test/cutoff.test.ts:12", "command": "npm test -- cutoff"}`
+   - Record each run in the map's `replays` with the trace id `fv render` printed, one entry per
+     trace, then rerun `fv render --fresh`. A replay of an older trace is ignored.
+     `{"group": "g1", "promise": "WindowCovers", "trace": "3f9c2a7b1d04", "reproduced": true, "test": "test/cutoff.test.ts:12", "command": "npm test -- cutoff"}`
    - `reproduced: false` means the code did not follow the trace: the model is wrong, and the
      report lists it as a model error. Find the step where the code diverged, fix that fill, and
      go back to step 5.
