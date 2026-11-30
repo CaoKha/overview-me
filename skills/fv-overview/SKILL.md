@@ -58,6 +58,14 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    whose guards-off mutations all pass (the effects ignore the guards). Fix the fills, not the
    promise. Never weaken a promise to get a pass. A run that hits the time or memory limit needs a
    smaller state: fewer rows, smaller domains, no variable the promises do not read.
+
+   **Cap memory on every everystate run.** A model checker can fill the machine's memory in
+   seconds. Before each `fv check`, read the free memory (`free -m` on Linux, `vm_stat` on macOS)
+   and set `OVERVIEW_ME_FV_MEMORY_MB` to at most half of it, for example
+   `OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check <map>`; `fv check` stops a run past that cap.
+   Run everystate only through `fv check`. If you must run it directly, use
+   `bash -c 'ulimit -v <KB>; exec everystate -workers 4 …'` on Linux; on macOS, where `ulimit -v`
+   is not enforced, use `fv check` only.
 5. **Render and fill.** Run the printed `fv render`. Fill each trace slot with one paragraph in the
    code's words, and each outcome slot with the concrete worst outcome in this codebase. A slot
    never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite)
