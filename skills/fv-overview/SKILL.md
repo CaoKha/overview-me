@@ -56,7 +56,8 @@ and `<root>/references/fv-promises.md` for the promise kinds.
 4. **Validate and check.** Run the printed `fv validate` until it prints `ok`, then `fv check`.
    A model error means the model is wrong, not the code: a promise that fails `TypeOK`, or a group
    whose guards-off mutations all pass (the effects ignore the guards). Fix the fills, not the
-   promise. Never weaken a promise to get a pass.
+   promise. Never weaken a promise to get a pass. A run that hits the time or memory limit needs a
+   smaller state: fewer rows, smaller domains, no variable the promises do not read.
 5. **Render and fill.** Run the printed `fv render`. Fill each trace slot with one paragraph in the
    code's words, and each outcome slot with the concrete worst outcome in this codebase. A slot
    never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite)

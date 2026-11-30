@@ -131,36 +131,98 @@ fn key(git: &Git, root: &Path, config: &Config, version: &str) -> Result<String>
     git.hash_object(&inputs)
 }
 
+/// A limit from the environment, else the default.
+fn limit(var: &str, default: u64) -> u64 {
+    std::env::var(var)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Resident memory of a process in MB, from `ps` (Linux and macOS).
+fn rss_mb(pid: u32) -> Option<u64> {
+    let out = Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|kb| kb / 1024)
+}
+
+/// Runs everystate, stopping it past `OVERVIEW_ME_FV_SECONDS` (default 120) or
+/// `OVERVIEW_ME_FV_MEMORY_MB` (default 4096): a model that large needs a smaller state.
 pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
     let start = Instant::now();
-    let mut command = Command::new("everystate");
-    command.current_dir(dir).args([
-        "-json",
-        "-workers",
-        "auto",
-        "-config",
-        &config.file,
-        &format!("{}.tla", config.module),
-    ]);
-    let output = command.output().map_err(checker_error)?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (max_seconds, max_mb) = (
+        limit("OVERVIEW_ME_FV_SECONDS", 120),
+        limit("OVERVIEW_ME_FV_MEMORY_MB", 4096),
+    );
+    let out_path = dir.join(format!("{}.out", config.file));
+    let mut child = Command::new("everystate")
+        .current_dir(dir)
+        .args([
+            "-json",
+            "-workers",
+            "auto",
+            "-config",
+            &config.file,
+            &format!("{}.tla", config.module),
+        ])
+        .stdout(fs::File::create(&out_path)?)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(checker_error)?;
+    let mut stopped = None;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        let over = if start.elapsed().as_secs() >= max_seconds {
+            Some(format!("stopped after {max_seconds} s"))
+        } else {
+            rss_mb(child.id())
+                .filter(|&mb| mb > max_mb)
+                .map(|mb| format!("stopped at {mb} MB (limit {max_mb} MB)"))
+        };
+        if let Some(reason) = over {
+            let _ = child.kill();
+            stopped = Some(format!(
+                "{reason}: shrink the state (fewer rows, smaller domains) or raise OVERVIEW_ME_FV_SECONDS / OVERVIEW_ME_FV_MEMORY_MB"
+            ));
+            break child.wait()?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let stdout = fs::read_to_string(&out_path).unwrap_or_default();
+    let _ = fs::remove_file(&out_path);
     let result = stdout
         .trim_end()
         .lines()
         .last()
         .and_then(|line| serde_json::from_str(line).ok())
+        .filter(|_| stopped.is_none())
         .unwrap_or_else(|| CheckerOutput {
-            status: "checker-error".to_owned(),
+            status: if stopped.is_some() {
+                "limit"
+            } else {
+                "checker-error"
+            }
+            .to_owned(),
             name: None,
             distinct: None,
             generated: None,
             trace: None,
             loop_to: None,
-            message: Some("everystate did not print a JSON result".to_owned()),
+            message: Some(
+                stopped.unwrap_or_else(|| "everystate did not print a JSON result".to_owned()),
+            ),
         });
     Ok((
         Verdict {
-            exit: output.status.code().unwrap_or(-1),
+            exit: status.code().unwrap_or(-1),
             output: result,
         },
         start.elapsed().as_secs_f64(),
