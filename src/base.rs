@@ -17,8 +17,10 @@ use crate::git::Git;
 pub struct Change {
     pub base: String,
     pub head: String,
-    /// The checked-out HEAD when an inferred PR's pushed head was selected.
-    pub local: Option<String>,
+    /// The checked-out HEAD and its merge base when an inferred PR's pushed head was selected.
+    pub local: Option<(String, String)>,
+    /// The pushed SHA that could not be fetched for an inferred PR.
+    pub stale: Option<String>,
     /// `pr`, `branch` or `uncommitted`.
     pub mode: &'static str,
     pub pr: Option<u64>,
@@ -87,6 +89,7 @@ pub fn resolve(git: &Git, pr: Option<&str>) -> Result<Change> {
             pr.unwrap_or_default()
         );
     }
+    let mut stale = None;
     let (head, against, number) = match &found {
         Some(v) => {
             let base_ref = v["baseRefName"]
@@ -111,7 +114,10 @@ pub fn resolve(git: &Git, pr: Option<&str>) -> Result<Change> {
                 match fetched {
                     Ok(head) => Some(head),
                     Err(err) if pr.is_some() => return Err(err),
-                    Err(_) => None,
+                    Err(_) => {
+                        stale = Some(head_oid.to_owned());
+                        None
+                    }
                 }
             } else {
                 None
@@ -129,17 +135,24 @@ pub fn resolve(git: &Git, pr: Option<&str>) -> Result<Change> {
     if head == head_now {
         let ahead = git.run(&["rev-list", "--count", &format!("{base}..{head}")])?;
         if ahead.trim() == "0" {
-            if git.run(&["status", "--porcelain"])?.trim().is_empty() {
+            if !git.run(&["status", "--porcelain"])?.trim().is_empty() {
+                mode = "uncommitted";
+            } else if stale.is_none() {
                 bail!("nothing to show: HEAD is at {against} and no file is changed");
             }
-            mode = "uncommitted";
         }
     }
-    let local = (pr.is_none() && head != head_now).then_some(head_now);
+    let local = if pr.is_none() && head != head_now {
+        let local_base = git.merge_base(&against, &head_now)?;
+        Some((head_now, local_base))
+    } else {
+        None
+    };
     Ok(Change {
         base,
         head,
         local,
+        stale,
         mode,
         pr: number,
         against,
@@ -159,8 +172,12 @@ pub fn run(git: &Git, pr: Option<&str>) -> Result<()> {
     if let Some(n) = c.pr {
         println!("pr {n}");
     }
-    if let Some(local) = c.local {
+    if let Some((local, local_base)) = c.local {
         println!("local {local}");
+        println!("local-base {local_base}");
+    }
+    if let Some(stale) = c.stale {
+        println!("stale {stale}");
     }
     if c.mode == "uncommitted" {
         println!(

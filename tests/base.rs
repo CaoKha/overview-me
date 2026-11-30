@@ -12,10 +12,11 @@ use std::process::Command;
 use testutil::TempRepo;
 
 #[test]
-fn inferred_pr_maps_the_pushed_head() {
+fn inferred_pr_maps_the_pushed_head_and_reports_fallback() {
     let source = TempRepo::new("base-pr-source");
     let base = source.commit("base");
     source.git(&["branch", "-M", "main"]);
+    let pushed_base = source.commit("advance main");
     source.git(&["switch", "-qc", "feature"]);
     source.write("a.txt", "pushed\n");
     let pushed = source.commit("pushed");
@@ -45,7 +46,7 @@ fn inferred_pr_maps_the_pushed_head() {
         origin.to_str().expect("origin path"),
     ]);
     repo.git(&["fetch", "-q", "origin", "main"]);
-    repo.git(&["switch", "-qc", "feature", "origin/main"]);
+    repo.git(&["switch", "-qc", "feature", &base]);
     repo.write("a.txt", "local\n");
     let local = repo.commit("local");
     repo.write("a.txt", "uncommitted\n");
@@ -66,13 +67,17 @@ fn inferred_pr_maps_the_pushed_head() {
             .chain(env::split_paths(&env::var_os("PATH").expect("PATH"))),
     )
     .expect("prepend fake gh to PATH");
-    let output = Command::new(env!("CARGO_BIN_EXE_overview-me"))
-        .current_dir(repo.path())
-        .env("PATH", path)
-        .arg("base")
-        .output()
-        .expect("run overview-me base");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_overview-me"))
+            .current_dir(repo.path())
+            .env("PATH", &path)
+            .arg("base")
+            .args(args)
+            .output()
+            .expect("run overview-me base")
+    };
 
+    let output = run(&[]);
     assert!(
         output.status.success(),
         "{}",
@@ -80,8 +85,27 @@ fn inferred_pr_maps_the_pushed_head() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        format!("base {base}\nhead {pushed}\nmode pr\nagainst origin/main\npr 1\nlocal {local}\n")
+        format!(
+            "base {pushed_base}\nhead {pushed}\nmode pr\nagainst origin/main\npr 1\nlocal {local}\nlocal-base {base}\n"
+        )
     );
+    source.git(&[
+        "--git-dir=origin.git",
+        "update-ref",
+        "-d",
+        "refs/pull/1/head",
+    ]);
+    let output = run(&[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("base {base}\nhead {local}\nmode pr\nagainst origin/main\npr 1\nstale {pushed}\n")
+    );
+    assert!(!run(&["1"]).status.success());
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), local);
     assert_eq!(
         fs::read_to_string(repo.path().join("a.txt")).expect("read working file"),

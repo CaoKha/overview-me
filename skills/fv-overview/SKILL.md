@@ -17,6 +17,8 @@ and `<root>/references/fv-promises.md` for the catalogue.
 
 1. **Find the pushed change.** Run `overview-me base [<PR number or link>]`. If `base` prints
    `local`, tell the user the model uses the pushed PR head because their local HEAD differs.
+   If `base` prints `stale <sha>`, tell the user the fetch of pushed PR head `<sha>` failed and the
+   command used local HEAD, then stop.
    If there is no pushed PR, ask for one and stop.
 2. **Extract.** Run `overview-me fv extract --base <base> --head <head>` with the printed commit IDs.
    When comparing to a previous head, pass `--from <prev-head>`. If extraction reports an everystate
