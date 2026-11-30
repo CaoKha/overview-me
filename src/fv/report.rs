@@ -155,16 +155,19 @@ pub(super) fn render(
             errors.push((c, &results[&c.key()]));
         }
     }
+    // The line under the title becomes the page's fact pills (see assets/scripts/header.js).
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let mut md = format!(
-        "# PR model check\n\n{} {}, {} checked configurations, {} violations, {} model errors.\n\nBase `{}` · sha {} · {}\n",
-        groups.len(),
-        if groups.len() == 1 { "group" } else { "groups" },
-        configs.len(),
-        findings.len(),
-        errors.len(),
+        "# PR model check\n\n{}...{} · sha {} · checker: {} · {} · {} · {} · {}\n",
         map.base,
         map.head,
+        map.head,
         version.trim(),
+        plural(groups.len(), "group", "groups"),
+        plural(configs.len(), "configuration", "configurations"),
+        plural(findings.len(), "violation", "violations"),
+        plural(errors.len(), "model error", "model errors"),
     );
     const TABLE: &str = "| Promise | Group | Verdict | Severity | Promise text |\n| --- | --- | --- | --- | --- |\n";
     md.push_str("\n## Verdicts\n\nThe CLI wrote each spec's processes, steps, transactions, locks and guards from the code; the model wrote the state, the effect of each step and the promise formulas.\n\n");
