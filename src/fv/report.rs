@@ -475,7 +475,7 @@ pub(super) fn render(
             "promises hold"
         }
     );
-    md.push_str("| Promise | Result | Model | Distinct states |\n| --- | --- | --- | --- |\n");
+    md.push_str("| Promise | Result | States |\n| --- | --- | --- |\n");
     let mut verdicts: Vec<(usize, String)> = Vec::new();
     for group in groups {
         let text = fs::read_to_string(root.join(group.spec())).unwrap_or_default();
@@ -502,10 +502,10 @@ pub(super) fn render(
             verdicts.push((
                 rank,
                 format!(
-                    "| `{}`: {} | {verdict} | {} | {states} |\n",
+                    "| `{}` · {}<br>{} | {verdict} | {states} |\n",
                     p.name,
-                    cell(&p.text),
-                    group.id
+                    group.id,
+                    cell(&p.text)
                 ),
             ));
         }
@@ -609,44 +609,73 @@ pub(super) fn render(
         );
         md.push_str("Each process's steps in code order; a solid arrow takes a lock on the table, a dashed one writes it.\n\n");
         md.push_str(&flow_block(group));
-        md.push_str("\n| Action | Code it stands for |\n| --- | --- |\n");
-        for a in &group.actions {
-            let code = if a.what == "begins a transaction" || a.what == "commits" {
-                format!(
-                    "{} {}",
-                    if a.what == "commits" {
-                        "Commit of"
-                    } else {
-                        "Start of"
-                    },
-                    citations([&a.cite])
-                )
-            } else {
-                format!("{}: {}", citations([&a.cite]), cell(&gist(&a.what)))
-            };
-            let _ = writeln!(md, "| `{}` | {code} |", a.name);
+        // One short table per process: each step by its function, and the code it stands for.
+        for p in &group.processes {
+            let root = super::root_of(p);
+            let _ = writeln!(
+                md,
+                "\n**{root}**\n\n| Step | Code it stands for |\n| --- | --- |"
+            );
+            for a in group
+                .actions
+                .iter()
+                .filter(|a| a.name.starts_with(&format!("{root}_")))
+            {
+                let at = format!("`{}:{}`", a.cite.path, a.cite.line);
+                let (step, code) = match a.what.as_str() {
+                    "begins a transaction" => ("begin".to_owned(), at),
+                    "commits" => ("commit".to_owned(), at),
+                    _ => (
+                        a.cite
+                            .symbol
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        format!("{at} {}", cell(&gist(&a.what))),
+                    ),
+                };
+                let _ = writeln!(md, "| {step} | {code} |");
+            }
         }
     }
 
     // Mutations: guards switched off, and whether a promise caught it.
-    md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail. A model whose mutations all pass ignores its guards: a model error.\n\n| Model | Switched off | Promise | Caught | Trace |\n| --- | --- | --- | --- | --- |\n");
+    md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail: a safety promise loses the locks and rechecks, `Terminates` loses the lock timeouts. A model whose mutations all pass ignores its guards: a model error.\n\n");
+    for group in groups {
+        // Two steps can share one lock or timeout site: list each site once.
+        let mut sites: Vec<(&str, &str, usize)> = group
+            .guards
+            .iter()
+            .map(|g| (g.kind, g.cite.path.as_str(), g.cite.line))
+            .collect();
+        sites.sort_unstable();
+        sites.dedup();
+        let count = |kind: &str, one: &str, many: &str| {
+            let n = sites.iter().filter(|s| s.0 == kind).count();
+            (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
+        };
+        let kinds: Vec<String> = [
+            count("lock", "lock", "locks"),
+            count("recheck", "recheck", "rechecks"),
+            count("timeout", "lock timeout", "lock timeouts"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !kinds.is_empty() {
+            let _ = writeln!(md, "**{}** switches off {}:\n", group.id, kinds.join(", "));
+            for (kind, path, line) in &sites {
+                let _ = writeln!(md, "- {kind} `{path}:{line}`");
+            }
+            md.push('\n');
+        }
+    }
+    md.push_str("\n| Promise | Model | Result | Trace |\n| --- | --- | --- | --- |\n");
     for c in configs {
         let ConfigKind::Mutation { promise } = &c.kind else {
             continue;
         };
-        let Some(group) = groups.iter().find(|g| g.id == c.group) else {
-            continue;
-        };
-        let property = group
-            .promises
-            .iter()
-            .any(|p| &p.name == promise && p.property);
-        let off: Vec<String> = group
-            .guards
-            .iter()
-            .filter(|g| (g.kind == "timeout") == property)
-            .map(|g| format!("{} at {}", g.kind, short(&g.cite)))
-            .collect();
         let result = &results[&c.key()];
         let (caught, trace) = if !result.valid_for(c) {
             ("⚠ model error".to_owned(), "—".to_owned())
@@ -662,12 +691,7 @@ pub(super) fn render(
                     .map_or_else(|| "—".to_owned(), |t| format!("{} steps", t.len())),
             )
         };
-        let _ = writeln!(
-            md,
-            "| {} | {} | `{promise}` | {caught} | {trace} |",
-            c.group,
-            off.join(", ")
-        );
+        let _ = writeln!(md, "| `{promise}` | {} | {caught} | {trace} |", c.group);
     }
     for group in results::guards_ignored(configs, |c| results.get(&c.key())) {
         let _ = writeln!(

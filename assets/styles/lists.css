@@ -16,3 +16,10 @@ li > div { min-width: 0; }
 .fv-finding > p { margin: 0; }
 ol.trace { margin: 0; padding-left: 1.4rem; display: grid; gap: 4px; }
 ol.trace code { color: var(--link); background: none; padding: 0; }
+@media (max-width: 600px) {
+  .fv-finding { padding: 12px 12px 12px 14px; }
+  ol.trace { padding-left: 1.1rem; }
+}
+/* fv model flows: a process's steps stay on one row; the diagram scrolls sideways instead. */
+section[data-name^="model "] .lane-boxes { flex-wrap: nowrap; }
+section[data-name^="model "] .arch { min-width: max-content; }
