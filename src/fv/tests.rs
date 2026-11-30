@@ -333,6 +333,147 @@ fn recognizes_pg_table_and_distinguishes_separate_transactions_in_one_symbol() {
 }
 
 #[test]
+fn derives_same_tx_from_combinator_scope_and_reports_unknown_scope() {
+    let repo = TempRepo::new("fv-tx-scope");
+    let base = repo.commit("base");
+    repo.write(
+        "combinator.ts",
+        r#"export const applyChanges = Effect.fnUntraced(
+  function* () {
+    const mark = () => db.update(items)
+      .set({ status: 'settled' }).where(eq(items.status, 'pending'))
+    yield* mark()
+    yield* db.update(totals).set({ amount: add(1) })
+      .pipe(Postgres.withScopedTxLockTimeout({ duration: '1s' }))
+  },
+  Postgres.withTxLockTimeout({ duration: '1s' }),
+)
+"#,
+    );
+    repo.write(
+        "pipe.ts",
+        r#"export const applyInScope = () => Effect.gen(function* () {
+  yield* db.select().from(jobs).where(eq(jobs.status, 'pending'))
+  yield* db.update(jobs).set({ status: 'settled' }).where(eq(jobs.status, 'pending'))
+  yield* db.update(totals).set({ amount: add(1) })
+}).pipe(Postgres.withScopedTxLockTimeout({ duration: '1s' }))
+"#,
+    );
+    repo.write(
+        "outside.ts",
+        r#"export async function applyInParts() {
+  await postgres.transaction(tx =>
+    tx.update(tasks).set({ status: 'settled' }).where(eq(tasks.status, 'pending')))
+  await db.update(totals).set({ amount: add(1) })
+}
+"#,
+    );
+    repo.write(
+        "caller.ts",
+        r#"export async function applyWithCaller() {
+  const query = db.select().from(entries).where(eq(entries.status, 'pending'))
+  await query.for('update')
+  await db.update(entries).set({ status: 'settled' }).where(eq(entries.status, 'pending'))
+  await db.update(totals).set({ amount: add(1) })
+}
+"#,
+    );
+    let head = repo.commit("transaction shapes");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    let scan = scan(&git, &rules, &base, &head);
+    let catalogue = catalogue();
+    let map = FvMap {
+        base: base.clone(),
+        head: head.clone(),
+        overrides: BTreeMap::new(),
+        assumptions: Vec::new(),
+        added: Vec::new(),
+    };
+    let model = draft(&catalogue, &scan, &map);
+    let cases = [
+        ("caller.ts", "settle-tx-unknown", true, true),
+        ("combinator.ts", "same-settle-tx", true, true),
+        ("outside.ts", "separate-settle-tx", false, true),
+        ("pipe.ts", "same-settle-tx", true, false),
+    ];
+    for (file, pattern, same_tx, row_lock) in cases {
+        let group = model
+            .groups
+            .iter()
+            .find(|g| g.files == [file])
+            .expect("group");
+        let tx_hits: Vec<_> = scan
+            .evidence
+            .iter()
+            .filter(|h| {
+                h.cite.path == file
+                    && matches!(
+                        h.pattern.as_str(),
+                        "same-settle-tx" | "separate-settle-tx" | "settle-tx-unknown"
+                    )
+            })
+            .map(|h| h.pattern.as_str())
+            .collect();
+        assert_eq!(tx_hits, [pattern], "{file}");
+        let prefix = format!("{}/SettleOnce", group.id);
+        assert_eq!(
+            model.constants[&format!("{prefix}/SameTx")],
+            Scalar::Bool(same_tx),
+            "{file}"
+        );
+        assert_eq!(
+            model.constants[&format!("{prefix}/RowLock")],
+            Scalar::Bool(row_lock),
+            "{file}"
+        );
+    }
+
+    if !checker_present() {
+        return;
+    }
+    let path = extract(&git, &rules, &base, &head, None, false).expect("extract");
+    assert!(run(&git, &rules, Command::Validate { map: path.clone() }).expect("validate"));
+    assert!(run(&git, &rules, Command::Check { map: path.clone() }).expect("check"));
+    assert!(
+        run(
+            &git,
+            &rules,
+            Command::Render {
+                map: path.clone(),
+                fresh: false
+            }
+        )
+        .expect("render")
+    );
+    let root = path.parent().expect("map directory");
+    let (_, verdicts) = results::load(&git, root, &catalogue, &model, &map).expect("results");
+    let md = fs::read_to_string(root.join("report.md")).expect("report");
+    for (file, _, same_tx, _) in cases {
+        let group = model
+            .groups
+            .iter()
+            .find(|g| g.files == [file])
+            .expect("group");
+        let cfg = format!("{}/SettleOnce.BalanceMatchesSettled.cfg", group.id);
+        assert!(
+            fs::read_to_string(root.join(&cfg))
+                .expect("config")
+                .contains(&format!("SameTx = {}", Scalar::Bool(same_tx))),
+            "{file}"
+        );
+        let verdict = &verdicts[&cfg];
+        println!(
+            "{file} {cfg}: exit {}, {:?} distinct, {:?} generated, {:.3} s",
+            verdict.exit, verdict.output.distinct, verdict.output.generated, verdict.seconds
+        );
+        assert_eq!(verdict.exit, if same_tx { 0 } else { 12 }, "{file}");
+    }
+    assert!(md.contains("SameTx assumed TRUE: no transaction boundary around `applyWithCaller` in `caller.ts`; the caller's transaction is assumed. Override with a cite if this is wrong."));
+    assert_eq!(md.matches("SameTx assumed TRUE").count(), 1);
+}
+
+#[test]
 fn applies_overrides_at_check_and_rejects_invalid_citations() {
     if !checker_present() {
         return;

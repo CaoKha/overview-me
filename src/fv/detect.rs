@@ -19,9 +19,10 @@ use super::Cite;
 // These IDs come from composing rules within a file and symbol, rather than a regex.
 const DERIVED_IDS: &[&str] = &[
     "cron-retry",         // a scheduled job with a retry in the same file
-    "unlocked-settle",    // a settlement with no preceding lock on its table
+    "unlocked-settle",    // a settlement with a preceding unlocked pending read
     "same-settle-tx",     // the status update and credit share one transaction boundary
-    "separate-settle-tx", // a settlement without that common boundary
+    "separate-settle-tx", // the status update and credit have different detected scopes
+    "settle-tx-unknown",  // transaction sharing depends on the caller
     "writer-transaction", // a transaction boundary around a ledger insert symbol
 ];
 
@@ -242,6 +243,7 @@ fn scan_file(
         starts,
         hits: Vec::new(),
     };
+    let mut scoped_transactions = BTreeSet::new();
     for id in [
         "tx-boundary",
         "lock-timeout",
@@ -255,6 +257,9 @@ fn scan_file(
         for m in patterns.matches(id, &masked) {
             if let Some(hit) = m.get(0) {
                 file.add(id, hit.start(), m.name("table").map(|t| t.as_str()));
+                if id == "tx-boundary" && m.name("scoped").is_some() {
+                    scoped_transactions.insert(hit.start());
+                }
             }
         }
     }
@@ -282,29 +287,61 @@ fn scan_file(
         .filter(|h| h.pattern == "tx-boundary")
         .filter_map(|h| {
             let node = root.descendant_for_byte_range(h.byte, h.byte + 1)?;
-            std::iter::successors(Some(node), |n| n.parent())
-                .take_while(|n| n.start_byte() == h.byte)
-                .find(|n| n.kind() == "call_expression")
-                .map(|n| n.byte_range())
+            let call = std::iter::successors(Some(node), |n| n.parent()).find(|n| {
+                n.kind() == "call_expression"
+                    && n.child_by_field_name("function").is_some_and(|callee| {
+                        callee.start_byte() == h.byte
+                            || callee
+                                .child_by_field_name("property")
+                                .is_some_and(|property| property.start_byte() == h.byte)
+                    })
+            })?;
+            // A transaction combinator passed as an argument wraps the enclosing call.
+            let span = call
+                .parent()
+                .filter(|n| n.kind() == "arguments")
+                .and_then(|n| n.parent())
+                .filter(|n| n.kind() == "call_expression")
+                .unwrap_or(call);
+            Some((span.byte_range(), scoped_transactions.contains(&h.byte)))
         })
         .collect();
     let tx_at = |byte| {
         transactions
             .iter()
-            .filter(|span| span.contains(&byte))
-            .min_by_key(|span| span.len())
+            .filter(|(span, _)| span.contains(&byte))
+            // A scoped helper uses an enclosing transaction if there is one.
+            .min_by_key(|(span, scoped)| (*scoped, span.len()))
+    };
+    let arguments = |call: Node<'_>| {
+        call.child_by_field_name("arguments")
+            .map_or("", |n| &masked[n.byte_range()])
     };
     let from: BTreeMap<_, _> = patterns
         .matches("pending-read", &masked)
         .filter_map(|m| {
-            Some((
-                method_call(root, m.get(0)?.start())?.id(),
-                (m.get(0)?.start(), m.name("table")?.as_str()),
-            ))
+            let byte = m.get(0)?.start();
+            let call = method_call(root, byte)?;
+            Some((call.id(), (call, byte, m.name("table")?.as_str())))
         })
         .collect();
-    for &(byte, table) in from.values() {
+    let mut unlocked_reads = Vec::new();
+    for &(call, byte, table) in from.values() {
         file.add("pending-read", byte, Some(table));
+        let chain = std::iter::successors(Some(call), |&n| outer_call(n));
+        if std::iter::successors(inner_call(call), |&n| inner_call(n))
+            .any(|n| method(n, source) == Some("select"))
+            && chain.clone().any(|n| {
+                method(n, source) == Some("where") && patterns.pending.is_match(arguments(n))
+            })
+            && !chain.clone().any(|n| method(n, source) == Some("for"))
+            && chain
+                .last()
+                .and_then(|n| n.parent())
+                .is_some_and(|n| matches!(n.kind(), "await_expression" | "yield_expression"))
+        {
+            unlocked_reads.push((byte, table, file.symbol(byte)));
+        }
     }
     for m in patterns
         .matches("row-lock", &masked)
@@ -316,8 +353,8 @@ fn scan_file(
             .into_iter()
             .flat_map(|call| std::iter::successors(Some(call), |&n| inner_call(n)))
             .find_map(|n| from.get(&n.id()))
-            .filter(|(at, _)| l.saturating_sub(file.line(*at)) <= 10)
-            .map(|&(_, table)| table);
+            .filter(|(_, at, _)| l.saturating_sub(file.line(*at)) <= 10)
+            .map(|&(_, _, table)| table);
         file.add("row-lock", m.start(), table);
     }
     for m in patterns.matches("rmw-progress", &masked) {
@@ -343,10 +380,6 @@ fn scan_file(
         if locked {
             file.add_hit("rmw-progress", byte, Some(table), symbol);
         }
-        let arguments = |call: Node<'_>| {
-            call.child_by_field_name("arguments")
-                .map_or("", |n| &masked[n.byte_range()])
-        };
         if symbol.is_none()
             || patterns
                 .matches("status-settle", arguments(set))
@@ -367,19 +400,25 @@ fn scan_file(
             continue;
         }
         let tx = tx_at(byte);
-        let same_tx = tx.is_some() && credits.iter().all(|h| tx_at(h.byte) == tx);
+        let mut credit_transactions = credits.iter().map(|h| tx_at(h.byte));
+        let separate = credit_transactions.clone().any(|credit_tx| {
+            // Distinct scoped helpers can use the same caller transaction.
+            tx != credit_tx && !matches!((tx, credit_tx), (Some((_, true)), Some((_, true))))
+        });
+        let tx_pattern = if separate {
+            "separate-settle-tx"
+        } else if tx.is_some() && credit_transactions.all(|credit_tx| tx == credit_tx) {
+            "same-settle-tx"
+        } else {
+            "settle-tx-unknown"
+        };
         file.add_hit("status-settle", byte, Some(table), symbol);
-        file.add_hit(
-            if same_tx {
-                "same-settle-tx"
-            } else {
-                "separate-settle-tx"
-            },
-            byte,
-            Some(table),
-            symbol,
-        );
-        if !locked {
+        file.add_hit(tx_pattern, byte, Some(table), symbol);
+        if !locked
+            && unlocked_reads.iter().any(|&(at, read_table, read_symbol)| {
+                at < byte && read_table == table && read_symbol == symbol
+            })
+        {
             file.add_hit("unlocked-settle", byte, Some(table), symbol);
         }
     }
@@ -558,7 +597,7 @@ pub(super) fn scan(
             let mut h = h.clone();
             match h.pattern.as_str() {
                 "balance-add" | "pending-read" | "unlocked-settle" | "writer-transaction"
-                | "same-settle-tx" | "separate-settle-tx" => {
+                | "same-settle-tx" | "separate-settle-tx" | "settle-tx-unknown" => {
                     return None;
                 }
                 "cron-job" | "effect-retry" => h.pattern = "cron-retry".to_owned(),

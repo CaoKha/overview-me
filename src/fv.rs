@@ -385,10 +385,14 @@ impl Catalogue {
                                 module.anchor.as_deref().unwrap_or_default()
                             ),
                         };
-                        let except = absent_if
-                            .as_ref()
-                            .map_or_else(String::new, |id| format!(" unless `{id}` is detected"));
-                        let _ = writeln!(text, "- `{name}` uses {ids}{anchor}{except}.");
+                        if let Some(id) = absent_if {
+                            let _ = writeln!(
+                                text,
+                                "- `{name}` defaults to TRUE and becomes FALSE when `{id}` is detected{anchor}. {ids} provides positive evidence."
+                            );
+                        } else {
+                            let _ = writeln!(text, "- `{name}` uses {ids}{anchor}.");
+                        }
                     }
                 }
             }
@@ -734,14 +738,13 @@ fn draft<'a>(catalogue: &'a Catalogue, scan: &detect::Scan, map: &FvMap) -> Mode
                     ConstantRule::Detected {
                         evidence: rule,
                         absent_if,
-                    } => Scalar::Bool(
+                    } => Scalar::Bool(if let Some(absent) = absent_if {
+                        !evidence
+                            .iter()
+                            .any(|h| h.pattern == *absent && rule.in_scope(h, &anchors))
+                    } else {
                         evidence.iter().any(|h| rule.matches(h, &anchors))
-                            && !absent_if.as_ref().is_some_and(|absent| {
-                                evidence
-                                    .iter()
-                                    .any(|h| h.pattern == *absent && rule.in_scope(h, &anchors))
-                            }),
-                    ),
+                    }),
                 };
                 model
                     .constants

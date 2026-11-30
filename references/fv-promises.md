@@ -22,9 +22,9 @@ Required detections are `status-settle`.
 
 ### Constants
 
-- `RowLock` uses `row-lock` near `status-settle` on the same table and in the same symbol unless `unlocked-settle` is detected.
+- `RowLock` defaults to TRUE and becomes FALSE when `unlocked-settle` is detected near `status-settle` on the same table and in the same symbol. `row-lock` provides positive evidence.
 - `Rows = 2`
-- `SameTx` uses `same-settle-tx` near `status-settle` on the same table and in the same symbol unless `separate-settle-tx` is detected.
+- `SameTx` defaults to TRUE and becomes FALSE when `separate-settle-tx` is detected near `status-settle` on the same table and in the same symbol. `same-settle-tx` provides positive evidence.
 - `StatusRecheck` uses `status-settle`.
 - `Workers = 2`
 

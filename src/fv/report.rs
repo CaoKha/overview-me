@@ -298,6 +298,23 @@ pub(super) fn render(
             let assumptions = &catalogue.module(name)?.assumptions;
             let _ = writeln!(md, "- `{}/{name}`. {}", group.id, assumptions.join(" "));
         }
+        let key = format!("{}/SettleOnce/SameTx", group.id);
+        if model.constants.get(&key) == Some(&Scalar::Bool(true))
+            && !map.overrides.contains_key(&key)
+        {
+            let sources: BTreeSet<_> = scan
+                .evidence
+                .iter()
+                .filter(|h| h.pattern == "settle-tx-unknown" && group.files.contains(&h.cite.path))
+                .map(|h| (&h.cite.path, &h.cite.symbol))
+                .collect();
+            for (path, symbol) in sources {
+                let _ = writeln!(
+                    md,
+                    "- SameTx assumed TRUE: no transaction boundary around `{symbol}` in `{path}`; the caller's transaction is assumed. Override with a cite if this is wrong."
+                );
+            }
+        }
     }
     for a in &map.assumptions {
         let _ = writeln!(md, "- {} {}", a.text, citations([&a.cite]));
