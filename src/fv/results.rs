@@ -59,6 +59,10 @@ impl Verdict {
         if self.output.distinct.is_none() || self.output.generated.is_none() {
             return false;
         }
+        let promise = match &config.kind {
+            ConfigKind::Main { promise } | ConfigKind::Mutation { promise } => promise,
+        };
+        let traced = self.output.trace.as_ref().is_some_and(|t| !t.is_empty());
         let violated = match (
             self.exit,
             self.output.status.as_str(),
@@ -66,15 +70,13 @@ impl Verdict {
         ) {
             (0, "ok", None) => None,
             (12, "invariant", Some(name)) | (13, "liveness", Some(name))
-                if name != "TypeOK"
-                    && self.output.trace.as_ref().is_some_and(|t| !t.is_empty()) =>
+                if name != "TypeOK" && traced =>
             {
                 Some(name)
             }
+            // everystate names no property for a liveness violation; a config checks one.
+            (13, "liveness", None) if traced => Some(promise.as_str()),
             _ => return false,
-        };
-        let promise = match &config.kind {
-            ConfigKind::Main { promise } | ConfigKind::Mutation { promise } => promise,
         };
         violated.is_none_or(|name| name == promise)
     }

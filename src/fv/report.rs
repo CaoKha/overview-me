@@ -198,8 +198,15 @@ pub(super) fn render(
             if let Some(trace) = &result.output.trace {
                 trace_table(&mut md, group, trace);
             }
-            if let Some(target) = result.output.loop_to {
-                let _ = writeln!(md, "\nThe trace loops back to step {}.", target + 1);
+            // `loopTo` is a 0-based trace index; -1 means the last state repeats forever.
+            match result.output.loop_to {
+                Some(target) if target >= 0 => {
+                    let _ = writeln!(md, "\nThe trace loops back to step {}.", target + 1);
+                }
+                Some(_) => md.push_str(
+                    "\nFrom the last step on, nothing more happens: the waiting step never runs.\n",
+                ),
+                None => {}
             }
             let reading = slot("read this table in one paragraph in the code's own words");
             let outcome = slot(&format!(

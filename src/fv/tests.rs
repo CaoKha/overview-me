@@ -427,3 +427,25 @@ fn plans_merge_atomic_steps_and_reject_what_could_hide_a_race() {
         "the job runs twice, so its writes matter: {credit:?}"
     );
 }
+
+#[test]
+fn an_unnamed_liveness_violation_belongs_to_the_configs_property() {
+    let config = Config {
+        group: "g1".into(),
+        module: "G1".into(),
+        file: "G1.Terminates.cfg".into(),
+        text: String::new(),
+        kind: ConfigKind::Main {
+            promise: "Terminates".into(),
+        },
+    };
+    let verdict: results::Verdict = serde_json::from_value(serde_json::json!({
+        "exit": 13, "status": "liveness", "name": null, "distinct": 1, "generated": 1,
+        "trace": [{"action": null, "state": {}}]
+    }))
+    .expect("verdict");
+    assert!(
+        verdict.valid_for(&config),
+        "everystate names no property for a liveness violation"
+    );
+}
