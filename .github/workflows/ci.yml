@@ -29,6 +29,22 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # The everystate 0.4.4 release binary, checked against its pinned SHA-256.
+      - name: Install everystate
+        shell: bash
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) asset=linux-x64; sum=ab35d68842a6a3886d3885227080ecd54101d225e561c01891c6e4b2d6ba5fa0 ;;
+            macOS-ARM64) asset=darwin-arm64; sum=c006d0732ae9929e4253eaa4447bf23700da78c82ff3cf6ab8d6aca48a8b727f ;;
+            *) echo "no pinned everystate for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+          esac
+          curl -fsSL -o "$RUNNER_TEMP/everystate.tgz" "https://github.com/mattzcarey/everystate/releases/download/v0.4.4/everystate-$asset.tar.gz"
+          echo "$sum  $RUNNER_TEMP/everystate.tgz" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/everystate"
+          tar xzf "$RUNNER_TEMP/everystate.tgz" -C "$RUNNER_TEMP/everystate"
+          # The release tarball stores the binary without its execute bit.
+          chmod +x "$RUNNER_TEMP/everystate/everystate"
+          echo "$RUNNER_TEMP/everystate" >> "$GITHUB_PATH"
       - run: cargo test --locked
       # The same install the README gives users, so a green main means `cargo install` works.
       - name: cargo install

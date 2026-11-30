@@ -1,0 +1,30 @@
+[
+  {
+    "name": "SettledAtMostOnce",
+    "when": "status-credit",
+    "severity": "critical",
+    "text": "A pending row is settled at most once.",
+    "hint": "a formula over your state variables: no row is settled (and credited) by two processes or twice by one"
+  },
+  {
+    "name": "BalanceMatchesSettled",
+    "when": "status-credit",
+    "severity": "critical",
+    "text": "The committed balance equals the sum of the committed settled rows.",
+    "hint": "a formula: the committed balance equals the sum of the amounts of the committed settled rows"
+  },
+  {
+    "name": "NoLostUpdate",
+    "when": "read-update",
+    "severity": "critical",
+    "text": "An update computed from a read never overwrites a concurrent committed update.",
+    "hint": "a formula: the committed value equals the result of applying every committed change, in some order"
+  },
+  {
+    "name": "WindowCovers",
+    "when": "cutoff",
+    "severity": "low",
+    "text": "When a run that read rows older than its cutoff finishes, every committed row older than that cutoff has been handled.",
+    "hint": "a formula: for each finished run (it committed and did not fail), every committed row whose timestamp is before the run's cutoff is no longer pending"
+  }
+]

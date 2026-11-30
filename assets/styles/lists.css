@@ -10,3 +10,16 @@ ol.read { counter-reset: r; }
 ol.read > li { counter-increment: r; display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; padding: 12px 14px; background: var(--card); border: 1px solid var(--border); border-radius: var(--r); }
 ol.read > li::before { content: counter(r); font-size: 22px; font-weight: 600; color: var(--hl); line-height: 1.2; }
 li > div { min-width: 0; }
+/* fv findings: one card per violated promise, its edge colored by severity, its steps a compact trace. */
+.fv-finding { display: grid; gap: 10px; padding: 16px 18px; background: var(--card); border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: var(--r); min-width: 0; }
+.fv-finding.bad { border-left-color: var(--bad); }
+.fv-finding > p { margin: 0; }
+ol.trace { margin: 0; padding-left: 1.4rem; display: grid; gap: 4px; }
+ol.trace code { color: var(--link); background: none; padding: 0; }
+@media (max-width: 600px) {
+  .fv-finding { padding: 12px 12px 12px 14px; }
+  ol.trace { padding-left: 1.1rem; }
+}
+/* fv model flows: a process's steps stay on one row; the diagram scrolls sideways instead. */
+section[data-name^="model "] .lane-boxes { flex-wrap: nowrap; }
+section[data-name^="model "] .arch { min-width: max-content; }

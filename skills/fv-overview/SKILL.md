@@ -1,0 +1,95 @@
+---
+name: fv-overview
+description: Model-check the concurrency design of a pushed PR with TLA+ and everystate. The CLI writes a spec skeleton from the PR's code and you fill its marked regions. Use when the user asks to "model-check this PR", "can these steps race", or "check this PR for races with TLA+". Use it for explicit concurrency or model-checking requests about a PR. Plain review requests belong to the normal code review workflow.
+---
+
+# PR model check
+
+A model checker tries every order of the steps in a small model of the code. This skill asks
+whether the steps a PR adds or changes can run in an order that breaks a promise: a row settled
+twice, a lost update, a row a cutoff misses, a transaction that waits forever.
+
+The CLI does the mechanical work, so two runs on the same commits check the same model. From git
+and the code it finds the processes that run the changed statements and the processes that write
+the same tables, and writes a TLA+ skeleton per group:
+
+- one action per SQL statement, in code order, with its `path:line`;
+- transaction begin, commit and failure (rollback, then retry where the code retries);
+- locks (`FOR UPDATE`), status rechecks and lock timeouts as guard constants;
+- bounds (two copies of the changed process, one of each partner);
+- the promises the code calls for, and one config per promise plus a guards-off mutation.
+
+You first shape the model in a plan (which processes, which statements merge into one step, which
+statements to drop), and the CLI checks each choice against the code. You then fill only the regions between `\* fill <id>:` and `\* end <id>` lines: the state, the effect of
+each statement, what a failure undoes, and each promise's formula. You then fill the report's
+prose slots.
+
+`<root>` is the overview-me plugin root, two levels above this SKILL.md. Read
+`<root>/references/cli.md` for CLI setup, `<root>/skills/pr-overview/SKILL.md` for the writing rules,
+and `<root>/references/fv-promises.md` for the promise kinds.
+
+## Steps
+
+1. **Find the pushed change.** Run `overview-me base [<PR number or link>]`. If it prints `local`,
+   tell the user the model uses the pushed PR head because their local HEAD differs. If it prints
+   `stale`, the pushed head could not be fetched: tell the user and stop.
+2. **Extract.** Run `overview-me fv extract --base <base> --head <head>`. On a new push of a PR you
+   checked before, add `--from <previous head>`: fills carry over, and those whose code changed get a
+   `stale:` line. If it reports that everystate is missing, tell the user the skill needs the
+   everystate model checker, which installs with `npm install -g everystate` or
+   `cargo install everystate`, and ask whether you should install it. If they say yes, run the npm
+   command (or the cargo one when npm is missing), check `everystate --version`, and rerun extract.
+   Otherwise stop. Never install it without that yes.
+   It prints the ranked groups. The top two are modelled; add another with `--group <id>` only when
+   the user asks for it or a listed group is plainly the PR's main concern.
+3. **Plan the model** before filling anything. `fv-map.json` holds a drafted plan per modelled
+   group, and `facts.json` lists each group's candidate processes with every statement id
+   (`root#k`), its `path:line`, operation, transaction, lock and whether the PR changed it. Read the
+   cited code, then edit the plan so the model is as small as the promises allow:
+   - `processes`: one to three candidate roots; `copies` 2 for a process that can run twice at
+     once (two requests reaching the same handler, a job whose next run or retry can start before
+     the last one commits), 1 otherwise. The CLI never lets you lower the draft's copies. Swap in a candidate that writes what the promises are about if the draft
+     picked a weaker partner.
+   - `steps`: statement ids per step, one step per atomic action. The draft already merges what
+     the code makes atomic; merge less only if a promise depends on an interleaving inside it.
+   - `dropped`: a map from statement id to a one-line reason, for statements that cannot affect
+     the promises: `"dropped": {"job#3": "reads a config row no modelled process writes"}`.
+   - `promises`: the suggested ones that matter for this PR.
+
+   Rerun the same `fv extract` command: it validates the plan, prints any problem, and writes the
+   skeleton from it. `fv validate` rejects a step that is not atomic in the code (statements not
+   consecutive, spanning a commit, a lock after its first statement, or a read without a lock
+   before its end), a dropped lock or a dropped write another modelled process can see, and a
+   promise whose facts the plan dropped.
+4. **Fill each spec** printed by extract. Read the cited code first. Never edit outside a region.
+   - `state`: `VARIABLES` for the rows and values the statements read and write, named after the
+     code's tables and columns, then `StateVars`, `StateInit` and `StateTypeOK`. Keep domains small
+     and finite (one or two rows, values up to 3).
+   - Each statement: its effect as primed variables, `UNCHANGED` for the rest. Postgres runs READ
+     COMMITTED: a write inside a transaction is visible to others only at its commit, so stage it
+     per process and publish it in the commit region. A statement whose guard is a recheck
+     (`Recheck_*`) must apply its status condition only when that constant is TRUE.
+   - `<process>_undo`: discard what the open transaction staged.
+   - Each promise: a formula over your variables, following its hint. Never `TRUE`.
+   - Optional extra promises go in the `added` region, each after a line
+     `\* promise Name (critical|low): one sentence`.
+5. **Validate and check.** Run the printed `fv validate` until it prints `ok`, then `fv check`.
+   A model error means the model is wrong, not the code: a promise that fails `TypeOK`, or a group
+   whose guards-off mutations all pass (the effects ignore the guards). Fix the fills, not the
+   promise. Never weaken a promise to get a pass. A run that hits the time or memory limit needs a
+   smaller state: fewer rows, smaller domains, no variable the promises do not read.
+
+   **Cap memory on every everystate run.** A model checker can fill the machine's memory in
+   seconds. Before each `fv check`, read the free memory (`free -m` on Linux, `vm_stat` on macOS)
+   and set `OVERVIEW_ME_FV_MEMORY_MB` to at most half of it, for example
+   `OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check <map>`; `fv check` stops a run past that cap.
+   Run everystate only through `fv check`, never directly.
+6. **Render and fill.** Run the printed `fv render`. For each finding, fill the story slot with one
+   paragraph in the code's words that cites `path:line`, the outcome slot with the worst realistic
+   outcome in this codebase, and the fix slot with a fix to consider (or why none is needed); read
+   the code before proposing one, and never apply it. A slot never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite)
+   for anything your fills assume that the code does not show.
+7. **Show and hand off.** Run the printed `overview-me page` command as
+   `<root>/references/show-page.md` describes. Give the page, what was checked, the bounds and state
+   counts, the violations with their severity, the assumptions, and what was not modelled. A pass
+   covers the model at its bounds, not the running system.

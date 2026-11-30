@@ -246,6 +246,71 @@ fn parse_diff(raw: &[u8]) -> Vec<FileDiff> {
     files
 }
 
+const DIFF_FLAGS: &[&str] = &[
+    "diff",
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--find-renames",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+/// Zero-context changes for checking or carrying citations between heads.
+pub(crate) struct HeadChanges(Vec<FileDiff>);
+
+impl HeadChanges {
+    pub(crate) fn changed(&self, path: &str, line: usize) -> bool {
+        self.0.iter().any(|f| {
+            f.path == path
+                && (f.deleted
+                    || f.binary
+                    || f.hunks.iter().any(|h| {
+                        let start = h.new_start as usize;
+                        (start..start + h.new_count as usize).contains(&line)
+                    }))
+        })
+    }
+
+    pub(crate) fn carry(&self, path: &mut String, line: &mut usize) -> bool {
+        let Some(f) = self.0.iter().find(|f| &f.old_path == path) else {
+            return false;
+        };
+        if f.deleted || f.binary || f.bad_path || f.submodule {
+            return true;
+        }
+        let mut shifted = *line;
+        for h in &f.hunks {
+            let start = h.old_start as usize;
+            let removed = h.lines.iter().filter(|l| l.starts_with('-')).count();
+            if *line < start || (removed == 0 && *line == start) {
+                break;
+            }
+            if *line < start + removed {
+                return true;
+            }
+            shifted = shifted - removed + h.new_count as usize;
+        }
+        path.clone_from(&f.path);
+        *line = shifted;
+        false
+    }
+}
+
+pub(crate) fn changed_head_lines(git: &Git, previous: &str, head: &str) -> Result<HeadChanges> {
+    let mut args = DIFF_FLAGS.to_vec();
+    args.extend([
+        "--diff-algorithm=myers",
+        "--no-indent-heuristic",
+        "--end-of-options",
+        previous,
+        head,
+        "--",
+    ]);
+    Ok(HeadChanges(parse_diff(&git.run_bytes(&args)?)))
+}
+
 /// `@@ -a,b +c,d @@` → `(a, c, d)`; a missing count is 1.
 fn hunk_header(line: &str) -> Option<(u32, u32, u32)> {
     let rest = line.strip_prefix("@@ -")?;
@@ -417,20 +482,20 @@ pub fn changes_in(
     head: &str,
     path: Option<&str>,
 ) -> Result<Changes> {
+    changes_in_with(git, rules, base, head, path, |_, _, _, _| Ok(()))
+}
+
+pub(crate) fn changes_in_with(
+    git: &Git,
+    rules: &Rules,
+    base: &str,
+    head: &str,
+    path: Option<&str>,
+    mut observe: impl FnMut(&str, &str, &Parsed, &tree_sitter::Tree) -> Result<()>,
+) -> Result<Changes> {
     let range = format!("{base}...{head}");
-    let mut args = vec![
-        "diff",
-        "-U0",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--find-renames",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        "--end-of-options",
-        &range,
-        "--",
-    ];
+    let mut args = DIFF_FLAGS.to_vec();
+    args.extend(["--end-of-options", &range, "--"]);
     let literal = path.map(|p| format!(":(literal){p}"));
     if let Some(p) = &literal {
         args.push(p);
@@ -444,7 +509,7 @@ pub fn changes_in(
         .filter(|f| !f.bad_path && !f.path.is_empty() && !f.deleted)
         .map(|f| f.path.as_str())
         .collect();
-    let generated = generated_paths(git, &paths)?;
+    let generated = generated_paths(git, head, &paths)?;
     let mut out = Changes {
         merge_base,
         // Lanes are looked up by head path, so only head paths build them.
@@ -506,7 +571,12 @@ pub fn changes_in(
         let source = git
             .show(head, &f.path)
             .with_context(|| format!("reading {} at {head}", f.path))?;
-        let parsed = symbols::parse(&f.path, &source)?;
+        let parsed = symbols::parse_with_tree(&f.path, &source)?
+            .map(|(parsed, tree)| {
+                observe(&f.path, &source, &parsed, &tree)?;
+                Ok::<_, anyhow::Error>(parsed)
+            })
+            .transpose()?;
         let lines: Vec<&str> = source.lines().collect();
         if from_tests {
             f.hunks = vec![Hunk {
@@ -585,14 +655,28 @@ pub fn changes_in(
 }
 
 /// Which of `paths` have the `diff` attribute unset.
-fn generated_paths(git: &Git, paths: &[&str]) -> Result<HashSet<String>> {
+pub(crate) fn generated_paths(git: &Git, head: &str, paths: &[&str]) -> Result<HashSet<String>> {
     if paths.is_empty() {
         return Ok(HashSet::new());
     }
-    let mut args = vec!["check-attr", "-z", "diff", "--"];
+    let mut args = vec!["check-attr", "--source", head, "-z", "diff", "--"];
     args.extend(paths);
     // `-z`: path NUL attribute NUL value NUL, for each path.
-    let out = git.run(&args)?;
+    // English messages, so an old git's "unknown option" is recognized in any locale.
+    let out = match git.run_env(&[("LC_ALL", "C")], &args) {
+        Err(e)
+            if e.to_string()
+                .contains("failed: error: unknown option `source'") =>
+        {
+            static NOTE: std::sync::Once = std::sync::Once::new();
+            NOTE.call_once(|| {
+                eprintln!("git check-attr lacks --source; using working-tree attributes")
+            });
+            args.drain(1..3);
+            git.run(&args)?
+        }
+        result => result?,
+    };
     let fields: Vec<&str> = out.split('\0').collect();
     Ok(fields
         .as_chunks::<3>()
@@ -704,6 +788,44 @@ pub fn tested_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_attributes_come_from_head() {
+        let repo = crate::testutil::TempRepo::new("generated-at-head");
+        repo.write("generated.ts", "export const value = 1;\n");
+        let base = repo.commit("base");
+        repo.write(".gitattributes", "generated.ts -diff\n");
+        repo.write("generated.ts", "export const value = 2;\n");
+        let head = repo.commit("mark generated");
+        repo.write(".gitattributes", "");
+        let git = Git::new(repo.path());
+        if let Err(e) = git.run(&[
+            "check-attr",
+            "--source",
+            &head,
+            "diff",
+            "--",
+            "generated.ts",
+        ]) {
+            assert!(e.to_string().contains("unknown option `source'"), "{e}");
+            assert!(
+                generated_paths(&git, &head, &["generated.ts"])
+                    .expect("check-attr")
+                    .is_empty()
+            );
+            return;
+        }
+        assert!(
+            generated_paths(&git, &head, &["generated.ts"])
+                .expect("check-attr")
+                .contains("generated.ts")
+        );
+        assert!(
+            generated_paths(&git, &base, &["generated.ts"])
+                .expect("check-attr")
+                .is_empty()
+        );
+    }
 
     fn hunk(old_start: u32, new_start: u32, new_count: u32, lines: &[&str]) -> Hunk {
         Hunk {

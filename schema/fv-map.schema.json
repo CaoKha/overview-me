@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FV map",
+  "description": "What the model writes besides the specs: cited assumptions.",
+  "type": "object",
+  "properties": {
+    "also": {
+      "description": "Ranked groups modelled besides the top two, added with `fv extract --group`.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Assumption"
+      }
+    },
+    "base": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "plans": {
+      "description": "The shape of each modelled group: drafted by `fv extract`, edited by the model.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Plan"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "base",
+    "head"
+  ],
+  "$defs": {
+    "Assumption": {
+      "type": "object",
+      "properties": {
+        "cite": {
+          "$ref": "#/$defs/Cite"
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "cite"
+      ]
+    },
+    "Cite": {
+      "type": "object",
+      "properties": {
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line",
+        "symbol"
+      ]
+    },
+    "Plan": {
+      "description": "Which processes a group models, how their statements merge into steps, and which promises\nit checks. `fv validate` checks every choice against the code.",
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "string"
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlannedProcess"
+          }
+        },
+        "promises": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "group",
+        "processes",
+        "promises"
+      ]
+    },
+    "PlannedProcess": {
+      "type": "object",
+      "properties": {
+        "copies": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "dropped": {
+          "description": "Statement ids left out of the model, with why they cannot affect the promises.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "root": {
+          "description": "A candidate process root, as `facts.json` lists it.",
+          "type": "string"
+        },
+        "steps": {
+          "description": "Statement ids (`root#k`) per step, in code order. One step is one atomic action.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "copies",
+        "steps"
+      ]
+    }
+  }
+}

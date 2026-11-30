@@ -231,22 +231,10 @@ impl Risk {
 mod tests {
     use super::*;
 
-    const SCHEMA_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/change-map.schema.json");
-
     /// The checked-in schema must match the types. `UPDATE_SCHEMA=1 cargo test` rewrites it.
     #[test]
     fn schema_file_is_up_to_date() {
-        let generated = serde_json::to_string_pretty(&schemars::schema_for!(ChangeMap))
-            .expect("schema serializes")
-            + "\n";
-        if std::env::var_os("UPDATE_SCHEMA").is_some() {
-            std::fs::write(SCHEMA_PATH, &generated).expect("write schema");
-        }
-        let on_disk = std::fs::read_to_string(SCHEMA_PATH).unwrap_or_default();
-        assert_eq!(
-            on_disk, generated,
-            "schema is stale: run UPDATE_SCHEMA=1 cargo test"
-        );
+        crate::testutil::check_schema::<ChangeMap>("schema/change-map.schema.json");
     }
 
     #[test]

@@ -1,0 +1,13 @@
+[
+  {"id": "tx-boundary", "match": ["\\b(?P<explicit>postgres\\s*\\.\\s*transaction)\\s*\\(", "\\b(?:requireTransaction|withTxLockTimeout)\\s*\\(", "\\b(?P<scoped>withScopedTxLockTimeout)\\s*\\("]},
+  {"id": "lock-timeout", "match": ["\\b(?:withTxLockTimeout|withScopedTxLockTimeout)\\b", "(?i)\\bSET\\s+LOCAL\\s+lock_timeout\\b"]},
+  {"id": "balance-add", "match": ["\\badd\\s*\\(", "(?s)\\bsql\\s*`[^`]*[+][^`]*`"]},
+  {"id": "status-recheck", "match": ["\\b(?:eq\\s*\\(\\s*(?:[\\w$.]+\\.)?status\\s*,\\s*['\"][^'\"]+['\"]|(?:[\\w$.]+\\.)?\\bstatus\\s*=\\s*['\"][^'\"]+['\"])"]},
+  {"id": "skip-locked", "match": ["\\bskipLocked\\s*:\\s*true\\b"]},
+  {"id": "cutoff-query", "match": ["\\b(?:lt|lte)\\s*\\(\\s*(?P<table>[\\w$]+)\\s*\\.\\s*(?P<column>[\\w$]+)\\s*,"]},
+  {"id": "table-definition", "match": ["\\bexport[ \\t]+const[ \\t]+(?P<table>[a-zA-Z_$][\\w$]*)[ \\t]*=[ \\t]*(?:pgTable|[a-zA-Z_$][\\w$]*[ \\t]*\\.[ \\t]*table)[ \\t]*\\("], "prefix": "export[[:space:]]+const[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=[[:space:]]*([A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*[.][[:space:]]*table|pgTable)[[:space:]]*[(]"},
+  {"id": "created-at-now", "match": ["\\.defaultNow\\s*\\("]},
+  {"id": "cron-job", "match": ["\\bcronJob\\s*\\("]},
+  {"id": "effect-retry", "match": ["\\bEffect\\s*\\.\\s*retry\\s*\\(\\s*\\{[^}]*\\btimes\\s*:\\s*(?P<times>[0-9]+)\\b"]},
+  {"id": "skip-path", "match": ["(?:^|/)seeds?(?:/|\\.)", "(?:^|/)scripts/", "(?:^|/)fixtures?/"]}
+]
