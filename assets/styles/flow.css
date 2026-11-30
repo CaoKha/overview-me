@@ -11,7 +11,7 @@
 .arch.focus .edges path.line:not(.on) { opacity: 0.12; }
 /* Above the lanes: an arrow that names its references shows them on hover. */
 .edge-hits { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 2; }
-.edge-hits path { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: help; }
+.edge-hits path { fill: none; stroke: transparent; stroke-width: 8; pointer-events: stroke; cursor: help; }
 .tier { display: flex; gap: 14px; position: relative; z-index: 1; }
 .lane { flex: 1 1 0; min-width: 0; border: 1px dashed var(--border); border-radius: 10px; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; background: color-mix(in srgb, var(--bg) 55%, transparent); }
 .lane-name, .group-name { font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.06em; color: var(--muted); }

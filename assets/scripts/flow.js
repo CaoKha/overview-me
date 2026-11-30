@@ -171,9 +171,10 @@ function drawFlow(arch, spec, before) {
       });
     }
     // The gap above row n (n = rows.length: below the last row), as [top, bottom].
-    const gap = (n) => (n <= 0 ? [rows[0].top - 16, rows[0].top - 4]
-      : n >= rows.length ? [rows[rows.length - 1].bottom + 4, rows[rows.length - 1].bottom + 16]
-        : [rows[n - 1].bottom + 4, rows[n].top - 4]);
+    // It keeps 10 px above a row, so an arrow entering it has a straight final approach.
+    const gap = (n) => (n <= 0 ? [rows[0].top - 26, rows[0].top - 10]
+      : n >= rows.length ? [rows[rows.length - 1].bottom + 8, rows[rows.length - 1].bottom + 24]
+        : [rows[n - 1].bottom + 8, rows[n].top - 10]);
     // The free span nearest `want` that no box of rows lo..hi covers, as [left, right]:
     // arrows pass between boxes, not over them.
     const channel = (lo, hi, want) => {
@@ -198,7 +199,8 @@ function drawFlow(arch, spec, before) {
     const spread = (key, want, [lo, hi]) => {
       const mid = Math.min(Math.max(want, lo), hi);
       const n = (used[key] = (used[key] || 0) + 1) - 1;
-      const v = mid + (n % 2 ? -1 : 1) * Math.ceil(n / 2) * 6;
+      // 8 px apart: wider than the 8 px hover stroke, so arrows never steal each other's hover.
+      const v = mid + (n % 2 ? -1 : 1) * Math.ceil(n / 2) * 8;
       return v < lo || v > hi ? mid : v;
     };
     // An orthogonal path through points, with rounded corners.
@@ -223,6 +225,9 @@ function drawFlow(arch, spec, before) {
       }
       return best;
     };
+    // Labels keep off boxes and each other: a routed label slides along its run until it is clear.
+    const placed = Object.values(R).map((r) => ({ ...r }));
+    const vacant = (r) => !placed.some((b) => r.x < b.x + b.w && b.x < r.x + r.w && r.y < b.y + b.h && b.y < r.y + r.h);
     edges.forEach((e, i) => {
       const s = pos[`${i}:0`], t = pos[`${i}:1`];
       let ex = t.x, ey = t.y;
@@ -264,10 +269,21 @@ function drawFlow(arch, spec, before) {
       hits[i]?.setAttribute('d', d);
       if (labels[i]) {
         const m = at || paths[i].getPointAtLength(paths[i].getTotalLength() / 2);
+        const w = labels[i].offsetWidth, h = labels[i].offsetHeight, pad = 4;
         // Centred on the edge, but shifted inward when that would cut it off at the diagram's side.
-        const half = labels[i].offsetWidth / 2, pad = 4;
-        labels[i].style.left = `${Math.min(Math.max(m.x, half + pad), base.width - half - pad)}px`;
-        labels[i].style.top = `${!at && (s.side === 'left' || s.side === 'right') ? m.y - 13 : m.y}px`;
+        const inside = (x) => Math.min(Math.max(x, w / 2 + pad), base.width - w / 2 - pad);
+        let x = inside(m.x), y = !at && (s.side === 'left' || s.side === 'right') ? m.y - 13 : m.y;
+        if (at) {
+          const room = Math.max(0, (at.len - w) / 2);
+          for (let k = 0; k <= 2 * Math.ceil(room / 16); k++) {
+            const cx = inside(m.x + (k % 2 ? -1 : 1) * Math.ceil(k / 2) * 16);
+            if (Math.abs(cx - m.x) > room) continue;
+            if (vacant({ x: cx - w / 2, y: y - h / 2, w, h })) { x = cx; break; }
+          }
+        }
+        placed.push({ x: x - w / 2, y: y - h / 2, w, h });
+        labels[i].style.left = `${x}px`;
+        labels[i].style.top = `${y}px`;
       }
     });
   }
