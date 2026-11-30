@@ -1,6 +1,6 @@
 ---
 name: ocr-overview
-description: Run a code review with OpenCodeReview (OCR, the `ocr` CLI) on a PR, a branch or uncommitted work, and show each finding on the box of the overview flow that holds its code, on the same page pr-overview makes plus a Findings layer. Use when the user asks to "show the bugs on the flow", "put the review findings on the map", "plot the OCR findings on the overview", an "OCR overview", or to "review this PR with OpenCodeReview and show it on the flow". Use it only when the user asks for findings on an overview, flow or map, or names OpenCodeReview or OCR. A plain request to review a PR or find bugs is not a request for this skill.
+description: 'Review a PR, branch or uncommitted work with OpenCodeReview (`ocr`) and pin each finding on the overview flow. Use only when the user wants findings on the flow or map, or names OpenCodeReview/OCR ("show the bugs on the flow", "OCR overview"). A plain review request is not for this skill.'
 ---
 
 # OCR overview

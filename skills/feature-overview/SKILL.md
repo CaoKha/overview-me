@@ -1,6 +1,6 @@
 ---
 name: feature-overview
-description: Write a one-page overview of one feature at the default branch, tracing its entry points through the code in a single flow. Use when the user asks for a "feature overview", "how does the X feature work", "map the X feature", or "explain feature X". Use pr-overview or change-overview for a PR, a diff or uncommitted work, and codebase-overview for the whole repo. This skill is not for a code review.
+description: 'One-page overview of one feature at the default branch, tracing its entry points through the code in one flow. Use for "feature overview", "how does the X feature work", "map the X feature". A PR or diff: pr-overview. The whole repo: codebase-overview.'
 ---
 
 # Feature overview
