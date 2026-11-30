@@ -19,7 +19,8 @@ the same tables, and writes a TLA+ skeleton per group:
 - bounds (two copies of the changed process, one of each partner);
 - the promises the code calls for, and one config per promise plus a guards-off mutation.
 
-You fill only the regions between `\* fill <id>:` and `\* end <id>` lines: the state, the effect of
+You first shape the model in a plan (which processes, which statements merge into one step, which
+statements to drop), and the CLI checks each choice against the code. You then fill only the regions between `\* fill <id>:` and `\* end <id>` lines: the state, the effect of
 each statement, what a failure undoes, and each promise's formula. You then fill the report's
 prose slots.
 
@@ -41,7 +42,24 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    Otherwise stop. Never install it without that yes.
    It prints the ranked groups. The top two are modelled; add another with `--group <id>` only when
    the user asks for it or a listed group is plainly the PR's main concern.
-3. **Fill each spec** printed by extract. Read the cited code first. Never edit outside a region.
+3. **Plan the model** before filling anything. `fv-map.json` holds a drafted plan per modelled
+   group, and `facts.json` lists each group's candidate processes with every statement id
+   (`root#k`), its `path:line`, operation, transaction, lock and whether the PR changed it. Read the
+   cited code, then edit the plan so the model is as small as the promises allow:
+   - `processes`: one to three candidate roots; `copies` 2 for the process that can race with
+     itself, 1 otherwise. Swap in a candidate that writes what the promises are about if the draft
+     picked a weaker partner.
+   - `steps`: statement ids per step, one step per atomic action. The draft already merges what
+     the code makes atomic; merge less only if a promise depends on an interleaving inside it.
+   - `dropped`: statement ids that cannot affect the promises, each with a one-line reason.
+   - `promises`: the suggested ones that matter for this PR.
+
+   Rerun the same `fv extract` command: it validates the plan, prints any problem, and writes the
+   skeleton from it. `fv validate` rejects a step that is not atomic in the code (statements not
+   consecutive, spanning a commit, a lock after its first statement, or a read without a lock
+   before its end), a dropped lock or a dropped write another modelled process can see, and a
+   promise whose facts the plan dropped.
+4. **Fill each spec** printed by extract. Read the cited code first. Never edit outside a region.
    - `state`: `VARIABLES` for the rows and values the statements read and write, named after the
      code's tables and columns, then `StateVars`, `StateInit` and `StateTypeOK`. Keep domains small
      and finite (one or two rows, values up to 3).
@@ -53,7 +71,7 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    - Each promise: a formula over your variables, following its hint. Never `TRUE`.
    - Optional extra promises go in the `added` region, each after a line
      `\* promise Name (critical|low): one sentence`.
-4. **Validate and check.** Run the printed `fv validate` until it prints `ok`, then `fv check`.
+5. **Validate and check.** Run the printed `fv validate` until it prints `ok`, then `fv check`.
    A model error means the model is wrong, not the code: a promise that fails `TypeOK`, or a group
    whose guards-off mutations all pass (the effects ignore the guards). Fix the fills, not the
    promise. Never weaken a promise to get a pass. A run that hits the time or memory limit needs a
@@ -66,11 +84,11 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    Run everystate only through `fv check`. If you must run it directly, use
    `bash -c 'ulimit -v <KB>; exec everystate -workers 4 …'` on Linux; on macOS, where `ulimit -v`
    is not enforced, use `fv check` only.
-5. **Render and fill.** Run the printed `fv render`. Fill each trace slot with one paragraph in the
+6. **Render and fill.** Run the printed `fv render`. Fill each trace slot with one paragraph in the
    code's words, and each outcome slot with the concrete worst outcome in this codebase. A slot
    never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite)
    for anything your fills assume that the code does not show.
-6. **Show and hand off.** Run the printed `overview-me page` command as
+7. **Show and hand off.** Run the printed `overview-me page` command as
    `<root>/references/show-page.md` describes. Give the page, what was checked, the bounds and state
    counts, the violations with their severity, the assumptions, and what was not modelled. A pass
    covers the model at its bounds, not the running system.

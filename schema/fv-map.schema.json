@@ -25,6 +25,14 @@
     "head": {
       "type": "string",
       "pattern": "^[0-9a-f]{40}$"
+    },
+    "plans": {
+      "description": "The shape of each modelled group: drafted by `fv extract`, edited by the model.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Plan"
+      }
     }
   },
   "additionalProperties": false,
@@ -72,6 +80,70 @@
         "path",
         "line",
         "symbol"
+      ]
+    },
+    "Plan": {
+      "description": "Which processes a group models, how their statements merge into steps, and which promises\nit checks. `fv validate` checks every choice against the code.",
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "string"
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlannedProcess"
+          }
+        },
+        "promises": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "group",
+        "processes",
+        "promises"
+      ]
+    },
+    "PlannedProcess": {
+      "type": "object",
+      "properties": {
+        "copies": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "dropped": {
+          "description": "Statement ids left out of the model, with why they cannot affect the promises.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "root": {
+          "description": "A candidate process root, as `facts.json` lists it.",
+          "type": "string"
+        },
+        "steps": {
+          "description": "Statement ids (`root#k`) per step, in code order. One step is one atomic action.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "copies",
+        "steps"
       ]
     }
   }

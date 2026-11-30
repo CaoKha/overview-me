@@ -95,6 +95,32 @@ struct FvMap {
     /// Ranked groups modelled besides the top two, added with `fv extract --group`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     also: Vec<String>,
+    /// The shape of each modelled group: drafted by `fv extract`, edited by the model.
+    #[serde(default)]
+    plans: Vec<Plan>,
+}
+
+/// Which processes a group models, how their statements merge into steps, and which promises
+/// it checks. `fv validate` checks every choice against the code.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    group: String,
+    processes: Vec<PlannedProcess>,
+    promises: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PlannedProcess {
+    /// A candidate process root, as `facts.json` lists it.
+    root: String,
+    copies: u32,
+    /// Statement ids (`root#k`) per step, in code order. One step is one atomic action.
+    steps: Vec<Vec<String>>,
+    /// Statement ids left out of the model, with why they cannot affect the promises.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    dropped: BTreeMap<String, String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -126,6 +152,13 @@ struct Group {
     processes: Vec<statement::Process>,
     #[serde(rename = "notModelled")]
     omitted: Vec<statement::Process>,
+    /// Every process the plan may use, with its statement ids.
+    candidates: Vec<Candidate>,
+    #[serde(skip)]
+    plan: Plan,
+    /// Why the map's plan for this group is rejected.
+    #[serde(skip)]
+    problems: Vec<String>,
     actions: Vec<skeleton::Action>,
     guards: Vec<skeleton::Guard>,
     promises: Vec<skeleton::Promise>,
@@ -134,6 +167,28 @@ struct Group {
     /// Critical promises, all promises, changed statements: the order groups are modelled in.
     #[serde(skip)]
     rank: (usize, usize, usize),
+}
+
+/// A process the plan may model, as the model reads it in `facts.json`.
+#[derive(Clone, Serialize)]
+struct Candidate {
+    root: String,
+    #[serde(flatten)]
+    cite: Cite,
+    statements: Vec<CandidateStatement>,
+}
+
+#[derive(Clone, Serialize)]
+struct CandidateStatement {
+    id: String,
+    #[serde(flatten)]
+    cite: Cite,
+    operation: String,
+    table: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transaction: Option<String>,
+    locking: bool,
+    changed: bool,
 }
 
 impl Group {
@@ -153,7 +208,7 @@ struct Facts<'a> {
 ///
 /// A group starts from a process that runs a statement the PR changed (a seed), adds up to two
 /// partners that share a written or locked table with it, and keeps only the steps on those tables.
-fn build(git: &Git, rules: &Rules, base: &str, head: &str) -> Result<Vec<Group>> {
+fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Result<Vec<Group>> {
     let patterns = detect::Patterns::load()?;
     let kinds = kinds()?;
     let scan = detect::scan(git, rules, base, head, &patterns)?;
@@ -246,11 +301,7 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str) -> Result<Vec<Group>>
                 processes[i].source.cite.clone(),
             )
         });
-        let omitted: Vec<_> = partners
-            .iter()
-            .skip(2)
-            .map(|&i| processes[i].clone())
-            .collect();
+        let rest: Vec<usize> = partners.iter().skip(2).copied().collect();
         let members: Vec<usize> = std::iter::once(seed)
             .chain(partners.into_iter().take(2))
             .collect();
@@ -281,6 +332,20 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str) -> Result<Vec<Group>>
             })
             .collect();
         members.sort_by(|a, b| a.source.cite.cmp(&b.source.cite));
+        let omitted: Vec<statement::Process> = rest
+            .iter()
+            .map(|&i| {
+                let mut p = processes[i].clone();
+                p.copies = 1;
+                p.steps.retain(|s| {
+                    statements[s.statement]
+                        .all()
+                        .any(|x| shared.contains(x.table.as_str()))
+                });
+                p
+            })
+            .filter(|p| !p.steps.is_empty())
+            .collect();
         let mut paths: BTreeSet<String> =
             members.iter().map(|p| p.source.cite.path.clone()).collect();
         paths.extend(
@@ -345,6 +410,13 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str) -> Result<Vec<Group>>
             timestamps,
             processes: members,
             omitted,
+            candidates: Vec::new(),
+            plan: Plan {
+                group: String::new(),
+                processes: Vec::new(),
+                promises: Vec::new(),
+            },
+            problems: Vec::new(),
             actions: Vec::new(),
             guards: Vec::new(),
             promises: Vec::new(),
@@ -361,22 +433,335 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str) -> Result<Vec<Group>>
     for (i, group) in groups.iter_mut().enumerate() {
         group.id = format!("g{}", i + 1);
         group.module = format!("G{}", i + 1);
+        let pool: Vec<statement::Process> = group
+            .processes
+            .iter()
+            .chain(&group.omitted)
+            .cloned()
+            .collect();
+        group.candidates = pool
+            .iter()
+            .map(|p| Candidate {
+                root: root_of(p),
+                cite: p.source.cite.clone(),
+                statements: p
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .map(|(k, step)| {
+                        let st = &statements[step.statement];
+                        CandidateStatement {
+                            id: format!("{}#{}", root_of(p), k + 1),
+                            cite: st.source.cite.clone(),
+                            operation: st
+                                .all()
+                                .map(|x| format!("{} {}", x.operation, x.table))
+                                .collect::<Vec<_>>()
+                                .join("; "),
+                            table: st.table.clone(),
+                            transaction: step.transaction.clone(),
+                            locking: st.all().any(|x| x.lock.is_some()),
+                            changed: changed(st),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        let suggested = |facts: &[&str]| -> Vec<String> {
+            kinds
+                .iter()
+                .filter(|k| facts.contains(&k.when.as_str()))
+                .map(|k| k.name.clone())
+                .collect()
+        };
+        let mut draft = draft_plan(group, &statements);
+        draft.promises = suggested(&group.facts);
+        let plan = plans
+            .iter()
+            .find(|p| p.group == group.id)
+            .cloned()
+            .unwrap_or_else(|| draft.clone());
+        let mut problems = Vec::new();
+        let (merged, modelled) = match apply_plan(&plan, &pool, &statements) {
+            Ok(applied) => applied,
+            Err(errors) => {
+                problems.extend(
+                    errors
+                        .into_iter()
+                        .map(|e| format!("plan {}: {e}", group.id)),
+                );
+                // The skeleton still follows the draft, so the model sees a valid shape.
+                apply_plan(&draft, &pool, &statements).unwrap_or_default()
+            }
+        };
+        let facts = facts_of(&merged, &modelled, &group.timestamps);
+        let allowed = suggested(&facts);
+        for name in &plan.promises {
+            if !allowed.contains(name) {
+                problems.push(format!(
+                    "plan {}: promise {name} needs facts the planned steps no longer have",
+                    group.id
+                ));
+            }
+        }
+        if plan.promises.is_empty() {
+            problems.push(format!("plan {}: no promise to check", group.id));
+        }
+        let chosen: Vec<Kind> = kinds
+            .iter()
+            .filter(|k| plan.promises.contains(&k.name))
+            .cloned()
+            .collect();
         let generated = skeleton::generate(&skeleton::Input {
             module: &group.module,
             head,
-            statements: &statements,
+            statements: &merged,
             transactions: &transactions,
-            processes: &group.processes,
+            processes: &modelled,
             timestamps: !group.timestamps.is_empty(),
-            kinds: &kinds,
-            facts: &group.facts,
+            kinds: &chosen,
+            facts: &facts,
         });
+        group.processes = modelled;
+        group.statements = merged;
+        group.facts = facts;
+        group.plan = plan;
+        group.problems = problems;
         group.actions = generated.actions;
         group.guards = generated.guards;
         group.promises = generated.promises;
         group.skeleton = generated.text;
     }
     Ok(groups)
+}
+
+/// A process's name in plans and specs: its root symbol.
+fn root_of(p: &statement::Process) -> String {
+    skeleton::ident(p.source.cite.symbol.rsplit('.').next().unwrap_or("proc"))
+}
+
+/// Why a planned step is not one atomic action in the code, if it is not. A step is one
+/// statement, or consecutive statements in one transaction where a locking read comes only
+/// first (its wait starts the step) and a read without a lock comes only last (another
+/// transaction can commit right after it, so writes that use what it read are a later step).
+fn step_problem(
+    p: &statement::Process,
+    statements: &[statement::Statement],
+    step: &[usize],
+) -> Option<String> {
+    if step.len() <= 1 {
+        return None;
+    }
+    if step.windows(2).any(|w| w[1] != w[0] + 1) {
+        return Some("its statements are not consecutive".to_owned());
+    }
+    let tx = &p.steps[step[0]].transaction;
+    if tx.is_none() || step.iter().any(|&k| &p.steps[k].transaction != tx) {
+        return Some("it spans more than one transaction".to_owned());
+    }
+    let mut locked: BTreeSet<&str> = p.steps[..step[0]]
+        .iter()
+        .filter(|s| &s.transaction == tx)
+        .flat_map(|s| statements[s.statement].all())
+        .filter(|s| s.lock.is_some())
+        .map(|s| s.table.as_str())
+        .collect();
+    for (i, &k) in step.iter().enumerate() {
+        let st = &statements[p.steps[k].statement];
+        if i > 0 && st.all().any(|x| x.lock.is_some()) {
+            return Some(format!(
+                "line {} takes a lock after the step's first statement",
+                st.source.cite.line
+            ));
+        }
+        locked.extend(
+            st.all()
+                .filter(|x| x.lock.is_some())
+                .map(|x| x.table.as_str()),
+        );
+        if i + 1 < step.len()
+            && st
+                .all()
+                .any(|x| x.kind == "read" && !locked.contains(x.table.as_str()))
+        {
+            return Some(format!(
+                "line {} reads {} without a lock, so it must end its step",
+                st.source.cite.line, st.table
+            ));
+        }
+    }
+    None
+}
+
+/// The largest steps `step_problem` allows, greedily in code order.
+fn default_steps(p: &statement::Process, statements: &[statement::Statement]) -> Vec<Vec<usize>> {
+    let mut steps: Vec<Vec<usize>> = Vec::new();
+    for k in 0..p.steps.len() {
+        if let Some(last) = steps.last_mut() {
+            let mut grown = last.clone();
+            grown.push(k);
+            if step_problem(p, statements, &grown).is_none() {
+                *last = grown;
+                continue;
+            }
+        }
+        steps.push(vec![k]);
+    }
+    steps
+}
+
+/// The plan `fv extract` drafts: the selected processes, the largest atomic steps, no drops.
+fn draft_plan(group: &Group, statements: &[statement::Statement]) -> Plan {
+    Plan {
+        group: group.id.clone(),
+        processes: group
+            .processes
+            .iter()
+            .map(|p| PlannedProcess {
+                root: root_of(p),
+                copies: p.copies,
+                steps: default_steps(p, statements)
+                    .into_iter()
+                    .map(|step| {
+                        step.into_iter()
+                            .map(|k| format!("{}#{}", root_of(p), k + 1))
+                            .collect()
+                    })
+                    .collect(),
+                dropped: BTreeMap::new(),
+            })
+            .collect(),
+        promises: Vec::new(),
+    }
+}
+
+/// The processes and merged statements a plan describes: each planned step becomes one
+/// statement whose parts are the step's statements, so the skeleton has one action per step.
+fn apply_plan(
+    plan: &Plan,
+    pool: &[statement::Process],
+    statements: &[statement::Statement],
+) -> std::result::Result<(Vec<statement::Statement>, Vec<statement::Process>), Vec<String>> {
+    let mut errors = Vec::new();
+    // Tables each planned process uses through the statements it keeps.
+    let kept_tables = |planned: &PlannedProcess| -> BTreeSet<String> {
+        pool.iter()
+            .find(|p| root_of(p) == planned.root)
+            .into_iter()
+            .flat_map(|p| p.steps.iter().enumerate())
+            .filter(|(k, _)| {
+                !planned
+                    .dropped
+                    .contains_key(&format!("{}#{}", planned.root, k + 1))
+            })
+            .flat_map(|(_, s)| statements[s.statement].all())
+            .map(|s| s.table.clone())
+            .collect()
+    };
+    let used: Vec<BTreeSet<String>> = plan.processes.iter().map(kept_tables).collect();
+    let mut merged = Vec::new();
+    let mut processes = Vec::new();
+    if !(1..=3).contains(&plan.processes.len()) {
+        errors.push("model one to three processes".to_owned());
+    }
+    for (pi, planned) in plan.processes.iter().enumerate() {
+        let Some(p) = pool.iter().find(|p| root_of(p) == planned.root) else {
+            errors.push(format!("{} is not a candidate process", planned.root));
+            continue;
+        };
+        if !(1..=2).contains(&planned.copies) {
+            errors.push(format!("{}: copies must be 1 or 2", planned.root));
+        }
+        let id = |k: usize| format!("{}#{}", planned.root, k + 1);
+        let index: BTreeMap<String, usize> = (0..p.steps.len()).map(|k| (id(k), k)).collect();
+        let mut seen = BTreeSet::new();
+        let mut steps = Vec::new();
+        for step in &planned.steps {
+            let mut ks = Vec::new();
+            for sid in step {
+                match index.get(sid) {
+                    Some(&k) if seen.insert(k) => ks.push(k),
+                    Some(_) => errors.push(format!("{sid} is planned twice")),
+                    None => errors.push(format!("{sid} is not a statement of {}", planned.root)),
+                }
+            }
+            if ks.is_empty() {
+                errors.push(format!("{}: empty step", planned.root));
+                continue;
+            }
+            if let Some(why) = step_problem(p, statements, &ks) {
+                errors.push(format!("step [{}] is not atomic: {why}", step.join(", ")));
+            }
+            steps.push(ks);
+        }
+        for (sid, reason) in &planned.dropped {
+            let Some(&k) = index.get(sid) else {
+                errors.push(format!(
+                    "dropped {sid} is not a statement of {}",
+                    planned.root
+                ));
+                continue;
+            };
+            if !seen.insert(k) {
+                errors.push(format!("{sid} is both planned and dropped"));
+            }
+            if reason.trim().is_empty() {
+                errors.push(format!("dropped {sid} needs a reason"));
+            }
+            // A write matters when its own second copy, or another planned process, can see it.
+            let seen_elsewhere = |table: &str| {
+                planned.copies > 1
+                    || used
+                        .iter()
+                        .enumerate()
+                        .any(|(j, t)| j != pi && t.contains(table))
+            };
+            if statements[p.steps[k].statement]
+                .all()
+                .any(|x| x.lock.is_some() || (x.kind == "write" && seen_elsewhere(&x.table)))
+            {
+                errors.push(format!(
+                    "{sid} takes a lock, or writes a table another modelled process uses, so it cannot be dropped"
+                ));
+            }
+        }
+        for k in (0..p.steps.len()).filter(|k| !seen.contains(k)) {
+            errors.push(format!("{} is neither planned nor dropped", id(k)));
+        }
+        if steps.windows(2).any(|w| w[1][0] < w[0][0]) {
+            errors.push(format!("{}: steps are not in code order", planned.root));
+        }
+        let mut process = p.clone();
+        process.copies = planned.copies;
+        process.steps = steps
+            .iter()
+            .map(|ks| {
+                let first = &p.steps[ks[0]];
+                let mut st = statements[first.statement].clone();
+                st.parts = ks
+                    .iter()
+                    .flat_map(|&k| statements[p.steps[k].statement].all())
+                    .skip(1)
+                    .map(|x| statement::Statement {
+                        parts: Vec::new(),
+                        ..x.clone()
+                    })
+                    .collect();
+                merged.push(st);
+                statement::Step {
+                    statement: merged.len() - 1,
+                    transaction: first.transaction.clone(),
+                    scope: ks.iter().find_map(|&k| p.steps[k].scope.clone()),
+                }
+            })
+            .collect();
+        processes.push(process);
+    }
+    if errors.is_empty() {
+        Ok((merged, processes))
+    } else {
+        Err(errors)
+    }
 }
 
 /// Which promise kinds the code calls for, from the statements each process runs.
@@ -488,7 +873,10 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
             && git.rev(&map.head)? == map.head,
         "FV map needs full base and head commit IDs"
     );
-    let groups = modelled(build(git, rules, &map.base, &map.head)?, &map.also);
+    let groups = modelled(
+        build(git, rules, &map.base, &map.head, &map.plans)?,
+        &map.also,
+    );
     let problems = validate(git, root, &groups, &map)?;
     if !problems.is_empty() {
         for problem in problems {
@@ -519,7 +907,16 @@ fn extract(
     let version = results::version()?;
     let base = git.rev(base)?;
     let head = git.rev(head)?;
-    let candidates = build(git, rules, &base, &head)?;
+    let old: Option<FvMap> = read_json(&fv_dir(git, &head)?.join("fv-map.json"))
+        .ok()
+        .filter(|_| !fresh);
+    let candidates = build(
+        git,
+        rules,
+        &base,
+        &head,
+        old.as_ref().map_or(&[][..], |m| &m.plans),
+    )?;
     let dir = fv_dir(git, &head)?;
     fs::create_dir_all(&dir)?;
     write_json(
@@ -545,6 +942,7 @@ fn extract(
             head: head.clone(),
             assumptions: Vec::new(),
             also: Vec::new(),
+            plans: Vec::new(),
         },
     };
     map.also.extend(add.iter().cloned());
@@ -567,6 +965,8 @@ fn extract(
         })
         .collect();
     let groups = modelled(candidates, &map.also);
+    // Keep the model's plans; draft one for each newly modelled group.
+    map.plans = groups.iter().map(|g| g.plan.clone()).collect();
 
     // Fills carried from a previous head: by group file overlap, then by region id.
     let previous = from
@@ -604,7 +1004,9 @@ fn extract(
             }
             skeleton::fill(&group.skeleton, &fills)
         } else if !fresh && path.exists() {
-            fs::read_to_string(&path)?
+            // Regenerate from the (possibly edited) plan and keep the fills by region id.
+            let (_, fills) = skeleton::regions(&fs::read_to_string(&path)?);
+            skeleton::fill(&group.skeleton, &fills)
         } else {
             group.skeleton.clone()
         };
@@ -655,6 +1057,18 @@ fn extract(
                 p.severity.label().to_lowercase()
             );
         }
+        for p in &group.plan.processes {
+            println!(
+                "  plan {} x{}: {} steps, {} dropped",
+                p.root,
+                p.copies,
+                p.steps.len(),
+                p.dropped.len()
+            );
+        }
+        for problem in &group.problems {
+            println!("  {problem}");
+        }
         println!("  spec {}", dir.join(group.spec()).display());
     }
     for (id, promises, roots) in &rest {
@@ -666,7 +1080,9 @@ fn extract(
         );
     }
     let map = shell_quote(&map_path);
-    println!("Fill the regions of each spec, then run:");
+    println!(
+        "Review each group's plan in the map (facts.json lists every candidate statement); after editing it, rerun this extract. Then fill each spec's regions and run:"
+    );
     println!("  overview-me fv validate {map}");
     println!("  overview-me fv check {map}");
     println!("  overview-me fv render {map}");
@@ -720,6 +1136,7 @@ fn carried(
 fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec<String>> {
     let mut problems = Vec::new();
     for group in groups {
+        problems.extend(group.problems.iter().cloned());
         let spec = group.spec();
         let Ok(text) = fs::read_to_string(root.join(&spec)) else {
             problems.push(format!("{spec}: missing; run fv extract"));
