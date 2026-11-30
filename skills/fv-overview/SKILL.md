@@ -28,6 +28,23 @@ prose slots.
 `<root>/references/cli.md` for CLI setup, `<root>/skills/pr-overview/SKILL.md` for the writing rules,
 and `<root>/references/fv-promises.md` for the promise kinds.
 
+## Terms
+
+- **promise**: one property a model checks, such as `SettledAtMostOnce`. A safety promise says a
+  bad state never happens. The liveness promise `Terminates` says a waiting transaction stops
+  waiting. A liveness check is much slower per state than a safety check.
+- **plan**: the map's choice per group of processes, copies, steps, dropped statements and
+  promises. You choose the promises once, in step 3. After the first `fv check`, the promise list
+  is frozen.
+- **verdict**: the result of one promise: holds or violated. Every promise in the plan must end
+  with a verdict. A model error or a run stopped at a limit is not a verdict: it is a problem to
+  fix before you report.
+- **bounds**: the size of the model: copies per process, steps, rows and value domains. The
+  draft's copies are the minimum the CLI allows. Each copy above the draft multiplies the state
+  count.
+- **limit**: `fv check` stops a run past `OVERVIEW_ME_FV_SECONDS` (default 120) or
+  `OVERVIEW_ME_FV_MEMORY_MB` (default 4096) and prints which one it hit.
+
 ## Steps
 
 1. **Find the pushed change.** Run `overview-me base [<PR number or link>]`. If it prints `local`,
@@ -48,13 +65,16 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    cited code, then edit the plan so the model is as small as the promises allow:
    - `processes`: one to three candidate roots; `copies` 2 for a process that can run twice at
      once (two requests reaching the same handler, a job whose next run or retry can start before
-     the last one commits), 1 otherwise. The CLI never lets you lower the draft's copies. Swap in a candidate that writes what the promises are about if the draft
+     the last one commits), 1 otherwise. The CLI never lets you lower the draft's copies. Each copy
+     above the draft multiplies the state count, most of all for `Terminates`: add one only when a
+     promise needs that process to race with itself. Swap in a candidate that writes what the promises are about if the draft
      picked a weaker partner.
    - `steps`: statement ids per step, one step per atomic action. The draft already merges what
      the code makes atomic; merge less only if a promise depends on an interleaving inside it.
    - `dropped`: a map from statement id to a one-line reason, for statements that cannot affect
      the promises: `"dropped": {"job#3": "reads a config row no modelled process writes"}`.
-   - `promises`: the suggested ones that matter for this PR.
+   - `promises`: the suggested ones that matter for this PR. This is the only step that chooses
+     them, and each one you keep must end with a verdict.
 
    Rerun the same `fv extract` command: it validates the plan, prints any problem, and writes the
    skeleton from it. `fv validate` rejects a step that is not atomic in the code (statements not
@@ -76,8 +96,21 @@ and `<root>/references/fv-promises.md` for the promise kinds.
 5. **Validate and check.** Run the printed `fv validate` until it prints `ok`, then `fv check`.
    A model error means the model is wrong, not the code: a promise that fails `TypeOK`, or a group
    whose guards-off mutations all pass (the effects ignore the guards). Fix the fills, not the
-   promise. Never weaken a promise to get a pass. A run that hits the time or memory limit needs a
-   smaller state: fewer rows, smaller domains, no variable the promises do not read.
+   promise. Never weaken a promise to get a pass.
+
+   **A run stopped at a limit has no verdict yet. Get one; never drop the promise.** Read which
+   limit `fv check` hit and the state counts of the group's other runs:
+   - **Time limit, small state count** (the group's other runs finished under about 100,000
+     distinct states): the model is fine and the run needs more time. This is normal for
+     `Terminates`. Rerun with a larger `OVERVIEW_ME_FV_SECONDS`, for example 900, and the same
+     memory cap.
+   - **Memory limit, or a large state count:** make the model smaller, in this order: copies back to
+     the draft, drop statements the promises do not read, merge steps the code makes atomic,
+     smaller domains (one or two rows, values up to 3). Then rerun.
+
+   Never remove a promise from the plan to make `fv check` finish. Never report a stopped run as
+   checked. If a promise still has no verdict after both, keep it in the plan and report it as
+   **no verdict**, with the bounds and limits you tried.
 
    **Cap memory on every everystate run.** A model checker can fill the machine's memory in
    seconds. Before each `fv check`, read the free memory (`free -m` on Linux, `vm_stat` on macOS)
@@ -91,5 +124,5 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    for anything your fills assume that the code does not show.
 7. **Show and hand off.** Run the printed `overview-me page` command as
    `<root>/references/show-page.md` describes. Give the page, what was checked, the bounds and state
-   counts, the violations with their severity, the assumptions, and what was not modelled. A pass
+   counts, the verdict of every promise in the plan (and why any has none), the violations with their severity, the assumptions, and what was not modelled. A pass
    covers the model at its bounds, not the running system.

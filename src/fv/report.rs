@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use super::results::{self, TraceStep};
+use super::results::{self, TraceStep, Verdict};
 use super::skeleton::{self, ActionKind, Promise};
 use super::{Cite, Config, ConfigKind, FvMap, Group, shell_quote};
 use crate::git::Git;
@@ -407,7 +407,7 @@ pub(super) fn render(
         plural(groups.len(), "group"),
         plural(configs.len(), "configuration"),
         plural(findings.len(), "violation"),
-        plural(errors.len(), "model error"),
+        plural(errors.len(), "run without a verdict"),
     );
     let main_of = |group: &Group, promise: &str| {
         configs.iter().find(|c| {
@@ -456,7 +456,7 @@ pub(super) fn render(
             };
             let result = &results[&c.key()];
             let (rank, verdict) = if !result.valid_for(c) {
-                (1, "⚠ model error".to_owned())
+                (1, no_verdict(result).to_owned())
             } else if result.exit == 0 {
                 (2, "✓ holds".to_owned())
             } else {
@@ -635,7 +635,7 @@ pub(super) fn render(
         };
         let result = &results[&c.key()];
         let (caught, trace) = if !result.valid_for(c) {
-            ("⚠ model error".to_owned(), "—".to_owned())
+            (no_verdict(result).to_owned(), "—".to_owned())
         } else if result.exit == 0 {
             ("⚠ still holds".to_owned(), "—".to_owned())
         } else {
@@ -714,4 +714,13 @@ pub(super) fn render(
     );
     println!("overview-me page {}", shell_quote(&report));
     Ok(())
+}
+
+/// The result chip of a run that says nothing about the code.
+fn no_verdict(result: &Verdict) -> &'static str {
+    if result.output.status == "limit" {
+        "⚠ no verdict: stopped at a limit"
+    } else {
+        "⚠ model error"
+    }
 }

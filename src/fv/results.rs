@@ -167,7 +167,7 @@ fn rss_mb(pid: u32) -> Option<u64> {
 }
 
 /// Runs everystate, stopping it past `OVERVIEW_ME_FV_SECONDS` (default 120) or
-/// `OVERVIEW_ME_FV_MEMORY_MB` (default 4096): a model that large needs a smaller state.
+/// `OVERVIEW_ME_FV_MEMORY_MB` (default 4096). A stopped run has no verdict.
 pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
     let start = Instant::now();
     let (max_seconds, max_mb) = (
@@ -207,7 +207,7 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
         if let Some(reason) = over {
             let _ = child.kill();
             stopped = Some(format!(
-                "{reason}: shrink the plan or the state (drop statements, fewer rows, smaller domains)"
+                "{reason}: no verdict yet. Never drop the promise: after a time limit with a small state count, raise OVERVIEW_ME_FV_SECONDS; otherwise make the model smaller"
             ));
             break child.wait()?;
         }
@@ -299,7 +299,11 @@ pub(super) fn check(git: &Git, root: &Path, configs: &[Config]) -> Result<bool> 
                 .name
                 .as_ref()
                 .map_or_else(String::new, |n| format!(" {n}")),
-            if valid { "" } else { " — model error" },
+            match (valid, verdict.output.status.as_str()) {
+                (true, _) => "",
+                (false, "limit") => " — no verdict",
+                (false, _) => " — model error",
+            },
         );
         if !valid && let Some(message) = &verdict.output.message {
             eprintln!("{message}");
