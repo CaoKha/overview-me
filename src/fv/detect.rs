@@ -622,7 +622,7 @@ pub(super) fn scan(
             }
         }
         let paths: Vec<_> = paths.into_iter().collect();
-        let generated = facts::generated_paths(git, &paths)?;
+        let generated = facts::generated_paths(git, head, &paths)?;
         for path in paths.into_iter().filter(|p| !generated.contains(*p)) {
             let Some(source) = git.show(head, path) else {
                 continue;

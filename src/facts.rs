@@ -517,7 +517,7 @@ pub(crate) fn changes_in_with(
         .filter(|f| !f.bad_path && !f.path.is_empty() && !f.deleted)
         .map(|f| f.path.as_str())
         .collect();
-    let generated = generated_paths(git, &paths)?;
+    let generated = generated_paths(git, head, &paths)?;
     let mut out = Changes {
         merge_base,
         // Lanes are looked up by head path, so only head paths build them.
@@ -663,14 +663,27 @@ pub(crate) fn changes_in_with(
 }
 
 /// Which of `paths` have the `diff` attribute unset.
-pub(crate) fn generated_paths(git: &Git, paths: &[&str]) -> Result<HashSet<String>> {
+pub(crate) fn generated_paths(git: &Git, head: &str, paths: &[&str]) -> Result<HashSet<String>> {
     if paths.is_empty() {
         return Ok(HashSet::new());
     }
-    let mut args = vec!["check-attr", "-z", "diff", "--"];
+    let mut args = vec!["check-attr", "--source", head, "-z", "diff", "--"];
     args.extend(paths);
     // `-z`: path NUL attribute NUL value NUL, for each path.
-    let out = git.run(&args)?;
+    let out = match git.run(&args) {
+        Err(e)
+            if e.to_string()
+                .contains("failed: error: unknown option `source'") =>
+        {
+            static NOTE: std::sync::Once = std::sync::Once::new();
+            NOTE.call_once(|| {
+                eprintln!("git check-attr lacks --source; using working-tree attributes")
+            });
+            args.drain(1..3);
+            git.run(&args)?
+        }
+        result => result?,
+    };
     let fields: Vec<&str> = out.split('\0').collect();
     Ok(fields
         .as_chunks::<3>()
@@ -782,6 +795,44 @@ pub fn tested_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_attributes_come_from_head() {
+        let repo = crate::testutil::TempRepo::new("generated-at-head");
+        repo.write("generated.ts", "export const value = 1;\n");
+        let base = repo.commit("base");
+        repo.write(".gitattributes", "generated.ts -diff\n");
+        repo.write("generated.ts", "export const value = 2;\n");
+        let head = repo.commit("mark generated");
+        repo.write(".gitattributes", "");
+        let git = Git::new(repo.path());
+        if let Err(e) = git.run(&[
+            "check-attr",
+            "--source",
+            &head,
+            "diff",
+            "--",
+            "generated.ts",
+        ]) {
+            assert!(e.to_string().contains("unknown option `source'"), "{e}");
+            assert!(
+                generated_paths(&git, &head, &["generated.ts"])
+                    .expect("check-attr")
+                    .is_empty()
+            );
+            return;
+        }
+        assert!(
+            generated_paths(&git, &head, &["generated.ts"])
+                .expect("check-attr")
+                .contains("generated.ts")
+        );
+        assert!(
+            generated_paths(&git, &base, &["generated.ts"])
+                .expect("check-attr")
+                .is_empty()
+        );
+    }
 
     fn hunk(old_start: u32, new_start: u32, new_count: u32, lines: &[&str]) -> Hunk {
         Hunk {
