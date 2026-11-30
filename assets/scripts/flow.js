@@ -162,14 +162,79 @@ function drawFlow(arch, spec, before) {
         pos[`${p.i}:${p.self}`] = { x, y, side };
       });
     }
+    // Visual rows: boxes whose heights overlap, top to bottom. A wrapped lane makes several.
+    const rows = [];
+    for (const k of Object.keys(R).sort((p, q) => R[p].y - R[q].y)) {
+      const r = R[k], last = rows[rows.length - 1];
+      if (last && r.y < last.bottom - 4) { last.keys.push(k); last.bottom = Math.max(last.bottom, r.y + r.h); } else rows.push({ top: r.y, bottom: r.y + r.h, keys: [k] });
+    }
+    const rowOf = {};
+    rows.forEach((row, n) => { for (const k of row.keys) rowOf[k] = n; });
+    // The middle of the gap above row n (n = rows.length: below the last row).
+    const gapY = (n) => (n <= 0 ? rows[0].top - 14 : n >= rows.length ? rows[rows.length - 1].bottom + 14 : (rows[n - 1].bottom + rows[n].top) / 2);
+    // An x near `want` that no box of rows lo..hi covers: arrows pass between boxes, not over them.
+    const channel = (lo, hi, want) => {
+      const m = 10;
+      const covered = [];
+      for (let n = lo; n <= hi; n++) for (const k of rows[n].keys) covered.push([R[k].x - m, R[k].x + R[k].w + m]);
+      covered.sort((p, q) => p[0] - q[0]);
+      const free = [];
+      let x = 2;
+      for (const [a, b] of covered) { if (a > x) free.push([x, a]); x = Math.max(x, b); }
+      if (x < base.width - 2) free.push([x, base.width - 2]);
+      let best = want, dist = Infinity;
+      for (const [a, b] of free) {
+        const c = Math.min(Math.max(want, a + Math.min(6, (b - a) / 2)), b - Math.min(6, (b - a) / 2));
+        if (Math.abs(c - want) < dist) [best, dist] = [c, Math.abs(c - want)];
+      }
+      return best;
+    };
+    // Arrows sharing a gap or a channel spread apart so each stays traceable.
+    const lanesUsed = {};
+    const spread = (key, v) => {
+      const n = (lanesUsed[key] = (lanesUsed[key] || 0) + 1) - 1;
+      return v + (n % 2 ? -1 : 1) * Math.ceil(n / 2) * 6;
+    };
+    // An orthogonal path through points, with rounded corners.
+    const orth = (pts) => {
+      let d = `M${pts[0][0]},${pts[0][1]}`;
+      for (let k = 1; k < pts.length - 1; k++) {
+        const [px, py] = pts[k - 1], [x, y] = pts[k], [nx, ny] = pts[k + 1];
+        const r = Math.min(8, Math.hypot(x - px, y - py) / 2, Math.hypot(nx - x, ny - y) / 2);
+        const ax = x - Math.sign(x - px) * r, ay = y - Math.sign(y - py) * r;
+        const bx = x + Math.sign(nx - x) * r, by = y + Math.sign(ny - y) * r;
+        d += ` L${ax},${ay} Q${x},${y} ${bx},${by}`;
+      }
+      const [lx, ly] = pts[pts.length - 1];
+      return `${d} L${lx},${ly}`;
+    };
     edges.forEach((e, i) => {
       const s = pos[`${i}:0`], t = pos[`${i}:1`];
       let ex = t.x, ey = t.y;
       if (t.side === 'top') ey -= 4; else if (t.side === 'bottom') ey += 4; else if (t.side === 'left') ex -= 4; else ex += 4;
+      const ra = rowOf[e[0]], rb = rowOf[e[1]];
+      const between = (lo, hi) => rows[ra].keys.some((k) => k !== e[0] && k !== e[1] && R[k].x + R[k].w > lo && R[k].x < hi);
       let d;
       if (s.side === 'top' || s.side === 'bottom') {
-        const dy = Math.max(30, Math.abs(ey - s.y) / 2), sg = s.side === 'bottom' ? 1 : -1;
-        d = `M${s.x},${s.y} C${s.x},${s.y + sg * dy} ${ex},${ey - sg * dy} ${ex},${ey}`;
+        const down = s.side === 'bottom';
+        if (Math.abs(ra - rb) <= 1) {
+          const dy = Math.max(30, Math.abs(ey - s.y) / 2), sg = down ? 1 : -1;
+          d = `M${s.x},${s.y} C${s.x},${s.y + sg * dy} ${ex},${ey - sg * dy} ${ex},${ey}`;
+        } else {
+          // Out into the gap next to the source row, along a free channel past the rows between,
+          // then across the gap next to the target row and into it.
+          const g1 = down ? ra + 1 : ra, g2 = down ? rb : rb + 1;
+          const y1 = spread(`g${g1}`, gapY(g1)), y2 = spread(`g${g2}`, gapY(g2));
+          const lo = Math.min(ra, rb) + 1, hi = Math.max(ra, rb) - 1;
+          const cx = spread(`c${lo}:${hi}:${Math.round(channel(lo, hi, (s.x + ex) / 2))}`, channel(lo, hi, (s.x + ex) / 2));
+          d = orth([[s.x, s.y], [s.x, y1], [cx, y1], [cx, y2], [ex, y2], [ex, ey]]);
+        }
+      } else if (between(Math.min(s.x, ex), Math.max(s.x, ex))) {
+        // A box sits between two boxes of one row: go over it through the gap above the row.
+        const y = spread(`g${ra}`, gapY(ra));
+        const sy = R[e[0]].y, ty = R[e[1]].y - 4;
+        const sx = R[e[0]].x + R[e[0]].w / 2, tx = R[e[1]].x + R[e[1]].w / 2;
+        d = orth([[sx, sy], [sx, y], [tx, y], [tx, ty]]);
       } else {
         const dx = Math.max(30, Math.abs(ex - s.x) / 2), sx = s.side === 'right' ? 1 : -1;
         d = `M${s.x},${s.y} C${s.x + sx * dx},${s.y} ${ex - sx * dx},${ey} ${ex},${ey}`;

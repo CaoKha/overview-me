@@ -1292,16 +1292,99 @@ fn diagram(
             },
         )
         .collect();
+    order_rows(&mut tiers, &edges);
     (
         json!({ "nodes": nodes, "tiers": tiers, "edges": edges }),
         dropped,
     )
 }
 
+/// Orders each row's boxes by where their neighbours sit in the other rows (the barycenter
+/// heuristic), so fewer arrows cross. A row of groups keeps its groups' order.
+fn order_rows(tiers: &mut [Value], edges: &[Value]) {
+    let links: Vec<(&str, &str)> = edges
+        .iter()
+        .filter_map(|e| Some((e[0].as_str()?, e[1].as_str()?)))
+        .collect();
+    let links: Vec<(String, String)> = links
+        .into_iter()
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .collect();
+    // Each box's row and place across it, from 0 to 1.
+    let places = |tiers: &[Value]| {
+        let mut place: HashMap<String, (usize, f64)> = HashMap::new();
+        for (r, tier) in tiers.iter().enumerate() {
+            let ids = tier[0]["ids"].as_array().cloned().unwrap_or_default();
+            let n = ids.len() as f64;
+            for (i, id) in ids.iter().enumerate() {
+                if let Some(id) = id.as_str() {
+                    place.insert(id.to_owned(), (r, (i as f64 + 0.5) / n));
+                }
+            }
+        }
+        place
+    };
+    for sweep in 0..4 {
+        let order: Vec<usize> = if sweep % 2 == 0 {
+            (0..tiers.len()).collect()
+        } else {
+            (0..tiers.len()).rev().collect()
+        };
+        for r in order {
+            let place = places(tiers);
+            let lane = &mut tiers[r][0];
+            if lane.get("groups").is_some() {
+                continue;
+            }
+            let Some(ids) = lane["ids"].as_array_mut() else {
+                continue;
+            };
+            let key = |id: &Value| {
+                let id = id.as_str().unwrap_or_default();
+                let near: Vec<f64> = links
+                    .iter()
+                    .filter_map(|(a, b)| match (a == id, b == id) {
+                        (true, _) => place.get(b),
+                        (_, true) => place.get(a),
+                        _ => None,
+                    })
+                    .filter(|(row, _)| *row != r)
+                    .map(|(_, x)| *x)
+                    .collect();
+                if near.is_empty() {
+                    place.get(id).map_or(0.5, |(_, x)| *x)
+                } else {
+                    near.iter().sum::<f64>() / near.len() as f64
+                }
+            };
+            ids.sort_by(|a, b| key(a).total_cmp(&key(b)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::TempRepo;
+
+    #[test]
+    fn rows_order_boxes_under_their_neighbours() {
+        let mut tiers = vec![
+            json!([{ "name": "a", "ids": ["A", "B", "E"] }]),
+            json!([{ "name": "b", "ids": ["C", "D"] }]),
+        ];
+        let edges = [json!(["A", "D"]), json!(["B", "C"])];
+        order_rows(&mut tiers, &edges);
+        let ids = |r: usize| tiers[r][0]["ids"].clone();
+        // A sits over D and B over C, so neither pair of arrows crosses.
+        let (top, bottom) = (ids(0), ids(1));
+        let at = |row: &Value, id: &str| row.as_array().expect("ids").iter().position(|x| x == id);
+        assert_eq!(
+            at(&top, "A") < at(&top, "B"),
+            at(&bottom, "D") < at(&bottom, "C"),
+            "{top} / {bottom}"
+        );
+    }
 
     const FEE_BASE: &str = "export function fee(x: number) {\n  return x * 2\n}\n\nexport function oldFee(x: number) {\n  return x\n}\n";
     const FEE_HEAD: &str = "export function fee(x: number) {\n  return x * 3\n}\n\nexport function discount(x: number) {\n  return x - 1\n}\n";
