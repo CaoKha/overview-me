@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.32.0](https://github.com/CaoKha/overview-me/compare/v0.31.0...v0.32.0) (2026-11-30)
+
+
+### Features
+
+* **fv:** model-check a PR's concurrency with a code-derived TLA+ skeleton ([#122](https://github.com/CaoKha/overview-me/issues/122)) ([f7da73b](https://github.com/CaoKha/overview-me/commit/f7da73b3c09161a7ea3afc65163ea43aff4b549f))
+
 ## [0.31.0](https://github.com/CaoKha/overview-me/compare/v0.30.0...v0.31.0) (2026-11-28)
 
 
