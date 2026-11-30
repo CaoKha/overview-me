@@ -46,12 +46,14 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    group, and `facts.json` lists each group's candidate processes with every statement id
    (`root#k`), its `path:line`, operation, transaction, lock and whether the PR changed it. Read the
    cited code, then edit the plan so the model is as small as the promises allow:
-   - `processes`: one to three candidate roots; `copies` 2 for the process that can race with
-     itself, 1 otherwise. Swap in a candidate that writes what the promises are about if the draft
+   - `processes`: one to three candidate roots; `copies` 2 for a process that can run twice at
+     once (two requests reaching the same handler, a job whose next run or retry can start before
+     the last one commits), 1 otherwise. The CLI never lets you lower the draft's copies. Swap in a candidate that writes what the promises are about if the draft
      picked a weaker partner.
    - `steps`: statement ids per step, one step per atomic action. The draft already merges what
      the code makes atomic; merge less only if a promise depends on an interleaving inside it.
-   - `dropped`: statement ids that cannot affect the promises, each with a one-line reason.
+   - `dropped`: a map from statement id to a one-line reason, for statements that cannot affect
+     the promises: `"dropped": {"job#3": "reads a config row no modelled process writes"}`.
    - `promises`: the suggested ones that matter for this PR.
 
    Rerun the same `fv extract` command: it validates the plan, prints any problem, and writes the

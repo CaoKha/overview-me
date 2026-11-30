@@ -86,6 +86,9 @@ pub(super) struct Step {
     /// A scoped transaction helper that joined `transaction` (its lock timeout applies).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// In a planned process: the number (`root#n`) of the step's first statement.
+    #[serde(skip)]
+    pub number: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -348,6 +351,7 @@ pub(super) fn scan(
     for body in cte_bodies {
         parts(body, &mut definitions_only);
     }
+    let mut subqueries = BTreeSet::new();
     for query in &queries {
         let mut statement = query.statement.clone();
         if let Some(with) = query.with {
@@ -362,8 +366,37 @@ pub(super) fn scan(
                 definitions_only.insert(id);
             }
         }
+        // A query inside this one's call chain (a subquery in `where` or `select`) runs as
+        // part of this SQL statement.
+        let range = query.final_call.byte_range();
+        for (id, inner) in queries.iter().enumerate() {
+            let inner_range = inner.call.byte_range();
+            if !std::ptr::eq(inner, query)
+                && range.start <= inner_range.start
+                && inner_range.end <= range.end
+                && inner_range != range
+                && !definitions_only.contains(&id)
+                // The smallest enclosing query owns it.
+                && !queries.iter().any(|other| {
+                    let o = other.final_call.byte_range();
+                    !std::ptr::eq(other, query)
+                        && !std::ptr::eq(other, inner)
+                        && range.start <= o.start
+                        && o.end <= range.end
+                        && o != range
+                        && o.start <= inner_range.start
+                        && inner_range.end <= o.end
+                })
+            {
+                let mut part = inner.statement.clone();
+                part.transaction.clone_from(&statement.transaction);
+                statement.parts.push(part);
+                subqueries.insert(id);
+            }
+        }
         syntax.statements.push(statement);
     }
+    definitions_only.extend(subqueries);
     let mut index = 0;
     syntax.statements.retain(|_| {
         let keep = !definitions_only.contains(&index);
@@ -485,6 +518,8 @@ struct ProcessOrder<'a> {
     events: BTreeMap<Symbol, Vec<(usize, Event)>>,
     /// Transactions that run inside the caller's transaction when there is one.
     scoped: BTreeSet<String>,
+    /// Invocations inlined so far: numbers transaction instances.
+    calls: std::cell::Cell<usize>,
 }
 
 enum Event {
@@ -494,37 +529,46 @@ enum Event {
 
 impl ProcessOrder<'_> {
     /// `inherited`: the transaction the caller runs in. `scope`: a scoped helper that joined it.
-    fn inline<'s>(
-        &'s self,
+    fn inline(
+        &self,
         symbol: Symbol,
-        inherited: Option<&'s str>,
-        scope: Option<&'s str>,
+        inherited: Option<&str>,
+        scope: Option<&str>,
         active: &mut BTreeSet<Symbol>,
         steps: &mut Vec<Step>,
     ) {
         if !active.insert(symbol) {
             return;
         }
+        // Each invocation that opens its own transaction opens a new one: `id@n`.
+        let call = self.calls.get();
+        self.calls.set(call + 1);
         // A scoped helper joins the transaction it is called in; else it opens its own.
-        let join = |own: Option<&'s str>| match own {
-            Some(t) if self.scoped.contains(t) && inherited.is_some() => (inherited, Some(t)),
-            Some(t) => (Some(t), scope),
-            None => (inherited, scope),
+        let join = |own: Option<&str>| -> (Option<String>, Option<String>) {
+            match own {
+                Some(t) if self.scoped.contains(t) && inherited.is_some() => {
+                    (inherited.map(str::to_owned), Some(t.to_owned()))
+                }
+                Some(t) => (Some(format!("{t}@{call}")), scope.map(str::to_owned)),
+                None => (inherited.map(str::to_owned), scope.map(str::to_owned)),
+            }
         };
         if let Some(events) = self.events.get(&symbol) {
             for (_, event) in events {
                 match event {
                     Event::Query(statement) => {
-                        let (tx, scope) = join(self.statements[*statement].transaction.as_deref());
+                        let (transaction, scope) =
+                            join(self.statements[*statement].transaction.as_deref());
                         steps.push(Step {
                             statement: *statement,
-                            transaction: tx.map(str::to_owned),
-                            scope: scope.map(str::to_owned),
+                            transaction,
+                            scope,
+                            number: 0,
                         });
                     }
                     Event::Call(callee, transaction) => {
                         let (tx, scope) = join(transaction.as_deref());
-                        self.inline(*callee, tx, scope, active, steps);
+                        self.inline(*callee, tx.as_deref(), scope.as_deref(), active, steps);
                     }
                 }
             }
@@ -550,6 +594,7 @@ pub(super) fn processes(
         statements,
         events: BTreeMap::new(),
         scoped,
+        calls: std::cell::Cell::new(0),
     };
     let mut called = BTreeSet::new();
     let paths: BTreeMap<_, _> = files

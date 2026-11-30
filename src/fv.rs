@@ -433,6 +433,15 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
     for (i, group) in groups.iter_mut().enumerate() {
         group.id = format!("g{}", i + 1);
         group.module = format!("G{}", i + 1);
+        // Two roots with the same name (`run` in two files) get distinct names in plans and specs.
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        for p in group.processes.iter_mut().chain(group.omitted.iter_mut()) {
+            let n = seen.entry(root_of(p)).or_default();
+            *n += 1;
+            if *n > 1 {
+                p.source.cite.symbol = format!("{}_{n}", root_of(p));
+            }
+        }
         let pool: Vec<statement::Process> = group
             .processes
             .iter()
@@ -476,6 +485,9 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
         };
         let mut draft = draft_plan(group, &statements);
         draft.promises = suggested(&group.facts);
+        if times_out(&group.processes, &transactions) {
+            draft.promises.push(TERMINATES.to_owned());
+        }
         let plan = plans
             .iter()
             .find(|p| p.group == group.id)
@@ -495,7 +507,10 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             }
         };
         let facts = facts_of(&merged, &modelled, &group.timestamps);
-        let allowed = suggested(&facts);
+        let mut allowed = suggested(&facts);
+        if times_out(&modelled, &transactions) {
+            allowed.push(TERMINATES.to_owned());
+        }
         for name in &plan.promises {
             if !allowed.contains(name) {
                 problems.push(format!(
@@ -521,6 +536,7 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             timestamps: !group.timestamps.is_empty(),
             kinds: &chosen,
             facts: &facts,
+            terminates: plan.promises.iter().any(|p| p == TERMINATES),
         });
         group.processes = modelled;
         group.statements = merged;
@@ -535,15 +551,30 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
     Ok(groups)
 }
 
+/// The liveness promise the CLI writes itself when a modelled transaction has a lock timeout.
+const TERMINATES: &str = "Terminates";
+
+/// Whether a modelled transaction (or a scoped helper joining one) sets a lock timeout.
+fn times_out(processes: &[statement::Process], transactions: &[statement::Transaction]) -> bool {
+    processes.iter().flat_map(|p| &p.steps).any(|s| {
+        s.transaction.iter().chain(&s.scope).any(|id| {
+            transactions
+                .iter()
+                .any(|t| Some(t.id.as_str()) == id.split('@').next() && !t.timeouts.is_empty())
+        })
+    })
+}
+
 /// A process's name in plans and specs: its root symbol.
 fn root_of(p: &statement::Process) -> String {
     skeleton::ident(p.source.cite.symbol.rsplit('.').next().unwrap_or("proc"))
 }
 
 /// Why a planned step is not one atomic action in the code, if it is not. A step is one
-/// statement, or consecutive statements in one transaction where a locking read comes only
-/// first (its wait starts the step) and a read without a lock comes only last (another
-/// transaction can commit right after it, so writes that use what it read are a later step).
+/// statement, or consecutive statements in one transaction where a locking statement comes only
+/// first (its wait starts the step) and a statement that reads without its own lock comes only
+/// last (another transaction can commit right after it, so writes using what it read are a
+/// later step).
 fn step_problem(
     p: &statement::Process,
     statements: &[statement::Statement],
@@ -559,31 +590,18 @@ fn step_problem(
     if tx.is_none() || step.iter().any(|&k| &p.steps[k].transaction != tx) {
         return Some("it spans more than one transaction".to_owned());
     }
-    let mut locked: BTreeSet<&str> = p.steps[..step[0]]
-        .iter()
-        .filter(|s| &s.transaction == tx)
-        .flat_map(|s| statements[s.statement].all())
-        .filter(|s| s.lock.is_some())
-        .map(|s| s.table.as_str())
-        .collect();
     for (i, &k) in step.iter().enumerate() {
         let st = &statements[p.steps[k].statement];
-        if i > 0 && st.all().any(|x| x.lock.is_some()) {
+        let locking = st.all().any(|x| x.lock.is_some());
+        if i > 0 && locking {
             return Some(format!(
                 "line {} takes a lock after the step's first statement",
                 st.source.cite.line
             ));
         }
-        locked.extend(
-            st.all()
-                .filter(|x| x.lock.is_some())
-                .map(|x| x.table.as_str()),
-        );
-        if i + 1 < step.len()
-            && st
-                .all()
-                .any(|x| x.kind == "read" && !locked.contains(x.table.as_str()))
-        {
+        // A lock covers only the rows it names, so any read without its own lock can see a
+        // commit that lands right after it.
+        if i + 1 < step.len() && !locking && st.all().any(|x| x.kind == "read") {
             return Some(format!(
                 "line {} reads {} without a lock, so it must end its step",
                 st.source.cite.line, st.table
@@ -659,6 +677,29 @@ fn apply_plan(
             .collect()
     };
     let used: Vec<BTreeSet<String>> = plan.processes.iter().map(kept_tables).collect();
+    // Tables some kept statement writes: a read of one of them can gate a kept write.
+    let written: BTreeSet<String> = plan
+        .processes
+        .iter()
+        .filter_map(|planned| {
+            pool.iter()
+                .find(|p| root_of(p) == planned.root)
+                .map(|p| (planned, p))
+        })
+        .flat_map(|(planned, p)| {
+            p.steps
+                .iter()
+                .enumerate()
+                .filter(move |(k, _)| {
+                    !planned
+                        .dropped
+                        .contains_key(&format!("{}#{}", planned.root, k + 1))
+                })
+                .flat_map(|(_, s)| statements[s.statement].all())
+        })
+        .filter(|s| s.kind == "write")
+        .map(|s| s.table.clone())
+        .collect();
     let mut merged = Vec::new();
     let mut processes = Vec::new();
     if !(1..=3).contains(&plan.processes.len()) {
@@ -669,8 +710,11 @@ fn apply_plan(
             errors.push(format!("{} is not a candidate process", planned.root));
             continue;
         };
-        if !(1..=2).contains(&planned.copies) {
-            errors.push(format!("{}: copies must be 1 or 2", planned.root));
+        if !(p.copies..=2).contains(&planned.copies) {
+            errors.push(format!(
+                "{}: copies must be {} to 2 (fewer copies can hide its race with itself)",
+                planned.root, p.copies
+            ));
         }
         let id = |k: usize| format!("{}#{}", planned.root, k + 1);
         let index: BTreeMap<String, usize> = (0..p.steps.len()).map(|k| (id(k), k)).collect();
@@ -716,12 +760,13 @@ fn apply_plan(
                         .enumerate()
                         .any(|(j, t)| j != pi && t.contains(table))
             };
-            if statements[p.steps[k].statement]
-                .all()
-                .any(|x| x.lock.is_some() || (x.kind == "write" && seen_elsewhere(&x.table)))
-            {
+            if statements[p.steps[k].statement].all().any(|x| {
+                x.lock.is_some()
+                    || (x.kind == "write" && seen_elsewhere(&x.table))
+                    || (x.kind == "read" && written.contains(&x.table))
+            }) {
                 errors.push(format!(
-                    "{sid} takes a lock, or writes a table another modelled process uses, so it cannot be dropped"
+                    "{sid} takes a lock, writes a table another modelled process uses, or reads a table a kept statement writes, so it cannot be dropped"
                 ));
             }
         }
@@ -752,6 +797,7 @@ fn apply_plan(
                     statement: merged.len() - 1,
                     transaction: first.transaction.clone(),
                     scope: ks.iter().find_map(|&k| p.steps[k].scope.clone()),
+                    number: ks[0] + 1,
                 }
             })
             .collect();
@@ -907,9 +953,13 @@ fn extract(
     let version = results::version()?;
     let base = git.rev(base)?;
     let head = git.rev(head)?;
-    let old: Option<FvMap> = read_json(&fv_dir(git, &head)?.join("fv-map.json"))
-        .ok()
-        .filter(|_| !fresh);
+    // A map that exists but does not parse is an error, not a reason to redraft every plan.
+    let map_file = fv_dir(git, &head)?.join("fv-map.json");
+    let old: Option<FvMap> = if map_file.exists() && !fresh {
+        Some(read_json::<FvMap>(&map_file)?).filter(|m| m.base == base && m.head == head)
+    } else {
+        None
+    };
     let candidates = build(
         git,
         rules,
@@ -936,7 +986,7 @@ fn extract(
     }
     let map_path = dir.join("fv-map.json");
     let mut map = match read_json::<FvMap>(&map_path) {
-        Ok(map) if !fresh => map,
+        Ok(map) if !fresh && map.base == base && map.head == head => map,
         _ => FvMap {
             base: base.clone(),
             head: head.clone(),
@@ -984,8 +1034,9 @@ fn extract(
         let text = if let Some((prev, changes, facts)) = &previous {
             let mut fills = carried(git, prev, facts, group)?;
             for action in &group.actions {
-                let changed =
-                    (action.cite.line..=action.end).any(|l| changes.changed(&action.cite.path, l));
+                let changed = std::iter::once((&action.cite.path, action.cite.line, action.end))
+                    .chain(action.parts.iter().map(|(p, a, b)| (p, *a, *b)))
+                    .any(|(path, a, b)| (a..=b).any(|l| changes.changed(path, l)));
                 if let Some(body) = fills.get_mut(&action.name)
                     && changed
                     && skeleton::filled(body)
@@ -1164,7 +1215,12 @@ fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec
         // A recheck guard only matters if the effect it guards reads it.
         for guard in group.guards.iter().filter(|g| g.kind == "recheck") {
             let action = guard.name.trim_start_matches("Recheck_");
-            if !fills.get(action).is_some_and(|b| b.contains(&guard.name)) {
+            let code = |body: &String| {
+                body.lines()
+                    .map(|l| l.split("\\*").next().unwrap_or_default())
+                    .any(|l| l.contains(&guard.name))
+            };
+            if !fills.get(action).is_some_and(code) {
                 problems.push(format!(
                     "{spec}: the effect of {action} must use {} for its status condition",
                     guard.name
@@ -1265,19 +1321,27 @@ fn configs(root: &Path, groups: &[Group]) -> Result<Vec<Config>> {
                 },
             });
         }
-        let guards: Vec<&str> = group.guards.iter().map(|g| g.name.as_str()).collect();
-        if !guards.is_empty() {
-            for p in &promises {
-                out.push(Config {
-                    group: group.id.clone(),
-                    module: group.module.clone(),
-                    file: format!("{}.no-guards.{}.cfg", group.module, p.name),
-                    text: cfg(&guards, &[p]),
-                    kind: ConfigKind::Mutation {
-                        promise: p.name.clone(),
-                    },
-                });
+        // A liveness promise is about the timeout: switch timeouts off and keep the locks, or
+        // nothing waits. A safety promise is about the locks and rechecks.
+        for p in &promises {
+            let off: Vec<&str> = group
+                .guards
+                .iter()
+                .filter(|g| (g.kind == "timeout") == p.property)
+                .map(|g| g.name.as_str())
+                .collect();
+            if off.is_empty() {
+                continue;
             }
+            out.push(Config {
+                group: group.id.clone(),
+                module: group.module.clone(),
+                file: format!("{}.no-guards.{}.cfg", group.module, p.name),
+                text: cfg(&off, &[p]),
+                kind: ConfigKind::Mutation {
+                    promise: p.name.clone(),
+                },
+            });
         }
     }
     Ok(out)

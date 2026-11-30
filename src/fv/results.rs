@@ -161,20 +161,34 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
         limit("OVERVIEW_ME_FV_MEMORY_MB", 4096),
     );
     let out_path = dir.join(format!("{}.out", config.file));
-    let mut child = Command::new("everystate")
-        .current_dir(dir)
-        .args([
-            "-json",
-            "-workers",
-            "auto",
-            "-config",
-            &config.file,
-            &format!("{}.tla", config.module),
-        ])
+    let args = ["-json", "-workers", "auto", "-config", &config.file];
+    let spec = format!("{}.tla", config.module);
+    // On Linux the kernel also enforces a cap (virtual memory, twice the resident limit), so a
+    // spike between two polls cannot take the machine's memory.
+    let mut command = if cfg!(target_os = "linux") {
+        let mut c = Command::new("sh");
+        c.arg("-c")
+            .arg(format!(
+                "ulimit -v {}; exec everystate \"$@\"",
+                max_mb * 2 * 1024
+            ))
+            .arg("sh");
+        c
+    } else {
+        Command::new("everystate")
+    };
+    command.current_dir(dir).args(args).arg(&spec);
+    let spawned = command
         .stdout(fs::File::create(&out_path)?)
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(checker_error)?;
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = fs::remove_file(&out_path);
+            return Err(checker_error(e));
+        }
+    };
     let mut stopped = None;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -190,7 +204,7 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
         if let Some(reason) = over {
             let _ = child.kill();
             stopped = Some(format!(
-                "{reason}: shrink the state (fewer rows, smaller domains) or raise OVERVIEW_ME_FV_SECONDS / OVERVIEW_ME_FV_MEMORY_MB"
+                "{reason}: shrink the plan or the state (drop statements, fewer rows, smaller domains)"
             ));
             break child.wait()?;
         }

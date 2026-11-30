@@ -31,6 +31,9 @@ pub(super) struct Action {
     pub cite: Cite,
     /// Last cited line, inclusive.
     pub end: usize,
+    /// The other statements merged into this step: path, first and last line.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<(String, usize, usize)>,
 }
 
 /// A promise the model must state, from the kinds whose facts the group has.
@@ -73,6 +76,8 @@ struct Label {
     name: String,
     kind: LabelKind,
     tx: Option<usize>,
+    /// The step runs inside a scoped helper that sets its own lock timeout.
+    scoped_timeout: bool,
 }
 
 enum LabelKind {
@@ -91,6 +96,8 @@ pub(super) struct Input<'a> {
     pub timestamps: bool,
     pub kinds: &'a [Kind],
     pub facts: &'a [&'static str],
+    /// Write `Terminates` (the plan chose it and a transaction has a lock timeout).
+    pub terminates: bool,
 }
 
 fn hole(out: &mut String, id: &str, hint: &str, indent: &str) {
@@ -102,11 +109,25 @@ pub(super) fn generate(input: &Input) -> Skeleton {
     let mut out = String::new();
     let mut actions = Vec::new();
     let mut guards = Vec::new();
-    let tx_index: BTreeMap<&str, usize> = input
-        .transactions
+    // Transaction instances (`id@n`, one per invocation) and the transaction each instance runs.
+    let instances: BTreeSet<&str> = input
+        .processes
         .iter()
-        .enumerate()
-        .map(|(i, t)| (t.id.as_str(), i))
+        .flat_map(|p| &p.steps)
+        .filter_map(|s| s.transaction.as_deref())
+        .collect();
+    let tx_index: BTreeMap<&str, usize> =
+        instances.iter().enumerate().map(|(i, t)| (*t, i)).collect();
+    let base_of: Vec<usize> = instances
+        .iter()
+        .map(|inst| {
+            let id = inst.split('@').next().unwrap_or(inst);
+            input
+                .transactions
+                .iter()
+                .position(|t| t.id == id)
+                .unwrap_or_default()
+        })
         .collect();
 
     // Labels per process, named after the root symbol and the statement's position.
@@ -131,6 +152,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     name: format!("{}_commit{runs}", names[p]),
                     kind: LabelKind::Commit,
                     tx: open,
+                    scoped_timeout: false,
                 });
             }
             if tx.is_some() && open != tx {
@@ -138,14 +160,33 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     name: format!("{}_begin{}", names[p], runs + 1),
                     kind: LabelKind::Begin,
                     tx,
+                    scoped_timeout: false,
                 });
             }
             open = tx;
             let s = &input.statements[step.statement];
             list.push(Label {
-                name: format!("{}_{}_{}{}", names[p], k + 1, s.operation, ident(&s.table)),
+                // A step that merges statements names its size, so a fill written for another
+                // grouping of the same statements is not carried onto it.
+                name: format!(
+                    "{}_{}_{}{}{}",
+                    names[p],
+                    if step.number > 0 { step.number } else { k + 1 },
+                    s.operation,
+                    ident(&s.table),
+                    match s.parts.len() {
+                        0 => String::new(),
+                        n => format!("_and{n}"),
+                    }
+                ),
                 kind: LabelKind::Statement(step.statement),
                 tx,
+                scoped_timeout: step.scope.as_deref().is_some_and(|id| {
+                    input
+                        .transactions
+                        .iter()
+                        .any(|t| t.id == id && !t.timeouts.is_empty())
+                }),
             });
         }
         if open.is_some() {
@@ -154,6 +195,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                 name: format!("{}_commit{runs}", names[p]),
                 kind: LabelKind::Commit,
                 tx: open,
+                scoped_timeout: false,
             });
         }
         labels.push(list);
@@ -167,7 +209,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             .flat_map(|p| &p.steps)
             .filter(|s| s.transaction.is_some())
             .flat_map(|s| input.statements[s.statement].all())
-            .filter(|s| s.lock.is_some())
+            .filter(|s| s.lock.is_some() || locks_rows(s))
             .map(|s| s.table.clone())
             .collect();
         t.sort_unstable();
@@ -179,6 +221,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             match label.kind {
                 LabelKind::Statement(i) => {
                     let s = &input.statements[i];
+                    let mut read_before = false;
                     for part in s.all() {
                         if let Some(lock) = &part.lock
                             && label.tx.is_some()
@@ -189,7 +232,11 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                                 cite: lock.cite.clone(),
                             });
                         }
-                        if let Some(recheck) = &part.recheck {
+                        // A recheck after a read in the same atomic step sees the state that
+                        // read saw, so switching it off changes nothing: not a guard.
+                        let after_read = read_before;
+                        read_before |= part.kind == "read";
+                        if let Some(recheck) = part.recheck.as_ref().filter(|_| !after_read) {
                             let name = format!("Recheck_{}", label.name);
                             if !guards.iter().any(|g| g.name == name) {
                                 guards.push(Guard {
@@ -214,7 +261,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                                 == label.tx
                         })
                         .flat_map(|s| s.transaction.iter().chain(&s.scope))
-                        .map(String::as_str)
+                        .map(|id| id.split('@').next().unwrap_or(id))
                         .collect();
                     let timeout = input
                         .transactions
@@ -237,33 +284,57 @@ pub(super) fn generate(input: &Input) -> Skeleton {
         }
     }
     let has_timeout = guards.iter().any(|g| g.kind == "timeout");
-    // The table each locking statement waits on.
-    let lock_table: BTreeMap<String, String> = labels
+    // The tables each step locks: a `FOR UPDATE` read (switched by its guard, maybe SKIP
+    // LOCKED), and every UPDATE or DELETE, which locks its rows until commit in Postgres.
+    let acquires: BTreeMap<String, Vec<(String, Option<String>, bool)>> = labels
         .iter()
         .flatten()
-        .filter(|l| {
-            guards
-                .iter()
-                .any(|g| g.kind == "lock" && g.name == format!("Lock_{}", l.name))
-        })
         .filter_map(|l| match l.kind {
-            LabelKind::Statement(i) => {
-                let s = &input.statements[i];
-                Some((
-                    l.name.clone(),
-                    s.all()
-                        .find(|x| x.lock.is_some())
-                        .map_or(s.table.clone(), |x| x.table.clone()),
-                ))
+            LabelKind::Statement(i) if l.tx.is_some() => {
+                let guard = format!("Lock_{}", l.name);
+                let guard = guards.iter().any(|g| g.name == guard).then_some(guard);
+                let mut list: Vec<(String, Option<String>, bool)> = Vec::new();
+                for x in input.statements[i].all() {
+                    let entry = if let Some(lock) = &x.lock {
+                        (x.table.clone(), guard.clone(), lock.skip_locked)
+                    } else if locks_rows(x) {
+                        (x.table.clone(), None, false)
+                    } else {
+                        continue;
+                    };
+                    if !list.iter().any(|(t, _, _)| *t == entry.0) {
+                        list.push(entry);
+                    }
+                }
+                // A step that starts with a guarded `FOR UPDATE` holds its other locks only
+                // because that read serialized it: switching the guard off unlocks the step.
+                if let Some((_, Some(g), _)) = list.first().cloned() {
+                    for entry in &mut list {
+                        entry.1 = Some(g.clone());
+                    }
+                }
+                (!list.is_empty()).then(|| (l.name.clone(), list))
             }
             _ => None,
         })
         .collect();
     let waiting = |label: &str| {
+        let blocked: Vec<String> = acquires[label]
+            .iter()
+            .filter(|(_, _, skip)| !skip)
+            .map(|(t, g, _)| match g {
+                Some(g) => format!("({g} /\\ ~Free({}, p))", quote(t)),
+                None => format!("~Free({}, p)", quote(t)),
+            })
+            .collect();
         format!(
-            "(pc[p] = {} /\\ ~Free({}, p))",
+            "(pc[p] = {} /\\ ({}))",
             quote(label),
-            quote(&lock_table[label])
+            if blocked.is_empty() {
+                "FALSE".to_owned()
+            } else {
+                blocked.join(" \\/ ")
+            }
         )
     };
 
@@ -280,7 +351,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             property: false,
         })
         .collect();
-    if has_timeout {
+    if has_timeout && input.terminates {
         promises.push(Promise {
             name: "Terminates".to_owned(),
             severity: crate::findings::Severity::Low,
@@ -325,12 +396,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
         .collect();
     let _ = writeln!(
         out,
-        "Retries == [n \\in {{{}}} |-> 0] @@ ({})",
-        names
-            .iter()
-            .map(|n| quote(n))
-            .collect::<Vec<_>>()
-            .join(", "),
+        "Retries == {}",
         if retries.is_empty() {
             "<<>>".to_owned()
         } else {
@@ -417,7 +483,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             let mut changed = vec!["pc"];
             match label.kind {
                 LabelKind::Begin => {
-                    let t = &input.transactions[label.tx.unwrap_or_default()];
+                    let t = &input.transactions[base_of[label.tx.unwrap_or_default()]];
                     let _ = writeln!(
                         out,
                         "\\* Begin transaction {}:{}",
@@ -427,6 +493,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         name: label.name.clone(),
                         cite: t.source.cite.clone(),
                         end: t.source.cite.line,
+                        parts: Vec::new(),
                     });
                     if input.timestamps {
                         body.push_str("  /\\ txStart' = [txStart EXCEPT ![p] = clock]\n");
@@ -458,44 +525,51 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     actions.push(Action {
                         name: label.name.clone(),
                         cite: s.source.cite.clone(),
-                        end: s.all().map(|x| x.source.end).max().unwrap_or(s.source.end),
+                        end: s.source.end,
+                        parts: s
+                            .all()
+                            .skip(1)
+                            .map(|x| (x.source.cite.path.clone(), x.source.cite.line, x.source.end))
+                            .collect(),
                     });
-                    let lock = guards
-                        .iter()
-                        .find(|g| g.kind == "lock" && g.name == format!("Lock_{}", label.name));
                     let recheck = guards.iter().find(|g| {
                         g.kind == "recheck" && g.name == format!("Recheck_{}", label.name)
                     });
-                    let skip = s
-                        .all()
-                        .any(|x| x.lock.as_ref().is_some_and(|l| l.skip_locked));
-                    let table = quote(
-                        &s.all()
-                            .find(|x| x.lock.is_some())
-                            .map_or(s.table.clone(), |x| x.table.clone()),
-                    );
                     let mut hint = format!(
                         "the effect of this {} on {} as primed state variables (UNCHANGED for the rest)",
                         s.operation, s.table
                     );
-                    if let Some(g) = lock {
-                        if skip {
-                            let _ = writeln!(
-                                body,
-                                "  /\\ holder' = IF {0} /\\ Free({table}, p) THEN [holder EXCEPT ![{table}] = {{p}}] ELSE holder",
-                                g.name
-                            );
-                            hint.push_str("; SKIP LOCKED: when ~Free(");
-                            hint.push_str(&table);
-                            hint.push_str(", p) the locked rows are not returned");
-                        } else {
-                            let _ = write!(
-                                body,
-                                "  /\\ {0} => Free({table}, p)\n  /\\ holder' = IF {0} THEN [holder EXCEPT ![{table}] = {{p}}] ELSE holder\n",
-                                g.name
-                            );
+                    if let Some(list) = acquires.get(&label.name) {
+                        let mut values = Vec::new();
+                        for (t, g, skip) in list {
+                            let t = quote(t);
+                            match (g, skip) {
+                                (Some(g), true) => {
+                                    values.push(format!(
+                                        "![{t}] = IF {g} /\\ Free({t}, p) THEN {{p}} ELSE @"
+                                    ));
+                                    let _ = write!(
+                                        hint,
+                                        "; SKIP LOCKED: when ~Free({t}, p) the locked rows are not returned"
+                                    );
+                                }
+                                (Some(g), false) => {
+                                    let _ = writeln!(body, "  /\\ {g} => Free({t}, p)");
+                                    values.push(format!("![{t}] = IF {g} THEN {{p}} ELSE @"));
+                                }
+                                (None, _) => {
+                                    let _ = writeln!(body, "  /\\ Free({t}, p)");
+                                    values.push(format!("![{t}] = {{p}}"));
+                                }
+                            }
                         }
+                        let _ = writeln!(
+                            body,
+                            "  /\\ holder' = [holder EXCEPT {}]",
+                            values.join(", ")
+                        );
                         changed.push("holder");
+                        fair.push(label.name.clone());
                     }
                     if let Some(g) = recheck {
                         let _ = write!(
@@ -510,12 +584,9 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     let _ = writeln!(out, "  /\\ {}_effect(p)", label.name);
                     let _ = writeln!(out, "  /\\ pc' = [pc EXCEPT ![p] = {}]", quote(after));
                     let _ = write!(out, "{}", unchanged(&changed));
-                    if lock.is_some() {
-                        fair.push(label.name.clone());
-                    }
                 }
                 LabelKind::Commit => {
-                    let t = &input.transactions[label.tx.unwrap_or_default()];
+                    let t = &input.transactions[base_of[label.tx.unwrap_or_default()]];
                     let _ = writeln!(
                         out,
                         "\\* Commit transaction {}:{}",
@@ -525,6 +596,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         name: label.name.clone(),
                         cite: t.source.cite.clone(),
                         end: t.source.cite.line,
+                        parts: Vec::new(),
                     });
                     let _ = writeln!(out, "{}_effect(p) ==", label.name);
                     hole(
@@ -577,9 +649,16 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                 continue;
             };
             let tx = list[begin].tx;
+            // The transaction's own timeout covers all its waits; a scoped helper's covers only
+            // the steps inside that helper.
+            let own = !input.transactions[base_of[tx.unwrap_or_default()]]
+                .timeouts
+                .is_empty();
             let cases: Vec<String> = list
                 .iter()
-                .filter(|l| l.tx == tx && lock_table.contains_key(&l.name))
+                .filter(|l| {
+                    l.tx == tx && acquires.contains_key(&l.name) && (own || l.scoped_timeout)
+                })
                 .map(|l| waiting(&l.name))
                 .collect();
             if cases.is_empty() {
@@ -594,8 +673,15 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             let _ = writeln!(out, "{name}(p) ==\n  /\\ {}", g.name);
             let _ = writeln!(out, "  /\\ {}", cases.join(" \\/ "));
             let _ = writeln!(out, "  /\\ {undo}(p) /\\ Release(p)");
-            let _ = writeln!(out, "  /\\ pc' = [pc EXCEPT ![p] = \"done\"]");
-            let _ = write!(out, "{}", unchanged(&["pc", "holder"]));
+            let _ = writeln!(
+                out,
+                "  /\\ IF tries[p] < Retries[p[1]] THEN pc' = [pc EXCEPT ![p] = Start[p[1]]] /\\ tries' = [tries EXCEPT ![p] = @ + 1]"
+            );
+            let _ = writeln!(
+                out,
+                "                             ELSE pc' = [pc EXCEPT ![p] = \"done\"] /\\ tries' = tries"
+            );
+            let _ = write!(out, "{}", unchanged(&["pc", "holder", "tries"]));
             next.push(format!("{name}(p)"));
             fair.push(name);
         }
@@ -630,7 +716,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
         "Next == (\\E p \\in Procs: {steps}){}",
         if input.timestamps { " \\/ Tick" } else { "" }
     );
-    let fairness: String = if has_timeout {
+    let fairness: String = if has_timeout && input.terminates {
         fair.iter()
             .map(|f| format!(" /\\ \\A p \\in Procs: WF_vars({f}(p))"))
             .collect()
@@ -662,7 +748,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             let _ = writeln!(out, "{} ==", promise.name);
             hole(&mut out, &promise.name, hint, "  ");
         } else {
-            let waits: Vec<String> = lock_table.keys().map(|l| waiting(l)).collect();
+            let waits: Vec<String> = acquires.keys().map(|l| waiting(l)).collect();
             let _ = writeln!(
                 out,
                 "Waiting(p) == {}",
@@ -784,4 +870,9 @@ pub(super) fn added_promises(fills: &BTreeMap<String, String>) -> Vec<Promise> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// An UPDATE or DELETE: Postgres locks the rows it changes until the transaction ends.
+fn locks_rows(s: &Statement) -> bool {
+    matches!(s.operation.as_str(), "update" | "delete")
 }

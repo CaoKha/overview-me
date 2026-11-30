@@ -278,11 +278,11 @@ pub(super) fn render(
                 .map_or_else(|| "—".to_owned(), |s| format!("{s:.3}"))
         );
     }
-    md.push_str("\n## Assumptions\n\n- Locks are per table: a lock on one row is modelled as blocking every row of that table.\n- A failure rolls back the open transaction; a job with retries restarts from its first step.\n- Postgres resolves lock cycles itself, so only a holder that never commits keeps a waiter waiting.\n");
+    md.push_str("\n## Assumptions\n\n- Locks are per table: a lock on one row is modelled as blocking every row of that table. An UPDATE or DELETE locks its table until commit, and a step takes all its locks when it starts.\n- A failure rolls back the open transaction; a job with retries restarts from its first step.\n- Postgres resolves lock cycles itself, so only a holder that never commits keeps a waiter waiting.\n");
     for a in &map.assumptions {
         let _ = writeln!(md, "- {} {}", a.text, citations([&a.cite]));
     }
-    md.push_str("\n## What was not checked\n\n- Code outside the groups below, interleavings beyond the bounds, and statements the scanner did not recognise.\n");
+    md.push_str("\n## What was not checked\n\n- Code outside the groups below, interleavings beyond the bounds, and statements the scanner did not recognise.\n- Processes in files the PR did not change: a writer there that races with the changed code is not a candidate.\n- A lock timeout inside a savepoint rolls back the whole transaction in the model; in the code only the savepoint rolls back.\n");
     for group in groups {
         for p in &group.omitted {
             let _ = writeln!(
@@ -294,16 +294,12 @@ pub(super) fn render(
             );
         }
     }
-    md.push_str("\n## Rerun\n\n```sh\n");
-    let canonical_root = fs::canonicalize(root)?;
-    for c in configs {
-        let dir = shell_quote(&canonical_root.join(&c.group));
-        let _ = writeln!(
-            md,
-            "(cd {dir} && everystate -json -workers auto -config {} {}.tla)",
-            c.file, c.module
-        );
-    }
+    md.push_str("\n## Rerun\n\nRun the checks again through `fv check`, which caps each run's time and memory (set `OVERVIEW_ME_FV_MEMORY_MB` to at most half the free memory):\n\n```sh\n");
+    let map_path = shell_quote(&fs::canonicalize(root)?.join("fv-map.json"));
+    let _ = writeln!(
+        md,
+        "OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check {map_path}"
+    );
     md.push_str("```\n");
     let report = root.join("report.md");
     let mut out = OpenOptions::new()

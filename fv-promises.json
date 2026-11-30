@@ -25,6 +25,6 @@
     "when": "cutoff",
     "severity": "low",
     "text": "When a run that read rows older than its cutoff finishes, every committed row older than that cutoff has been handled.",
-    "hint": "a formula: for each finished run, every committed row whose timestamp is before the run's cutoff is no longer pending"
+    "hint": "a formula: for each finished run (it committed and did not fail), every committed row whose timestamp is before the run's cutoff is no longer pending"
   }
 ]

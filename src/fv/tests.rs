@@ -84,10 +84,10 @@ StateTypeOK == /\ status \in {"none", "pending", "settled"} /\ createdAt \in 0..
   /\ UNCHANGED <<status, createdAt, staged, balance, settles, cutoff, picked, finished>>"#),
         ("createCharge_undo", r#"  /\ status' = IF visible THEN status ELSE "none"
   /\ UNCHANGED <<createdAt, visible, staged, balance, settles, cutoff, picked, finished>>"#),
-        ("settleJob_1_selectcharges", r#"  /\ cutoff' = [cutoff EXCEPT ![p] = txStart[p]]
+        ("settleJob_1_selectcharges_and2", r#"  /\ cutoff' = [cutoff EXCEPT ![p] = txStart[p]]
   /\ LET pick == visible /\ status = "pending" /\ createdAt < txStart[p] IN
        /\ picked' = [picked EXCEPT ![p] = pick]
-       /\ staged' = [staged EXCEPT ![p] = pick /\ (Recheck_settleJob_1_selectcharges => status = "pending")]
+       /\ staged' = [staged EXCEPT ![p] = pick]
   /\ UNCHANGED <<status, createdAt, visible, balance, settles, finished>>"#),
         ("settleJob_commit1", r#"  /\ IF staged[p] THEN status' = "settled" /\ settles' = settles + 1 /\ balance' = balance + 1
                    ELSE UNCHANGED <<status, settles, balance>>
@@ -155,20 +155,14 @@ fn builds_the_same_skeleton_from_the_changed_processes() {
         "the seed script is skipped"
     );
     let guards: Vec<_> = g.guards.iter().map(|g| g.name.as_str()).collect();
-    assert_eq!(
-        guards,
-        [
-            "Lock_settleJob_1_selectcharges",
-            "Recheck_settleJob_1_selectcharges"
-        ]
-    );
+    assert_eq!(guards, ["Lock_settleJob_1_selectcharges_and2",]);
     let promises: Vec<_> = g.promises.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(
         promises,
         ["SettledAtMostOnce", "BalanceMatchesSettled", "WindowCovers"]
     );
     // The helper-wrapped cutoff counts, and the step order follows the code.
-    assert!(g.skeleton.contains("settleJob_1_selectcharges(p) ==\n  /\\ pc[p] = \"settleJob_1_selectcharges\"\n  /\\ Lock_settleJob_1_selectcharges => Free(\"charges\", p)"));
+    assert!(g.skeleton.contains("settleJob_1_selectcharges_and2(p) ==\n  /\\ pc[p] = \"settleJob_1_selectcharges_and2\"\n  /\\ Lock_settleJob_1_selectcharges_and2 => Free(\"charges\", p)"));
     assert!(
         g.skeleton.contains("\"settleJob\" :> 1"),
         "the cron retry is a bound"
@@ -208,14 +202,41 @@ fn validate_rejects_skeleton_edits_empty_regions_and_unused_rechecks() {
             .iter()
             .any(|p| p.contains("outside the fill regions"))
     );
-    let unused = filled.replace(
-        "(Recheck_settleJob_1_selectcharges => status = \"pending\")",
-        "TRUE",
-    );
+    // A recheck that starts its own step is a guard, and its effect must use it.
+    let mut split = groups[0].plan.clone();
+    split
+        .processes
+        .iter_mut()
+        .find(|p| p.root == "settleJob")
+        .expect("settle job")
+        .steps = vec![
+        vec!["settleJob#1".into()],
+        vec!["settleJob#2".into(), "settleJob#3".into()],
+    ];
+    let split = build(&git, &rules, &map.base, &map.head, &[split]).expect("build");
+    assert!(split[0].problems.is_empty(), "{:?}", split[0].problems);
     assert!(
-        problems(&unused)
+        split[0]
+            .guards
             .iter()
-            .any(|p| p.contains("must use Recheck_settleJob_1_selectcharges"))
+            .any(|g| g.name == "Recheck_settleJob_2_updatecharges_and1")
+    );
+    let mut step_fills = fills();
+    step_fills.insert(
+        "settleJob_2_updatecharges_and1".into(),
+        "  /\\ UNCHANGED StateVars \\* ignores Recheck_settleJob_2_updatecharges_and1\n".into(),
+    );
+    fs::write(
+        root.join(split[0].spec()),
+        skeleton::fill(&split[0].skeleton, &step_fills),
+    )
+    .expect("write");
+    assert!(
+        validate(&git, &root, &split, &map)
+            .expect("validate")
+            .iter()
+            .any(|p| p.contains("must use Recheck_settleJob_2_updatecharges_and1")),
+        "a recheck named only in a comment does not count"
     );
     assert!(
         problems(&filled.replace("settles <= 1", "TRUE"))
