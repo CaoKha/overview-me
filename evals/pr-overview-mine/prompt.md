@@ -1,5 +1,5 @@
 ---
-name: ocr-overview-ocr
+name: pr-overview-mine
 tags: [trigger]
 runs: 3
 max_turns: 3
@@ -7,4 +7,4 @@ timeout_seconds: 120
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Run OpenCodeReview on this branch and put its findings on the overview.
+Give me an overview of my uncommitted changes before I commit.

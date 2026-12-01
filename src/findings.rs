@@ -1,8 +1,8 @@
 //! `overview-me findings`: code-review findings checked against the map's head and placed on the
 //! map's nodes, without an LLM.
 //!
-//! Reads OpenCodeReview JSON (`ocr review --format json`, or the same `comments` written by a
-//! host agent in delegate mode) or SARIF 2.1.0 (OCR, Semgrep, CodeQL, clippy-sarif and others).
+//! Reads review JSON (`comments`, as pr-overview writes it) or SARIF 2.1.0 (Semgrep, CodeQL,
+//! clippy-sarif and others).
 //! A finding whose line is inside a node's sites goes on that node; one outside every site is
 //! kept as "outside this change"; one whose file or lines are not there at head, or whose quoted
 //! code is not at its lines, is rejected. A file reviewed at another commit is refused whole.
@@ -45,7 +45,7 @@ impl Severity {
         }
     }
 
-    /// OCR's words; anything else is low, as OCR does.
+    /// The usual severity words; anything else is low.
     fn parse(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
             "critical" | "blocker" => Self::Critical,
@@ -74,7 +74,7 @@ pub struct FindingsFile {
     pub base: String,
     /// The commit every finding was checked against: the map's head.
     pub head: String,
-    /// The tool that wrote the findings, such as `OpenCodeReview`.
+    /// Who wrote the findings, such as `code-review-and-quality` or `Semgrep`.
     pub source: String,
     /// Most severe first; on a stop before outside the change.
     pub findings: Vec<Finding>,
@@ -190,7 +190,7 @@ fn text(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Reads OCR JSON (an object with `comments`, or a bare list of comments) or SARIF 2.1.0.
+/// Reads review JSON (an object with `comments`, or a bare list of comments) or SARIF 2.1.0.
 fn parse(v: &Value) -> Result<Report> {
     if let Some(runs) = v.get("runs").and_then(Value::as_array) {
         return Ok(parse_sarif(runs));
@@ -205,11 +205,11 @@ fn parse(v: &Value) -> Result<Report> {
                 bail!("the review did not finish (status \"{status}\"): {message}");
             }
             let Some(list) = v.get("comments").and_then(Value::as_array) else {
-                bail!("not OpenCodeReview JSON (no \"comments\") nor SARIF (no \"runs\")");
+                bail!("not review JSON (no \"comments\") nor SARIF (no \"runs\")");
             };
             (list.as_slice(), Some(v))
         }
-        _ => bail!("not OpenCodeReview JSON nor SARIF"),
+        _ => bail!("not review JSON nor SARIF"),
     };
     let mut commits = Vec::new();
     if let Some(top) = top {
@@ -226,7 +226,7 @@ fn parse(v: &Value) -> Result<Report> {
     }
     let source = top
         .and_then(|t| text(&t["source"]))
-        .unwrap_or_else(|| "OpenCodeReview".to_owned());
+        .unwrap_or_else(|| "Code review".to_owned());
     let findings = comments
         .iter()
         .map(|c| Raw {
@@ -720,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_comments_are_placed_on_nodes_outside_or_rejected() {
+    fn review_comments_are_placed_on_nodes_outside_or_rejected() {
         let review = json!({
             "status": "success",
             "comments": [
@@ -767,7 +767,7 @@ mod tests {
                 "/elsewhere/x.rs is not a path inside the repo",
             ]
         );
-        assert_eq!(f.source, "OpenCodeReview");
+        assert_eq!(f.source, "Code review");
     }
 
     #[test]
