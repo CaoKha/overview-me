@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.35.0](https://github.com/CaoKha/overview-me/compare/v0.34.0...v0.35.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **skills:** the ocr-overview skill is gone; pr-overview reviews the change itself.
+
+### Features
+
+* **fv:** a pass holds in the model; advisor reviews fills ([#144](https://github.com/CaoKha/overview-me/issues/144)) ([e6e8c26](https://github.com/CaoKha/overview-me/commit/e6e8c26b38964e1890166fdbddd07e02bbdb7aeb))
+* **fv:** cap each group at 40 regions to fill ([#139](https://github.com/CaoKha/overview-me/issues/139)) ([98113be](https://github.com/CaoKha/overview-me/commit/98113be98cc40f6cb249bf48c3c073c5e4607c58))
+* **fv:** fv check and fv render take --group ([#138](https://github.com/CaoKha/overview-me/issues/138)) ([4efdd3d](https://github.com/CaoKha/overview-me/commit/4efdd3dffdd9fa63961eb6a8534a124615767958))
+* **fv:** write a replay schedule per violation ([#132](https://github.com/CaoKha/overview-me/issues/132)) ([6c07d40](https://github.com/CaoKha/overview-me/commit/6c07d409ecde888d22f268113cc50b63c41bc114))
+* **skills:** fewer skills; pr-overview maps uncommitted work and ends with a review ([#145](https://github.com/CaoKha/overview-me/issues/145)) ([a4d86d0](https://github.com/CaoKha/overview-me/commit/a4d86d0387d9bb5b164099c0026c339c5baf54bb))
+
+
+### Performance
+
+* faster flow, extract, validate and render ([#142](https://github.com/CaoKha/overview-me/issues/142)) ([a57f444](https://github.com/CaoKha/overview-me/commit/a57f444fc0ae6c00da8e050e35a2d9cccddf489a))
+
+
+### Refactoring
+
+* share helpers, type fv kinds, drop dead code ([#143](https://github.com/CaoKha/overview-me/issues/143)) ([6ee2c85](https://github.com/CaoKha/overview-me/commit/6ee2c854e3cd1b880a43d02d3ac5419f6a430510))
+
+
+### Documentation
+
+* **skills:** skills run only when the user names them ([#146](https://github.com/CaoKha/overview-me/issues/146)) ([978092c](https://github.com/CaoKha/overview-me/commit/978092ca44212e08fb369fe0caad23c0cf9df5c1))
+
+
+### Tests
+
+* **fv:** cap tests pass --group's empty groups ([#141](https://github.com/CaoKha/overview-me/issues/141)) ([8c196eb](https://github.com/CaoKha/overview-me/commit/8c196eb04eead1d5e0d7cf16acb96561cff3d069))
+
 ## [0.34.0](https://github.com/CaoKha/overview-me/compare/v0.33.0...v0.34.0) (2026-12-01)
 
 
