@@ -1,6 +1,8 @@
 // Reader preference for the color palette: every `:root[data-palette="<name>"]` rule on the page
-// (assets/themes/ and `overview-me page --theme`) is a choice; Default is tokens.css alone.
+// (assets/themes/ and `overview-me page --theme`) is a choice; Plain is tokens.css alone.
+// A reader who never chose gets Catppuccin Macchiato.
 const paletteKey = 'overview-me:palette';
+const defaultPalette = 'catppuccin-macchiato';
 const palettes = new Set();
 const findPalettes = (rules) => {
   for (const rule of rules) {
@@ -15,12 +17,14 @@ const setPalette = (name) => {
   if (palettes.has(name)) document.documentElement.dataset.palette = name;
   else delete document.documentElement.dataset.palette;
 };
-try { setPalette(localStorage.getItem(paletteKey)); } catch {}
+let savedPalette = null;
+try { savedPalette = localStorage.getItem(paletteKey); } catch {}
+setPalette(savedPalette ?? defaultPalette);
 if (palettes.size) {
   const picker = el('select', 'palette');
   picker.setAttribute('aria-label', 'Color palette');
   for (const name of ['', ...palettes]) {
-    const option = el('option', null, name ? name.replace(/(^|-)(.)/g, (_, dash, c) => (dash && ' ') + c.toUpperCase()) : 'Default');
+    const option = el('option', null, name ? name.replace(/(^|-)(.)/g, (_, dash, c) => (dash && ' ') + c.toUpperCase()) : 'Plain');
     option.value = name;
     picker.append(option);
   }

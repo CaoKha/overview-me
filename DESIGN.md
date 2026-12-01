@@ -43,7 +43,7 @@ A palette is one rule that overrides any of the color tokens:
 }
 ```
 
-Tokens it leaves out keep their Default value.
+Tokens it leaves out keep their value from `tokens.css`.
 
 - Built-in palettes live in `assets/themes/` and are listed in `STYLE` in `src/page.rs`.
   Each pairs a light variant with a dark one:
@@ -59,6 +59,7 @@ Tokens it leaves out keep their Default value.
   | `solarized` | Solarized light | Solarized dark |
 - Add your own with `overview-me page <file.md> --theme ocean.css` (repeatable).
   The file is inlined into the page. A file holding `</style` is refused.
-- The picker in the page header lists Default plus every `data-palette` name in
+- A page opens in `catppuccin-macchiato` until the reader picks another palette.
+- The picker in the page header lists Plain (`tokens.css` alone) plus every `data-palette` name in
   the page's styles, with dashes shown as spaces (`rose-pine-moon` reads Rose Pine Moon). It saves the reader's choice in `localStorage`
   (`overview-me:palette`).
