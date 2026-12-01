@@ -689,7 +689,7 @@ pub(super) fn render(
     }
 
     // Mutations: guards switched off, and whether a promise caught it.
-    md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail: a safety promise loses the locks and rechecks, `Terminates` loses the lock timeouts. A model whose mutations all pass ignores its guards: a model error.\n\n");
+    md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail: a safety promise loses the locks and rechecks, `Terminates` loses the lock timeouts. When no mutation of a model breaks its promise, nothing shows its guards matter, and its passes have no verdict.\n\n");
     for group in groups {
         // Two steps can share one lock or timeout site: list each site once.
         let mut sites: Vec<(&str, &str, usize)> = group
@@ -744,7 +744,7 @@ pub(super) fn render(
     for group in &ignored {
         let _ = writeln!(
             md,
-            "\n**No verdict for {group}'s passes:** no guards-off run produced a valid violation, so nothing shows its guards matter. The table above gives each guards-off run's result: one that held means the effects ignore the guards; for one without a verdict, see why it has none."
+            "\n**No verdict for {group}'s passes:** no guards-off run produced a valid violation, so nothing shows its guards matter. The table above gives each guards-off run's result: one that held means its promise still held with those guards off; for one without a verdict, see why it has none."
         );
     }
     // Runs stopped at a limit have no verdict yet; the other invalid runs are model errors.
