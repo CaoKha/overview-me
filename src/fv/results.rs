@@ -217,7 +217,9 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
         limit("OVERVIEW_ME_FV_SECONDS", 120),
         limit("OVERVIEW_ME_FV_MEMORY_MB", 4096),
     );
-    let out_path = dir.join(format!("{}.out", config.file));
+    // Per run: two checks of one model at once must not share an output file.
+    let out_name = format!(".{}.{}.out", config.file, std::process::id());
+    let out_path = dir.join(&out_name);
     let args = ["-json", "-workers", "auto", "-config", &config.file];
     let spec = format!("{}.tla", config.module);
     // Resident memory is polled: everystate reserves gigabytes of address space at start, so
@@ -227,7 +229,7 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
     let (mut child, pid) = supervised(
         dir,
         // Relative: the supervisor runs in `dir`.
-        Path::new(&format!("{}.out", config.file)),
+        Path::new(&out_name),
         "everystate",
         &all,
     )?;
@@ -296,40 +298,6 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
 }
 
 /// With `partial`, only some groups' configs are given: the others keep their recorded results.
-/// Held while results are written, so concurrent checks of different groups merge.
-struct ResultsLock(std::path::PathBuf);
-
-impl ResultsLock {
-    fn take(root: &Path) -> Result<Self> {
-        let path = root.join(".results.lock");
-        let start = Instant::now();
-        loop {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(_) => return Ok(Self(path)),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    ensure!(
-                        start.elapsed().as_secs() < 30,
-                        "{} is held: another fv check is writing results, or one was interrupted (then delete the file)",
-                        path.display()
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                Err(e) => return Err(e.into()),
-            }
-        }
-    }
-}
-
-impl Drop for ResultsLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 pub(super) fn check(git: &Git, root: &Path, configs: &[Config], partial: bool) -> Result<bool> {
     let version = version()?;
     let file = root.join("results.json");
@@ -393,11 +361,21 @@ pub(super) fn check(git: &Git, root: &Path, configs: &[Config], partial: bool) -
     }
     // Another `fv check --group` may have written meanwhile: under a lock, start from the latest
     // files and replace only this run's configs.
-    let _lock = ResultsLock::take(root)?;
+    let _lock = super::lock_file(&root.join(".results.lock"), true)?;
     if partial {
         let given: BTreeSet<String> = configs.iter().map(Config::key).collect();
-        let latest: Results = read_json(&file).unwrap_or_default();
-        let latest_timings: Timings = read_json(&timing_file).unwrap_or_default();
+        // Only a missing file is an empty cache: an unreadable one is an error, not a reason
+        // to drop the other groups' verdicts.
+        let latest: Results = if file.exists() {
+            read_json(&file)?
+        } else {
+            Results::new()
+        };
+        let latest_timings: Timings = if timing_file.exists() {
+            read_json(&timing_file)?
+        } else {
+            Timings::new()
+        };
         for (k, v) in latest.into_iter().filter(|(k, _)| !given.contains(k)) {
             results.entry(k).or_insert(v);
         }

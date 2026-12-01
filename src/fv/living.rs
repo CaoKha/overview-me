@@ -133,6 +133,38 @@ fn stage(path: &Path, contents: &[u8]) -> Result<PathBuf> {
     unreachable!()
 }
 
+/// Copies everything under `from` into `to` except the top-level names in `skip`: nested folders
+/// and symlinks (as links, never followed) included. Anything else it cannot keep stops the
+/// adopt before the old model is touched.
+fn copy_tree(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if skip.iter().any(|s| name.to_string_lossy() == *s) {
+            continue;
+        }
+        let (src, dst) = (entry.path(), to.join(&name));
+        let kind = fs::symlink_metadata(&src)?.file_type();
+        if kind.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&src)?, &dst)?;
+            #[cfg(not(unix))]
+            anyhow::bail!("{}: cannot keep a symlink here", src.display());
+        } else if kind.is_dir() {
+            fs::create_dir_all(&dst)?;
+            copy_tree(&src, &dst, &[])?;
+        } else if kind.is_file() {
+            fs::copy(&src, &dst)?;
+        } else {
+            anyhow::bail!(
+                "{}: cannot keep this file; move it out of the model folder",
+                src.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Finishes or undoes a swap an interrupted adopt left behind: a complete old generation is put
 /// back if the folder is missing, and leftovers go.
 fn recover(fv_root: &Path, name: &str) -> Result<()> {
@@ -152,32 +184,6 @@ fn recover(fv_root: &Path, name: &str) -> Result<()> {
         fs::remove_dir_all(&next)?;
     }
     Ok(())
-}
-
-/// Held while a model is written, so two adopts of one model never interleave.
-struct Lock(PathBuf);
-
-impl Lock {
-    fn take(fv_root: &Path, name: &str) -> Result<Self> {
-        let path = fv_root.join(format!(".{name}.lock"));
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .with_context(|| {
-                format!(
-                    "{} exists: another fv adopt is writing this model, or one was interrupted (then delete the file)",
-                    path.display()
-                )
-            })?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }
 
 pub(super) struct Adopt<'a> {
@@ -275,7 +281,9 @@ pub(super) fn adopt(
     fs::create_dir_all(&fv_root)?;
     // Held from before the model is read until the new one is in place, so two adopts of one
     // model never both start from the same old state.
-    let _lock = Lock::take(&fv_root, args.name)?;
+    let locks = git.store()?.join("locks");
+    fs::create_dir_all(&locks)?;
+    let _lock = super::lock_file(&locks.join(format!("adopt-{}.lock", args.name)), false)?;
     recover(&fv_root, args.name)?;
     let dir = fv_root.join(args.name);
     let model_path = dir.join("model.json");
@@ -425,15 +433,7 @@ pub(super) fn adopt(
     let next = fv_root.join(format!(".{}.next", args.name));
     fs::create_dir_all(&next)?;
     if dir.is_dir() {
-        for entry in fs::read_dir(&dir)?.flatten() {
-            let name = entry.file_name();
-            if name == "model.json" || name.to_string_lossy() == spec_name {
-                continue;
-            }
-            if entry.file_type()?.is_file() {
-                fs::copy(entry.path(), next.join(&name))?;
-            }
-        }
+        copy_tree(&dir, &next, &["model.json", spec_name.as_str()])?;
     }
     let staged_spec = stage(&next.join(&spec_name), spec.as_bytes())?;
     fs::rename(&staged_spec, next.join(&spec_name))?;

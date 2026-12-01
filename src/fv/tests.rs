@@ -747,4 +747,13 @@ fn adopt_keeps_a_checked_group_in_the_repo() {
         dir.join("Notes.tla").exists(),
         "adopt writes only its own files"
     );
+    // An adopt killed mid-swap left the old folder aside and its lock file behind: the next
+    // adopt is not blocked, puts the model back and updates it.
+    let aside = repo.path().join("fv/.charge-settlement.prev");
+    fs::rename(&dir, &aside).expect("interrupt");
+    assert!(
+        adopt(true, &[], &[]).expect("recover"),
+        "recovery through adopt"
+    );
+    assert!(dir.join("model.json").exists() && !aside.exists());
 }

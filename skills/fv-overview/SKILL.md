@@ -135,7 +135,8 @@ and `<root>/references/fv-promises.md` for the promise kinds.
      (a barrier, a second connection that waits, an advisory lock) wherever the trace switches
      process. Then check the promise.
    - Record each run in the map's `replays` with the trace id `fv render` printed, one entry per
-     trace, then rerun `fv render --fresh`. A replay of an older trace is ignored.
+     trace, then rerun `fv render --fresh` (with the same `--group` flags if you used any). A
+     replay of an older trace is ignored.
      `{"group": "g1", "promise": "WindowCovers", "trace": "3f9c2a7b1d04", "reproduced": true, "test": "test/cutoff.test.ts:12", "command": "npm test -- cutoff"}`
    - `reproduced: false` means the code did not follow the trace: the model is wrong, and the
      report lists it as a model error. Find the step where the code diverged, fix that fill, and

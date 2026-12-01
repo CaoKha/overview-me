@@ -1022,10 +1022,37 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&data).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// Writes JSON through a temporary file and a rename, so a reader never sees half a file and an
+/// interrupted write leaves the old one.
 fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(&serde_json::to_value(data)?)?;
     bytes.push(b'\n');
-    fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+}
+
+/// An exclusive lock on `path` that the operating system releases when the process ends, even
+/// when it is killed. `wait` waits for it; otherwise a held lock is an error.
+fn lock_file(path: &Path, wait: bool) -> Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    if wait {
+        file.lock()
+            .with_context(|| format!("locking {}", path.display()))?;
+    } else {
+        file.try_lock()
+            .map_err(|_| anyhow::anyhow!("{} is held: another run is writing", path.display()))?;
+    }
+    Ok(file)
 }
 
 fn shell_quote(path: &Path) -> String {
@@ -1100,7 +1127,19 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
             return results::check(git, root, &configs(root, &groups)?, !only.is_empty());
         }
         Command::Render { fresh, .. } => {
-            report::render(git, root, &groups, &configs(root, &groups)?, &map, *fresh)?;
+            let only: Vec<String> = match &command {
+                Command::Render { groups: only, .. } => only.clone(),
+                _ => Vec::new(),
+            };
+            report::render(
+                git,
+                root,
+                &groups,
+                &configs(root, &groups)?,
+                &map,
+                *fresh,
+                &only,
+            )?;
         }
         Command::Adopt {
             name,
