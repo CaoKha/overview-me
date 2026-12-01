@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.34.0](https://github.com/CaoKha/overview-me/compare/v0.33.0...v0.34.0) (2026-12-01)
+
+
+### Features
+
+* **page:** open pages in Catppuccin Macchiato by default ([#130](https://github.com/CaoKha/overview-me/issues/130)) ([25ab00b](https://github.com/CaoKha/overview-me/commit/25ab00b0845bc1f52452132fa33739c51820e433))
+
+
+### Bug Fixes
+
+* **fv:** advice by limit kind, precise guard-coverage wording ([#128](https://github.com/CaoKha/overview-me/issues/128)) ([cda9a5c](https://github.com/CaoKha/overview-me/commit/cda9a5cd111fb8fa3e9b56c75e277bf733984f0d))
+
+
+### Documentation
+
+* **skills:** restore triggers the short descriptions dropped ([#129](https://github.com/CaoKha/overview-me/issues/129)) ([31321ff](https://github.com/CaoKha/overview-me/commit/31321ff8a9b3fe79ed96423dcfd79119ab8321ac))
+
 ## [0.33.0](https://github.com/CaoKha/overview-me/compare/v0.32.0...v0.33.0) (2026-11-30)
 
 
