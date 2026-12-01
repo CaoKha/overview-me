@@ -560,14 +560,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                             .collect::<Vec<_>>()
                             .join(", "),
                         kind: ActionKind::Step,
-                        waits: s
-                            .all()
-                            .enumerate()
-                            .filter(|(_, x)| {
-                                x.lock.as_ref().is_some_and(|l| !l.skip_locked) || locks_rows(x)
-                            })
-                            .map(|(i, x)| (i, x.table.clone()))
-                            .collect(),
+                        waits: waits_of(s, label.tx.is_some()),
                     });
                     let recheck = guards.iter().find(|g| {
                         g.kind == "recheck" && g.name == format!("Recheck_{}", label.name)
@@ -913,6 +906,27 @@ pub(super) fn added_promises(fills: &BTreeMap<String, String>) -> Vec<Promise> {
 }
 
 /// An UPDATE or DELETE: Postgres locks the rows it changes until the transaction ends.
+/// The statements of a step that wait while another process holds their table, by place and
+/// table. The same rules as the model's lock acquisitions: only inside a transaction, the first
+/// statement per table decides, and a SKIP LOCKED read never waits (so its table never does).
+fn waits_of(s: &Statement, in_tx: bool) -> Vec<(usize, String)> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    if !in_tx {
+        return out;
+    }
+    for (i, x) in s.all().enumerate() {
+        let takes = x.lock.is_some() || locks_rows(x);
+        if !takes || !seen.insert(x.table.clone()) {
+            continue;
+        }
+        if !x.lock.as_ref().is_some_and(|l| l.skip_locked) {
+            out.push((i, x.table.clone()));
+        }
+    }
+    out
+}
+
 fn locks_rows(s: &Statement) -> bool {
     matches!(s.operation.as_str(), "update" | "delete")
 }

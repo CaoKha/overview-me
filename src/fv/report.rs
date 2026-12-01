@@ -835,6 +835,17 @@ pub(super) fn render(
         "OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check {map_path}"
     );
     md.push_str("```\n");
+    // A group folder must be a real folder: a symlink would send schedules into another run.
+    for (path, _) in schedules.values() {
+        if let Some(dir) = path.parent()
+            && fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir())
+        {
+            anyhow::bail!(
+                "{} is not a folder: refusing to write its schedules",
+                dir.display()
+            );
+        }
+    }
     let report = root.join("report.md");
     let mut out = OpenOptions::new()
         .write(true)
