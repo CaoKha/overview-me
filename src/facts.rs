@@ -1,6 +1,7 @@
 //! Deterministic facts about `base...head`: changed hunks outside tests, split at symbol boundaries.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -58,7 +59,7 @@ pub struct ChangedFile {
     pub path: String,
     /// Path at the base: differs from `path` for a moved file.
     pub old_path: String,
-    pub parsed: Option<Parsed>,
+    pub parsed: Option<Rc<Parsed>>,
 }
 
 #[derive(Debug, Default)]
@@ -648,7 +649,7 @@ pub(crate) fn changes_in_with(
         out.files.push(ChangedFile {
             path: f.path,
             old_path: f.old_path,
-            parsed,
+            parsed: parsed.map(Rc::new),
         });
     }
     Ok(out)
@@ -730,59 +731,50 @@ pub fn test_declarations(git: &Git, head: &str, changes: &Changes) -> Result<Vec
     Ok(out)
 }
 
-/// Exported identifiers that a changed test file references at `head` (`git grep -w`).
-///
-/// # Errors
-/// When git grep fails for a reason other than "no match".
+/// Exported identifiers referenced as whole words in changed test files at `head`.
 pub fn tested_names(
     git: &Git,
     head: &str,
     test_files: &[String],
     names: &HashSet<&str>,
-) -> Result<HashSet<String>> {
-    let mut found = HashSet::new();
-    if test_files.is_empty() {
-        return Ok(found);
+) -> HashSet<String> {
+    if test_files.is_empty() || names.is_empty() {
+        return HashSet::new();
     }
-    // Thousands of individual greps spend minutes starting git and rescanning the same tests.
-    // Read their blobs once, then use the same literal whole-word boundaries.
-    if names.len() > crate::extract::LARGE_THRESHOLD {
-        let mut lines = String::new();
-        for file in test_files {
-            if let Some(source) = git.show(head, file) {
-                lines.push_str(&source);
-                lines.push('\n');
+    let mut lines = String::new();
+    for file in test_files {
+        if let Some(source) = git.show(head, file) {
+            lines.push_str(&source);
+            lines.push('\n');
+        }
+    }
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let contains_word = |pattern: &str| {
+        let Some(first) = pattern.chars().next() else {
+            return false;
+        };
+        let mut offset = 0;
+        while let Some(found) = lines[offset..].find(pattern) {
+            let start = offset + found;
+            if !lines[..start].chars().next_back().is_some_and(word)
+                && !lines[start + pattern.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(word)
+            {
+                return true;
             }
+            // A rejected match can overlap the next one.
+            offset = start + first.len_utf8();
         }
-        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        for name in names {
-            if lines.match_indices(name).any(|(i, _)| {
-                !lines[..i].chars().next_back().is_some_and(word)
-                    && !lines[i + name.len()..].chars().next().is_some_and(word)
-            }) {
-                found.insert((*name).to_owned());
-            }
-        }
-        return Ok(found);
-    }
-    for name in names {
-        let mut args = vec![
-            "grep",
-            "-q",
-            "-w",
-            "-F",
-            "-e",
-            name,
-            "--end-of-options",
-            head,
-            "--",
-        ];
-        args.extend(test_files.iter().map(String::as_str));
-        if git.check(&args)? {
-            found.insert((*name).to_owned());
-        }
-    }
-    Ok(found)
+        false
+    };
+    names
+        .iter()
+        // Git treats newlines in a pattern as separators.
+        .filter(|name| name.split('\n').any(contains_word))
+        .map(|&name| name.to_owned())
+        .collect()
 }
 
 #[cfg(test)]
@@ -843,47 +835,43 @@ mod tests {
     }
 
     #[test]
-    fn large_test_name_search_matches_individual_git_greps() {
-        let repo = crate::testutil::TempRepo::new("large-tested-names");
+    fn tested_names_match_literal_whole_words() {
+        let repo = crate::testutil::TempRepo::new("tested-names");
         repo.write(
             "a.test.ts",
-            "test('names', () => { fee(); fee$(); $fee(); fee_extra(); éascii(); asciié(); });\n",
+            "test('names', () => (fee(), fee$(), $fee(), fee_extra(), éascii(), asciié(), x$$$()));\nconst values = [\n  b,\n];\n",
         );
         let head = repo.commit("test");
         let git = Git::new(repo.path());
-        let mut names: HashSet<String> = (0..=crate::extract::LARGE_THRESHOLD)
-            .map(|i| format!("unused{i}"))
-            .collect();
-        names.extend(
-            [
-                "fee",
-                "fee$",
-                "$fee",
-                "fee_extra",
-                "extra",
-                "unused",
-                "ascii",
-            ]
-            .map(String::from),
-        );
-        let refs: HashSet<&str> = names.iter().map(String::as_str).collect();
-        let files = vec!["a.test.ts".to_owned()];
-        let batched = tested_names(&git, &head, &files, &refs).expect("batched");
-        let mut individual = HashSet::new();
-        for name in [
+        let names = HashSet::from([
             "fee",
             "fee$",
             "$fee",
             "fee_extra",
+            "fee_ex",
             "extra",
             "unused",
             "ascii",
-        ] {
-            individual.extend(
-                tested_names(&git, &head, &files, &HashSet::from([name])).expect("individual"),
-            );
-        }
-        assert_eq!(batched, individual);
+            "$$",
+            "{\n  a,\n}",
+            "{\n  b,\n}",
+            "",
+        ]);
+        assert_eq!(
+            tested_names(&git, &head, &["a.test.ts".to_owned()], &names),
+            HashSet::from(
+                [
+                    "fee",
+                    "fee$",
+                    "$fee",
+                    "fee_extra",
+                    "ascii",
+                    "$$",
+                    "{\n  b,\n}",
+                ]
+                .map(String::from)
+            ),
+        );
     }
 
     #[test]

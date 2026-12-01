@@ -21,7 +21,7 @@ use crate::scope::{Scope, under};
 use crate::symbols::{self, Symbol};
 
 /// Folder drafts start above this many symbol, deletion and move nodes.
-pub const LARGE_THRESHOLD: usize = 300;
+const LARGE_THRESHOLD: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum GroupBy {
@@ -671,7 +671,7 @@ pub fn run(
     }
 
     let exported = changes.exported();
-    let tested = facts::tested_names(git, &head, &changes.test_files, &exported)?;
+    let tested = facts::tested_names(git, &head, &changes.test_files, &exported);
     for d in &mut drafts {
         d.node.touched_by_test = d.units.iter().any(|u| u.tested(&tested));
     }
@@ -706,12 +706,13 @@ pub fn run(
     }
     let grouped = options.group_by == Some(GroupBy::Dir)
         || (options.group_by.is_none() && nodes.len() > LARGE_THRESHOLD);
-    let edges = call_edges(
-        &changes,
-        &drafts,
-        &Scope::load(git, &head)?,
-        grouped.then_some(options),
-    );
+    let scope = Scope::load(git, &head)?;
+    for f in &changes.files {
+        if let Some(parsed) = &f.parsed {
+            scope.remember_parsed(&f.path, parsed.clone());
+        }
+    }
+    let edges = call_edges(&changes, &drafts, &scope, grouped.then_some(options));
     let (nodes, edges) = if grouped {
         group_folders(nodes, edges, options, &changes.lanes)
     } else {

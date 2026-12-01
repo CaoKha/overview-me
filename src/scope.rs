@@ -121,13 +121,12 @@ impl<'a> Scope<'a> {
             .collect();
         // Sorted: when two manifests share a name, the first one wins every run.
         paths.sort_unstable();
-        let texts = git.read_files(rev, &paths)?;
         let manifests: Vec<(String, String)> = paths
-            .iter()
-            .zip(texts)
-            .filter_map(|(path, text)| {
+            .into_iter()
+            .filter_map(|path| {
                 let dir = path.strip_suffix("package.json").unwrap_or_default();
-                Some((dir.trim_end_matches('/').to_owned(), text?))
+                let text = git.show(rev, path)?;
+                Some((dir.trim_end_matches('/').to_owned(), text))
             })
             .collect();
         let rev = rev.to_owned();

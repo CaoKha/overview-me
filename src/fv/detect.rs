@@ -292,13 +292,7 @@ pub(super) fn scan(
         .filter_map(|f| {
             let parsed = f.parsed?;
             let syntax = syntaxes.remove(&f.path)?;
-            Some((
-                f.path,
-                File {
-                    parsed: Rc::new(parsed),
-                    syntax,
-                },
-            ))
+            Some((f.path, File { parsed, syntax }))
         })
         .collect();
     let tables: BTreeSet<_> = files
@@ -308,7 +302,7 @@ pub(super) fn scan(
         .map(|s| s.table.clone())
         .collect();
     if !tables.is_empty() {
-        let definitions = git.run_or_empty(&[
+        let mut args = vec![
             "grep",
             "-I",
             "-z",
@@ -317,7 +311,9 @@ pub(super) fn scan(
             &patterns.table_prefix,
             head,
             "--",
-        ])?;
+        ];
+        args.extend(symbols::code_globs().filter(|glob| symbols::tracks_imports(glob)));
+        let definitions = git.run_or_empty(&args)?;
         let mut matches = definitions.as_str();
         let mut paths = BTreeSet::new();
         // With -z, git separates the filename from the matched line with a NUL.
