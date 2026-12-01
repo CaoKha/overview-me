@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.0](https://github.com/CaoKha/overview-me/compare/v0.36.0...v0.37.0) (2026-12-01)
+
+
+### Features
+
+* **page:** code panels show the file name, with the full path in a tooltip ([#150](https://github.com/CaoKha/overview-me/issues/150)) ([39f060f](https://github.com/CaoKha/overview-me/commit/39f060f2c847dc0fa1b9af3063c1620091e4d6f8))
+
 ## [0.36.0](https://github.com/CaoKha/overview-me/compare/v0.35.0...v0.36.0) (2026-12-01)
 
 
