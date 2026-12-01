@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::facts::{self, Changes};
 use crate::git::Git;
-use crate::map::{ChangeMap, MAX_AT, Node};
+use crate::map::{ChangeMap, Node, push_at, read_json, write_json_pretty};
 use crate::rules::{LANE_MAX, MAX_LANES, Rules};
 use crate::scope::Scope;
 use crate::symbols::{self, Ident, Parsed, Symbol};
@@ -118,10 +118,7 @@ struct Graph {
 impl Graph {
     fn add(&mut self, from: String, to: String, path: &str, line: usize) {
         let at = self.at.entry((from.clone(), to.clone())).or_default();
-        let site = format!("{path}:{line}");
-        if at.len() < MAX_AT && !at.contains(&site) {
-            at.push(site);
-        }
+        push_at(at, format!("{path}:{line}"));
         self.edges.insert((from, to));
     }
 }
@@ -142,12 +139,9 @@ pub fn run(
     map_path: &Path,
     out: Option<PathBuf>,
 ) -> Result<(PathBuf, ChangeMap, FlowFile)> {
-    let text = std::fs::read_to_string(map_path)
-        .with_context(|| format!("reading {}", map_path.display()))?;
-    let map: ChangeMap =
-        serde_json::from_str(&text).with_context(|| format!("parsing {}", map_path.display()))?;
+    let map: ChangeMap = read_json(map_path)?;
     for (name, sha) in [("base", &map.base), ("head", &map.head)] {
-        if !crate::validate::is_sha(sha) || git.rev(sha).ok().as_ref() != Some(sha) {
+        if !crate::validate::is_commit(git, sha) {
             bail!("{name} must be the full sha of a commit, got {sha:?}");
         }
     }
@@ -164,12 +158,9 @@ pub(crate) fn write(
     mut flow: FlowFile,
 ) -> Result<(PathBuf, FlowFile)> {
     let out = out.unwrap_or_else(|| map_path.with_file_name(format!("{head}.flow.json")));
-    let previous: Option<Value> = std::fs::read_to_string(&out)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok());
+    let previous: Option<Value> = read_json(&out).ok();
     let kept = previous.map_or(0, |p| keep_edits(&mut flow, &p));
-    std::fs::write(&out, serde_json::to_string_pretty(&flow)? + "\n")
-        .with_context(|| format!("writing {}", out.display()))?;
+    write_json_pretty(&out, &flow)?;
     print_summary(&out, &flow);
     if kept > 0 {
         println!("kept {kept} hand edits from the previous flow file");
@@ -427,7 +418,9 @@ fn load_naming<'a>(
 
 type References<'a> = HashMap<&'a str, Vec<(&'a str, &'a Parsed, &'a Ident)>>;
 
-fn index_references(files: &BTreeMap<String, Rc<Parsed>>) -> References<'_> {
+pub(crate) fn index_references<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a Rc<Parsed>)>,
+) -> References<'a> {
     let mut refs = References::new();
     for (path, parsed) in files {
         for ident in &parsed.identifiers {
@@ -532,7 +525,7 @@ fn side(
         (!in_box(file, s.start, s.end)).then(|| Owner::Existing(file.to_owned(), s.clone()))
     };
 
-    let refs = index_references(files);
+    let refs = index_references(files.iter().map(|(p, f)| (p.as_str(), f)));
     let mut decls: HashMap<&str, Vec<(&str, &Symbol)>> = HashMap::new();
     for (path, p) in files {
         for s in &p.symbols {
@@ -618,7 +611,7 @@ fn dangling(
         .values()
         .flat_map(|p| p.symbols.iter().map(|s| s.ident.as_str()))
         .collect();
-    let refs = index_references(files);
+    let refs = index_references(files.iter().map(|(p, f)| (p.as_str(), f)));
     let mut out: Vec<Link> = Vec::new();
     for (file, sym) in removed {
         if declared.contains(sym.ident.as_str()) {

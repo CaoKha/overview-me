@@ -15,6 +15,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::git::Git;
+use crate::map::read_json;
+use crate::validate::{is_numbered, is_sha};
 
 const PREVIEW_BUDGET: usize = 8 * 1024 * 1024;
 const TEMPLATE: &str = include_str!("../assets/overview.html");
@@ -84,21 +86,13 @@ pub fn run(
     let themes = read_themes(themes)?;
     let text = std::fs::read_to_string(md).with_context(|| format!("reading {}", md.display()))?;
     let name = md.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let head = name
-        .split('.')
-        .next()
-        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()));
-    let flows: Option<Value> = head.and_then(|s| {
-        let file = md.with_file_name(format!("{s}.flow.json"));
-        serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
-    });
+    let head = name.split('.').next().filter(|s| is_sha(s));
+    let flows: Option<Value> =
+        head.and_then(|s| read_json(&md.with_file_name(format!("{s}.flow.json"))).ok());
     let (text, mut errs) = expand_flows(&text, flows.as_ref());
     // `<head>.review.md`, `<head>.md`: references point at head; Before ones at the map's base.
-    let sha = head;
-    let map: Option<Value> = sha.and_then(|s| {
-        let map = md.with_file_name(format!("{s}.json"));
-        serde_json::from_str(&std::fs::read_to_string(map).ok()?).ok()
-    });
+    let map: Option<Value> =
+        head.and_then(|s| read_json(&md.with_file_name(format!("{s}.json"))).ok());
     let base = map
         .as_ref()
         .and_then(|v| v.get("base")?.as_str().map(str::to_owned));
@@ -111,11 +105,9 @@ pub fn run(
             .collect()
     });
     // A codebase or feature overview names its commit in the header: "sha <40 hex>".
-    let cited_at = sha.map(str::to_owned).or_else(|| {
-        header_sha(&text)
-            .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            .map(str::to_owned)
-    });
+    let cited_at = head
+        .or_else(|| header_sha(&text).filter(|s| is_sha(s)))
+        .map(str::to_owned);
     let cache: RefCell<HashMap<(String, String), Option<String>>> = RefCell::default();
     let lines_at = |at: &str, path: &str| {
         cache
@@ -129,7 +121,7 @@ pub fn run(
     let has_findings = text
         .lines()
         .any(|l| l.trim_end() == crate::render::FINDINGS);
-    let findings = match (has_findings, sha) {
+    let findings = match (has_findings, head) {
         (true, Some(s)) => match crate::findings::load(md, s) {
             Ok((_, file)) => serde_json::to_value(&file)?,
             Err(e) => {
@@ -171,7 +163,7 @@ pub fn run(
                 .flatten()
                 .flat_map(|e| e.get(4).and_then(Value::as_array).into_iter().flatten());
             for span in boxes.chain(arrows).filter_map(Value::as_str) {
-                if let Some((path, last)) = cited(span) {
+                if let Some((path, _, last)) = cited(span) {
                     if last > 0 && lines_at(at, path).is_some_and(|n| last <= n) {
                         citations.push((at.to_owned(), span.to_owned()));
                     }
@@ -188,13 +180,7 @@ pub fn run(
     }
     let mut ranges = HashMap::new();
     for (at, span) in citations {
-        let Some((path, to)) = cited(&span) else {
-            continue;
-        };
-        let Some(from) = span
-            .rsplit_once(':')
-            .and_then(|(_, range)| range.split('-').next()?.parse::<usize>().ok())
-            .filter(|&from| from > 0 && from <= to)
+        let Some((path, from, to)) = cited(&span).filter(|&(_, from, to)| from > 0 && from <= to)
         else {
             continue;
         };
@@ -221,7 +207,7 @@ pub fn run(
         .run(&["remote", "get-url", "origin"])
         .ok()
         .and_then(|r| forge_url(r.trim()));
-    let changed = match (base.as_deref(), sha) {
+    let changed = match (base.as_deref(), head) {
         (Some(base), Some(head)) => changed_files(git, base, head),
         _ => Value::Null,
     };
@@ -230,7 +216,7 @@ pub fn run(
         &title,
         &text,
         forge.as_deref(),
-        sha.filter(|_| !unpushed),
+        head.filter(|_| !unpushed),
         base.as_deref(),
         cited_at.as_deref(),
         &changed,
@@ -451,8 +437,8 @@ pub fn render(
     out
 }
 
-/// `path:line` or `path:start-end` in a code span: the path and the last line cited.
-fn cited(span: &str) -> Option<(&str, usize)> {
+/// `path:line` or `path:start-end` in a code span: the path and the first and last lines cited.
+fn cited(span: &str) -> Option<(&str, usize, usize)> {
     let (path, lines) = span.rsplit_once(':')?;
     let ok_lines = lines
         .split('-')
@@ -464,7 +450,8 @@ fn cited(span: &str) -> Option<(&str, usize)> {
     if !(ok_lines && ok_path) {
         return None;
     }
-    Some((path, lines.rsplit('-').next()?.parse().ok()?))
+    let from = lines.split('-').next()?.parse().ok()?;
+    Some((path, from, lines.rsplit('-').next()?.parse().ok()?))
 }
 
 /// The code spans of a line, and the line with them blanked out.
@@ -539,7 +526,7 @@ pub fn check_page(
         if let Some(sha) = sha {
             let short = &sha[..10.min(sha.len())];
             for span in &code {
-                let Some((path, last)) = cited(span) else {
+                let Some((path, _, last)) = cited(span) else {
                     continue;
                 };
                 match lines_at(sha, path) {
@@ -553,10 +540,7 @@ pub fn check_page(
         }
         if let Some(ids) = ids {
             for word in prose.split(|c: char| !c.is_ascii_alphanumeric()) {
-                let is_id = word.len() > 1
-                    && word.starts_with('N')
-                    && word[1..].bytes().all(|b| b.is_ascii_digit());
-                if is_id && !ids.contains(word) {
+                if is_numbered(word, "N") && !ids.contains(word) {
                     errs.push(format!("{at}: {word} is not a node in the map"));
                 }
             }
@@ -566,10 +550,7 @@ pub fn check_page(
         {
             let cites_criterion = item
                 .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-                .any(|w| {
-                    w.strip_prefix("REF-")
-                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-                });
+                .any(|w| is_numbered(w, "REF-"));
             if code.is_empty() && !cites_criterion && item.trim() != "None." {
                 errs.push(format!(
                     "{at}: an open question must cite `path:line` or a criterion: {item}"
@@ -1093,7 +1074,7 @@ mod tests {
             ]
         );
         assert_eq!(cited("http://x.io:80"), None);
-        assert_eq!(cited("a.rs:3-12"), Some(("a.rs", 12)));
+        assert_eq!(cited("a.rs:3-12"), Some(("a.rs", 3, 12)));
         assert_eq!(cited("ratio:2"), None);
     }
 

@@ -9,20 +9,17 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 use super::results::{self, TraceStep, Verdict};
-use super::skeleton::{self, ActionKind, Promise};
-use super::{Cite, Config, ConfigKind, FvMap, Group, shell_quote};
+use super::skeleton::{self, ActionKind, GuardKind, Promise};
+use super::statement::Access;
+use super::{Cite, Config, FvMap, Group, shell_quote};
 use crate::git::Git;
-use crate::render::{SLOT, plural, slot};
-
-fn cell(value: &str) -> String {
-    value.replace('|', "\\|").replace(['\r', '\n'], " ")
-}
+use crate::render::{SLOT, cell, plural, slot};
 
 fn citations<'a>(cites: impl IntoIterator<Item = &'a Cite>) -> String {
     cites
         .into_iter()
         .map(|c| {
-            let mut text = format!("`{}:{}`", cell(&c.path), c.line);
+            let mut text = format!("`{}`", cell(&c.at()));
             if !c.symbol.is_empty() {
                 let _ = write!(text, " (`{}`)", cell(&c.symbol));
             }
@@ -84,7 +81,7 @@ pub(super) fn entries(text: &str) -> Option<Vec<(&str, &str)>> {
 }
 
 /// `<<"name", 2>>` as `name #2`, or `name` when the process has one copy.
-fn who(key: &str, keys: &[&str]) -> String {
+pub(super) fn who(key: &str, keys: &[&str]) -> String {
     let inner = key.trim_start_matches("<<").trim_end_matches(">>");
     let Some((name, n)) = inner.rsplit_once(", ") else {
         return key.to_owned();
@@ -101,7 +98,7 @@ fn who(key: &str, keys: &[&str]) -> String {
     }
 }
 
-fn text(v: &Value) -> String {
+pub(super) fn text(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
 
@@ -319,7 +316,7 @@ fn flow_block(group: &Group) -> String {
                 json!({
                     "label": crate::flow::label(if name.is_empty() { &st.table } else { name }),
                     "note": gist(&what.join(", ")),
-                    "paths": [format!("{}:{}", st.source.cite.path, st.source.cite.line)],
+                    "paths": [st.source.cite.at()],
                 }),
             );
             if let Some(prev) = ids.last() {
@@ -328,7 +325,7 @@ fn flow_block(group: &Group) -> String {
             for x in st.all() {
                 let verb = if x.lock.is_some() {
                     "locks"
-                } else if x.kind == "write" {
+                } else if x.kind == Access::Write {
                     x.operation.as_str()
                 } else {
                     continue;
@@ -336,7 +333,7 @@ fn flow_block(group: &Group) -> String {
                 let table = format!("t_{}", x.table);
                 tables
                     .entry(table.clone())
-                    .or_insert_with(|| format!("{}:{}", x.source.cite.path, x.source.cite.line));
+                    .or_insert_with(|| x.source.cite.at());
                 edge(&mut edges, &key, &table, verb);
             }
             ids.push(key);
@@ -386,10 +383,9 @@ pub(super) fn render(
         let text = fs::read_to_string(root.join(group.spec()))?;
         let added = skeleton::added_promises(&skeleton::regions(&text).1);
         for p in group.promises.iter().chain(&added) {
-            let violated = configs.iter().find(|c| {
-                c.group == group.id
-                    && matches!(&c.kind, ConfigKind::Main { promise } if *promise == p.name)
-            });
+            let violated = configs
+                .iter()
+                .find(|c| c.group == group.id && !c.mutation && c.promise == p.name);
             if let Some(c) = violated
                 && results[&c.key()].valid_for(c)
                 && results[&c.key()].exit != 0
@@ -479,10 +475,9 @@ pub(super) fn render(
         plural(errors.len() + refuted.len(), "run without a verdict"),
     );
     let main_of = |group: &Group, promise: &str| {
-        configs.iter().find(|c| {
-            c.group == group.id
-                && matches!(&c.kind, ConfigKind::Main { promise: q } if q == promise)
-        })
+        configs
+            .iter()
+            .find(|c| c.group == group.id && !c.mutation && c.promise == promise)
     };
     // A pass in a group whose guards change nothing says nothing: `fv check` rejects the group.
     let ignored = results::guards_ignored(configs, |c| results.get(&c.key()));
@@ -490,11 +485,7 @@ pub(super) fn render(
         let r = &results[&c.key()];
         r.valid_for(c) && r.exit == 0 && !ignored.contains(&c.group.as_str())
     };
-    let main = || {
-        configs
-            .iter()
-            .filter(|c| matches!(c.kind, ConfigKind::Main { .. }))
-    };
+    let main = || configs.iter().filter(|c| !c.mutation);
     let held = main().filter(|c| passes(c)).count();
     let unverified = main()
         .filter(|c| !results[&c.key()].valid_for(c) || (results[&c.key()].exit == 0 && !passes(c)))
@@ -725,21 +716,21 @@ pub(super) fn render(
     md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail: a safety promise loses the locks and rechecks, `Terminates` loses the lock timeouts. When a model has mutations and none breaks its promise, nothing shows its guards matter, and its passes have no verdict. A model with no guards has no mutations.\n\n");
     for group in groups {
         // Two steps can share one lock or timeout site: list each site once.
-        let mut sites: Vec<(&str, &str, usize)> = group
+        let mut sites: Vec<(GuardKind, &str, usize)> = group
             .guards
             .iter()
             .map(|g| (g.kind, g.cite.path.as_str(), g.cite.line))
             .collect();
         sites.sort_unstable();
         sites.dedup();
-        let count = |kind: &str, word: &str| {
+        let count = |kind: GuardKind, word: &str| {
             let n = sites.iter().filter(|s| s.0 == kind).count();
             (n > 0).then(|| plural(n, word))
         };
         let kinds: Vec<String> = [
-            count("lock", "lock"),
-            count("recheck", "recheck"),
-            count("timeout", "lock timeout"),
+            count(GuardKind::Lock, "lock"),
+            count(GuardKind::Recheck, "recheck"),
+            count(GuardKind::Timeout, "lock timeout"),
         ]
         .into_iter()
         .flatten()
@@ -754,9 +745,10 @@ pub(super) fn render(
     }
     md.push_str("\n| Promise | Model | Result | Trace |\n| --- | --- | --- | --- |\n");
     for c in configs {
-        let ConfigKind::Mutation { promise } = &c.kind else {
+        if !c.mutation {
             continue;
-        };
+        }
+        let promise = &c.promise;
         let result = &results[&c.key()];
         let (caught, trace) = if !result.valid_for(c) {
             (no_verdict(result).to_owned(), "—".to_owned())
@@ -880,10 +872,7 @@ pub(super) fn render(
     let group_dir = |e: &fs::DirEntry| {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        e.file_type().is_ok_and(|t| t.is_dir())
-            && name
-                .strip_prefix('g')
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        e.file_type().is_ok_and(|t| t.is_dir()) && crate::validate::is_numbered(&name, "g")
     };
     let reported =
         |e: &fs::DirEntry| only.is_empty() || only.iter().any(|g| e.file_name() == g.as_str());

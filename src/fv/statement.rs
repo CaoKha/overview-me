@@ -22,6 +22,13 @@ pub(super) struct Source {
     pub end: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Access {
+    Read,
+    Write,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Statement {
     #[serde(flatten)]
@@ -29,7 +36,7 @@ pub(super) struct Statement {
     pub first_line: String,
     pub table: String,
     pub operation: String,
-    pub kind: &'static str,
+    pub kind: Access,
     pub lock: Option<Lock>,
     pub recheck: Option<Cite>,
     pub set: BTreeSet<String>,
@@ -323,9 +330,9 @@ pub(super) fn scan(
                 table: table.to_owned(),
                 operation: operation.to_owned(),
                 kind: if operation == "select" {
-                    "read"
+                    Access::Read
                 } else {
-                    "write"
+                    Access::Write
                 },
                 lock,
                 recheck: guard,

@@ -17,9 +17,7 @@ const setPalette = (name) => {
   if (palettes.has(name)) document.documentElement.dataset.palette = name;
   else delete document.documentElement.dataset.palette;
 };
-let savedPalette = null;
-try { savedPalette = localStorage.getItem(paletteKey); } catch {}
-setPalette(savedPalette ?? defaultPalette);
+setPalette(saved(paletteKey) ?? defaultPalette);
 if (palettes.size) {
   const picker = el('select', 'palette');
   picker.setAttribute('aria-label', 'Color palette');
@@ -31,7 +29,7 @@ if (palettes.size) {
   picker.value = document.documentElement.dataset.palette || '';
   picker.addEventListener('change', () => {
     setPalette(picker.value);
-    try { localStorage.setItem(paletteKey, picker.value); } catch {}
+    save(paletteKey, picker.value);
     document.dispatchEvent(new Event('palettechange'));
   });
   (out.querySelector('header') || out).append(picker);

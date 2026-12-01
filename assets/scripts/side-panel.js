@@ -55,7 +55,7 @@ function showPanel({ before = false, label, title, path, href, tree, wrap, live,
     b.addEventListener('click', () => {
       const on = document.documentElement.classList.toggle(prefClass);
       document.querySelectorAll(`.detail .${buttonClass}`).forEach((b) => b.setAttribute('aria-pressed', String(on)));
-      try { localStorage.setItem(key, on ? '1' : '0'); } catch {}
+      save(key, on ? '1' : '0');
       onToggle?.();
     });
     return b;

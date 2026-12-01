@@ -8,6 +8,7 @@ use serde::Deserialize;
 
 use crate::map::Risk;
 use crate::scope::under;
+use crate::symbols::file_name;
 
 const DEFAULT_RULES: &str = include_str!("../rules.json");
 
@@ -160,14 +161,14 @@ impl Lanes {
             lanes.splice(i..=i, kids);
         }
         let single = lanes.len() == 1 && loose.is_empty() && !root.is_empty();
-        let loose_name: String = match root.rsplit('/').next() {
-            Some(dir) if !dir.is_empty() => {
+        let loose_name: String = match file_name(root) {
+            "" => "root".to_owned(),
+            dir => {
                 let chars: Vec<char> = dir.to_lowercase().chars().collect();
                 chars[chars.len().saturating_sub(LANE_MAX)..]
                     .iter()
                     .collect()
             }
-            _ => "root".to_owned(),
         };
         Self(
             lanes
@@ -175,7 +176,7 @@ impl Lanes {
                 .map(|(path, files)| {
                     let is_file = files.contains(&path);
                     let relative = if single {
-                        root.rsplit('/').next().unwrap_or(root)
+                        file_name(root)
                     } else {
                         path[root.len()..].trim_start_matches('/')
                     };
@@ -198,7 +199,7 @@ impl Lanes {
                         .filter(|p| !GENERIC_DIRS.contains(&p.to_lowercase().as_str()))
                         .collect();
                     let name = if parts.is_empty() {
-                        name.rsplit('/').next().unwrap_or(&name).to_owned()
+                        file_name(&name).to_owned()
                     } else {
                         parts.join("/")
                     };

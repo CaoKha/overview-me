@@ -26,4 +26,15 @@ const el = (tag, cls, text) => {
 };
 const shortSha = (s) => s.replace(/\b([0-9a-f]{10})[0-9a-f]{30}\b/g, '$1…');
 const isBefore = (node) => !!node.closest('.panel.before');
+// Reader preferences. localStorage throws when the browser blocks it: then nothing is kept.
+const saved = (key) => {
+  try { return localStorage.getItem(key); } catch { return null; }
+};
+// Stores `value`, or removes the key when it is null.
+const save = (key, value) => {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {}
+};
 const previewRev = (before) => cfg.base && before ? cfg.base : cfg.head || sha;

@@ -1,6 +1,9 @@
 //! The change map convention (version 1). These types are the schema: `schema/change-map.schema.json`
 //! is generated from them.
 
+use std::path::Path;
+
+use anyhow::{Context, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -202,6 +205,13 @@ pub struct Edge {
 /// Reference sites kept per edge.
 pub const MAX_AT: usize = 3;
 
+/// Adds a reference site unless `at` is full or already has it.
+pub(crate) fn push_at(at: &mut Vec<String>, site: String) {
+    if at.len() < MAX_AT && !at.contains(&site) {
+        at.push(site);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum EdgeKind {
@@ -225,6 +235,17 @@ impl Risk {
             Self::Skim => "skim",
         }
     }
+}
+
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_slice(&data).with_context(|| format!("parsing {}", path.display()))
+}
+
+/// Writes pretty JSON with a final newline, keeping the struct's key order.
+pub(crate) fn write_json_pretty(path: &Path, data: &impl Serialize) -> Result<()> {
+    std::fs::write(path, serde_json::to_string_pretty(data)? + "\n")
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 #[cfg(test)]

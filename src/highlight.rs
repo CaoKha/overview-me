@@ -79,7 +79,7 @@ impl Grammar {
         if let Some(lang) = Lang::of(path) {
             return Some(Self::Code(lang));
         }
-        let file = path.rsplit('/').next().unwrap_or(path);
+        let file = crate::symbols::file_name(path);
         match file.rsplit_once('.')?.1 {
             "sh" | "bash" => Some(Self::Bash),
             "java" => Some(Self::Java),

@@ -32,7 +32,7 @@ pub(crate) fn load(git: &Git, rules: &Rules, path: &Path) -> Result<Option<(Chan
     };
     // base and head reach git: only full shas of real commits may pass, before any other call.
     for (name, sha) in [("base", &map.base), ("head", &map.head)] {
-        if !is_sha(sha) || git.rev(sha).ok().as_ref() != Some(sha) {
+        if !is_commit(git, sha) {
             eprintln!(
                 "{}: {name} must be the full sha of a commit, got {sha:?}",
                 path.display()
@@ -81,7 +81,7 @@ pub(crate) fn check_loaded(
 /// Callouts lose their signal when there are many.
 const MAX_CALLOUTS: usize = 5;
 
-fn is_numbered(id: &str, prefix: &str) -> bool {
+pub(crate) fn is_numbered(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix)
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -90,6 +90,11 @@ pub fn is_sha(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// A full sha that git resolves to itself.
+pub(crate) fn is_commit(git: &Git, sha: &str) -> bool {
+    is_sha(sha) && git.rev(sha).ok().as_deref() == Some(sha)
 }
 
 /// Consecutive runs in sorted line numbers: `[1, 2, 5]` → `[(1, 2), (5, 5)]`.
@@ -460,24 +465,15 @@ pub fn check(
     }
 
     // Tested flags are facts, and comment-only code proves nothing.
-    let node_tested: HashMap<&str, bool> = map
-        .nodes
-        .iter()
-        .map(|n| {
-            let units = owned.get(n.id.as_str()).map_or(&[][..], Vec::as_slice);
-            let t = units.iter().any(|u| u.tested(tested));
-            (n.id.as_str(), t)
-        })
-        .collect();
     for n in &map.nodes {
-        let want = node_tested.get(n.id.as_str()).copied().unwrap_or(false);
+        let units = owned.get(n.id.as_str()).map_or(&[][..], Vec::as_slice);
+        let want = units.iter().any(|u| u.tested(tested));
         if n.touched_by_test != want {
             problems.push(format!(
                 "{}: touchedByTest must be {want} (from changed test files)",
                 n.id
             ));
         }
-        let units = owned.get(n.id.as_str()).map_or(&[][..], Vec::as_slice);
         if !n.criteria.is_empty() && !units.is_empty() && units.iter().all(|u| u.comment_only) {
             problems.push(format!(
                 "{}: only touches comments, so it must not link a criterion",

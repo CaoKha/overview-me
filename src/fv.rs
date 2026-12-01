@@ -22,7 +22,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::findings::Severity;
 use crate::git::Git;
+use crate::map::read_json;
 use crate::rules::Rules;
+use skeleton::GuardKind;
+use statement::Access;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -190,6 +193,13 @@ struct Cite {
     symbol: String,
 }
 
+impl Cite {
+    /// `path:line`.
+    fn at(&self) -> String {
+        format!("{}:{}", self.path, self.line)
+    }
+}
+
 /// One group: the code facts, and the skeleton generated from them.
 #[derive(Serialize)]
 struct Group {
@@ -305,7 +315,7 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
         .map(|p| {
             run(p)
                 .into_iter()
-                .filter(|s| s.kind == "write" || s.lock.is_some())
+                .filter(|s| s.kind == Access::Write || s.lock.is_some())
                 .map(|s| s.table.as_str())
                 .collect()
         })
@@ -333,6 +343,15 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
         )
     });
 
+    // The promises whose facts hold, and `Terminates` when a modelled transaction times out.
+    let suggested = |facts: &[&str], times_out: bool| -> Vec<String> {
+        kinds
+            .iter()
+            .filter(|k| facts.contains(&k.when.as_str()))
+            .map(|k| k.name.clone())
+            .chain(times_out.then(|| TERMINATES.to_owned()))
+            .collect()
+    };
     let mut groups = Vec::new();
     let mut covered = BTreeSet::new();
     let mut signatures = BTreeSet::new();
@@ -369,33 +388,26 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
                     .filter(|t| members.iter().any(|&j| j != i && touched[j].contains(t))),
             );
         }
+        // A process with only its steps on the shared tables.
+        let trim = |i: usize, copies: u32| {
+            let mut p = processes[i].clone();
+            p.copies = copies;
+            p.steps.retain(|s| {
+                statements[s.statement]
+                    .all()
+                    .any(|x| shared.contains(x.table.as_str()))
+            });
+            p
+        };
         // Two copies of the seed race with each other; one copy of each partner keeps the search small.
         let mut members: Vec<statement::Process> = members
             .iter()
-            .map(|&i| {
-                let mut p = processes[i].clone();
-                p.copies = if i == seed { 2 } else { 1 };
-                p.steps.retain(|s| {
-                    statements[s.statement]
-                        .all()
-                        .any(|x| shared.contains(x.table.as_str()))
-                });
-                p
-            })
+            .map(|&i| trim(i, if i == seed { 2 } else { 1 }))
             .collect();
         members.sort_by(|a, b| a.source.cite.cmp(&b.source.cite));
         let omitted: Vec<statement::Process> = rest
             .iter()
-            .map(|&i| {
-                let mut p = processes[i].clone();
-                p.copies = 1;
-                p.steps.retain(|s| {
-                    statements[s.statement]
-                        .all()
-                        .any(|x| shared.contains(x.table.as_str()))
-                });
-                p
-            })
+            .map(|&i| trim(i, 1))
             .filter(|p| !p.steps.is_empty())
             .collect();
         let mut paths: BTreeSet<String> =
@@ -435,11 +447,7 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             .count();
         let rank = (
             critical,
-            kinds
-                .iter()
-                .filter(|k| facts.contains(&k.when.as_str()))
-                .count()
-                + usize::from(has_timeout),
+            suggested(&facts, has_timeout).len(),
             signature.len(),
         );
         signatures.insert(signature);
@@ -448,11 +456,7 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             module: String::new(),
             files: paths.into_iter().collect(),
             facts,
-            statements: members
-                .iter()
-                .flat_map(|p| &p.steps)
-                .map(|s| statements[s.statement].clone())
-                .collect(),
+            statements: Vec::new(),
             timestamps,
             processes: members,
             omitted,
@@ -508,7 +512,7 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
                     .map(|(k, step)| {
                         let st = &statements[step.statement];
                         CandidateStatement {
-                            id: format!("{}#{}", root_of(p), k + 1),
+                            id: statement_id(&root_of(p), k),
                             cite: st.source.cite.clone(),
                             operation: st
                                 .all()
@@ -524,18 +528,8 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
                     .collect(),
             })
             .collect();
-        let suggested = |facts: &[&str]| -> Vec<String> {
-            kinds
-                .iter()
-                .filter(|k| facts.contains(&k.when.as_str()))
-                .map(|k| k.name.clone())
-                .collect()
-        };
         let mut draft = draft_plan(group, &statements);
-        draft.promises = suggested(&group.facts);
-        if times_out(&group.processes, &transactions) {
-            draft.promises.push(TERMINATES.to_owned());
-        }
+        draft.promises = suggested(&group.facts, times_out(&group.processes, &transactions));
         let plan = plans
             .iter()
             .find(|p| p.group == group.id)
@@ -555,10 +549,7 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             }
         };
         let facts = facts_of(&merged, &modelled, &group.timestamps);
-        let mut allowed = suggested(&facts);
-        if times_out(&modelled, &transactions) {
-            allowed.push(TERMINATES.to_owned());
-        }
+        let allowed = suggested(&facts, times_out(&modelled, &transactions));
         for name in &plan.promises {
             if !allowed.contains(name) {
                 problems.push(format!(
@@ -618,6 +609,11 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
     Ok(groups)
 }
 
+/// A process's `k`th statement (from 0) as plans name it: `root#1`.
+fn statement_id(root: &str, k: usize) -> String {
+    format!("{root}#{}", k + 1)
+}
+
 /// The liveness promise the CLI writes itself when a modelled transaction has a lock timeout.
 const TERMINATES: &str = "Terminates";
 
@@ -674,7 +670,7 @@ fn step_problem(
         }
         // A lock covers only the rows it names, so any read without its own lock can see a
         // commit that lands right after it.
-        if i + 1 < step.len() && !locking && st.all().any(|x| x.kind == "read") {
+        if i + 1 < step.len() && !locking && st.all().any(|x| x.kind == Access::Read) {
             return Some(format!(
                 "line {} reads {} without a lock, so it must end its step",
                 st.source.cite.line, st.table
@@ -715,7 +711,7 @@ fn draft_plan(group: &Group, statements: &[statement::Statement]) -> Plan {
                     .into_iter()
                     .map(|step| {
                         step.into_iter()
-                            .map(|k| format!("{}#{}", root_of(p), k + 1))
+                            .map(|k| statement_id(&root_of(p), k))
                             .collect()
                     })
                     .collect(),
@@ -735,44 +731,39 @@ fn apply_plan(
     statements: &[statement::Statement],
 ) -> std::result::Result<(Vec<statement::Statement>, Vec<statement::Process>), Vec<String>> {
     let mut errors = Vec::new();
-    // Tables each planned process uses through the statements it keeps.
-    let kept_tables = |planned: &PlannedProcess| -> BTreeSet<String> {
-        pool.iter()
-            .find(|p| root_of(p) == planned.root)
-            .into_iter()
-            .flat_map(|p| p.steps.iter().enumerate())
-            .filter(|(k, _)| {
-                !planned
-                    .dropped
-                    .contains_key(&format!("{}#{}", planned.root, k + 1))
-            })
-            .flat_map(|(_, s)| statements[s.statement].all())
-            .map(|s| s.table.clone())
-            .collect()
-    };
-    let used: Vec<BTreeSet<String>> = plan.processes.iter().map(kept_tables).collect();
-    // Tables some kept statement writes: a read of one of them can gate a kept write.
-    let written: BTreeSet<String> = plan
+    let found: Vec<Option<&statement::Process>> = plan
         .processes
         .iter()
-        .filter_map(|planned| {
-            pool.iter()
-                .find(|p| root_of(p) == planned.root)
-                .map(|p| (planned, p))
-        })
-        .flat_map(|(planned, p)| {
-            p.steps
-                .iter()
-                .enumerate()
-                .filter(move |(k, _)| {
+        .map(|planned| pool.iter().find(|p| root_of(p) == planned.root))
+        .collect();
+    // The statements each planned process keeps, parts included.
+    let kept: Vec<Vec<&statement::Statement>> = plan
+        .processes
+        .iter()
+        .zip(&found)
+        .map(|(planned, p)| {
+            p.iter()
+                .flat_map(|p| p.steps.iter().enumerate())
+                .filter(|(k, _)| {
                     !planned
                         .dropped
-                        .contains_key(&format!("{}#{}", planned.root, k + 1))
+                        .contains_key(&statement_id(&planned.root, *k))
                 })
                 .flat_map(|(_, s)| statements[s.statement].all())
+                .collect()
         })
-        .filter(|s| s.kind == "write")
-        .map(|s| s.table.clone())
+        .collect();
+    // Tables each planned process uses through the statements it keeps.
+    let used: Vec<BTreeSet<&str>> = kept
+        .iter()
+        .map(|k| k.iter().map(|s| s.table.as_str()).collect())
+        .collect();
+    // Tables some kept statement writes: a read of one of them can gate a kept write.
+    let written: BTreeSet<&str> = kept
+        .iter()
+        .flatten()
+        .filter(|s| s.kind == Access::Write)
+        .map(|s| s.table.as_str())
         .collect();
     let mut merged = Vec::new();
     let mut processes = Vec::new();
@@ -780,7 +771,7 @@ fn apply_plan(
         errors.push("model one to three processes".to_owned());
     }
     for (pi, planned) in plan.processes.iter().enumerate() {
-        let Some(p) = pool.iter().find(|p| root_of(p) == planned.root) else {
+        let Some(p) = found[pi] else {
             errors.push(format!("{} is not a candidate process", planned.root));
             continue;
         };
@@ -790,7 +781,7 @@ fn apply_plan(
                 planned.root, p.copies
             ));
         }
-        let id = |k: usize| format!("{}#{}", planned.root, k + 1);
+        let id = |k: usize| statement_id(&planned.root, k);
         let index: BTreeMap<String, usize> = (0..p.steps.len()).map(|k| (id(k), k)).collect();
         let mut seen = BTreeSet::new();
         let mut steps = Vec::new();
@@ -836,8 +827,8 @@ fn apply_plan(
             };
             if statements[p.steps[k].statement].all().any(|x| {
                 x.lock.is_some()
-                    || (x.kind == "write" && seen_elsewhere(&x.table))
-                    || (x.kind == "read" && written.contains(&x.table))
+                    || (x.kind == Access::Write && seen_elsewhere(&x.table))
+                    || (x.kind == Access::Read && written.contains(x.table.as_str()))
             }) {
                 errors.push(format!(
                     "{sid} takes a lock, writes a table another modelled process uses, or reads a table a kept statement writes, so it cannot be dropped"
@@ -912,7 +903,7 @@ fn facts_of(
                 && !write.status_flip
                 && run[..i]
                     .iter()
-                    .any(|r| r.kind == "read" && r.table == write.table)
+                    .any(|r| r.kind == Access::Read && r.table == write.table)
             {
                 facts.insert("read-update");
             }
@@ -946,11 +937,6 @@ fn modelled(groups: Vec<Group>, also: &[String]) -> Vec<Group> {
         .filter(|(i, g)| *i < TOP || also.contains(&g.id))
         .map(|(_, g)| g)
         .collect()
-}
-
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
-    let data = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    serde_json::from_slice(&data).with_context(|| format!("parsing {}", path.display()))
 }
 
 /// Writes JSON through a temporary file and a rename, so a reader never sees half a file and an
@@ -995,10 +981,7 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     ensure!(
-        crate::validate::is_sha(&map.base)
-            && crate::validate::is_sha(&map.head)
-            && git.rev(&map.base)? == map.base
-            && git.rev(&map.head)? == map.head,
+        crate::validate::is_commit(git, &map.base) && crate::validate::is_commit(git, &map.head),
         "FV map needs full base and head commit IDs"
     );
     let mut groups = modelled(
@@ -1058,9 +1041,10 @@ fn extract(
     let base = git.rev(base)?;
     let head = git.rev(head)?;
     // A map that exists but does not parse is an error, not a reason to redraft every plan.
-    let map_file = fv_dir(git, &head)?.join("fv-map.json");
-    let old: Option<FvMap> = if map_file.exists() && !fresh {
-        Some(read_json::<FvMap>(&map_file)?).filter(|m| m.base == base && m.head == head)
+    let dir = fv_dir(git, &head)?;
+    let map_path = dir.join("fv-map.json");
+    let old: Option<FvMap> = if map_path.exists() && !fresh {
+        Some(read_json::<FvMap>(&map_path)?).filter(|m| m.base == base && m.head == head)
     } else {
         None
     };
@@ -1071,7 +1055,6 @@ fn extract(
         &head,
         old.as_ref().map_or(&[][..], |m| &m.plans),
     )?;
-    let dir = fv_dir(git, &head)?;
     fs::create_dir_all(&dir)?;
     write_json(
         &dir.join("facts.json"),
@@ -1088,7 +1071,6 @@ fn extract(
             candidates.len()
         );
     }
-    let map_path = dir.join("fv-map.json");
     let mut map = old.unwrap_or_else(|| FvMap {
         base: base.clone(),
         head: head.clone(),
@@ -1331,7 +1313,7 @@ fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec
             }
         }
         // A recheck guard only matters if the effect it guards reads it.
-        for guard in group.guards.iter().filter(|g| g.kind == "recheck") {
+        for guard in group.guards.iter().filter(|g| g.kind == GuardKind::Recheck) {
             let action = guard.name.trim_start_matches("Recheck_");
             let code = |body: &String| {
                 body.lines()
@@ -1380,15 +1362,11 @@ struct Config {
     module: String,
     file: String,
     text: String,
-    kind: ConfigKind,
-}
-
-enum ConfigKind {
-    /// Checks one promise with every guard on.
-    Main { promise: String },
-    /// Checks one promise with every guard off. A group's guards-off configs must break at
-    /// least one promise; otherwise the model does not depend on its guards.
-    Mutation { promise: String },
+    /// The one promise it checks.
+    promise: String,
+    /// Every guard off rather than on. A group's guards-off configs must break at least one
+    /// promise; otherwise the model does not depend on its guards.
+    mutation: bool,
 }
 
 impl Config {
@@ -1434,9 +1412,8 @@ fn configs(root: &Path, groups: &[Group]) -> Result<Vec<Config>> {
                 module: group.module.clone(),
                 file: format!("{}.{}.cfg", group.module, p.name),
                 text: cfg(&[], &[p]),
-                kind: ConfigKind::Main {
-                    promise: p.name.clone(),
-                },
+                promise: p.name.clone(),
+                mutation: false,
             });
         }
         // A liveness promise is about the timeout: switch timeouts off and keep the locks, or
@@ -1445,7 +1422,7 @@ fn configs(root: &Path, groups: &[Group]) -> Result<Vec<Config>> {
             let off: Vec<&str> = group
                 .guards
                 .iter()
-                .filter(|g| (g.kind == "timeout") == p.property)
+                .filter(|g| (g.kind == GuardKind::Timeout) == p.property)
                 .map(|g| g.name.as_str())
                 .collect();
             if off.is_empty() {
@@ -1456,9 +1433,8 @@ fn configs(root: &Path, groups: &[Group]) -> Result<Vec<Config>> {
                 module: group.module.clone(),
                 file: format!("{}.no-guards.{}.cfg", group.module, p.name),
                 text: cfg(&off, &[p]),
-                kind: ConfigKind::Mutation {
-                    promise: p.name.clone(),
-                },
+                promise: p.name.clone(),
+                mutation: true,
             });
         }
     }
