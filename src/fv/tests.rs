@@ -592,3 +592,39 @@ fn a_statement_dropped_under_both_ids_is_dropped_twice() {
         groups[0].problems
     );
 }
+
+#[test]
+fn a_split_group_starts_afresh_and_old_positions_become_stable_ids() {
+    let set = |items: &[&str]| -> std::collections::BTreeSet<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    };
+    // One old group split into two: neither new group may take its plan and fills.
+    let old = vec![("g1".to_owned(), set(&["a.ts::job", "b.ts::run"]))];
+    let new = vec![
+        ("g1".to_owned(), set(&["a.ts::job"])),
+        ("g2".to_owned(), set(&["b.ts::run"])),
+    ];
+    assert!(super::pair_up(&new, &old).is_empty());
+    // An unchanged group pairs with itself.
+    let same = vec![("g1".to_owned(), set(&["a.ts::job", "b.ts::run"]))];
+    assert_eq!(super::pair_up(&same, &old)["g1"], "g1");
+    // `job#2` in an older map is the second update of accounts at the previous head.
+    let sts = vec![
+        (
+            "job#1".to_owned(),
+            "update".to_owned(),
+            "accounts".to_owned(),
+        ),
+        (
+            "job#2".to_owned(),
+            "update".to_owned(),
+            "accounts".to_owned(),
+        ),
+    ];
+    assert_eq!(super::stable_rest(&sts, "2"), "update:accounts#2");
+    assert_eq!(super::stable_rest(&sts, "1"), "update:accounts");
+    assert_eq!(
+        super::stable_rest(&sts, "update:accounts"),
+        "update:accounts"
+    );
+}

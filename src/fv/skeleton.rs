@@ -203,17 +203,67 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                 scoped_timeout: false,
             });
         }
-        // Names are TLA+ definitions and fill keys: never two alike, whatever the tables are called.
-        let mut seen = BTreeSet::new();
-        for label in &mut list {
-            let mut n = 1;
+        labels.push(list);
+    }
+    // Names are TLA+ definitions and fill keys: no two alike across the module, generated ones
+    // (`_effect`, `Lock_`, `Recheck_`, `Timeout_`, `_timeout`) included, whatever the code calls
+    // its tables. A statement label any of whose names is taken gets `_x2`, `_x3`, ...
+    let mut used: BTreeSet<String> = [
+        "Init",
+        "Next",
+        "Spec",
+        "TypeOK",
+        "Procs",
+        "Retries",
+        "Start",
+        "LockTables",
+        "MaxClock",
+        "Free",
+        "Release",
+        "Waiting",
+        "StateVars",
+        "StateInit",
+        "StateTypeOK",
+        "Terminates",
+        "Tick",
+        "vars",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    for (p, list) in labels.iter().enumerate() {
+        used.insert(format!("{}_undo", names[p]));
+        used.insert(format!("{}_fail", names[p]));
+        for label in list
+            .iter()
+            .filter(|l| !matches!(l.kind, LabelKind::Statement(_)))
+        {
+            used.insert(label.name.clone());
+        }
+    }
+    let derived = |name: &str| {
+        [
+            name.to_owned(),
+            format!("{name}_effect"),
+            format!("{name}_timeout"),
+            format!("Lock_{name}"),
+            format!("Recheck_{name}"),
+            format!("Timeout_{name}"),
+        ]
+    };
+    for list in &mut labels {
+        for label in list
+            .iter_mut()
+            .filter(|l| matches!(l.kind, LabelKind::Statement(_)))
+        {
             let base = label.name.clone();
-            while !seen.insert(label.name.clone()) {
+            let mut n = 1;
+            while derived(&label.name).iter().any(|d| used.contains(d)) {
                 n += 1;
                 label.name = format!("{base}_x{n}");
             }
+            used.extend(derived(&label.name));
         }
-        labels.push(list);
     }
 
     // Guards: locks and rechecks per statement action, timeouts per transaction.

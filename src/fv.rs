@@ -11,6 +11,7 @@ mod statement;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -198,6 +199,9 @@ struct Group {
 #[derive(Clone, Serialize)]
 struct Candidate {
     root: String,
+    /// The process's own file and function, `path::function`, before any `_2` alias: how a
+    /// later push finds the same process.
+    origin: String,
     #[serde(flatten)]
     cite: Cite,
     statements: Vec<CandidateStatement>,
@@ -449,6 +453,17 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
         group.module = format!("G{}", i + 1);
         // Two roots with the same name (`run` in two files) get distinct names in plans and specs,
         // never one another root already has (`run_2`).
+        let origin: BTreeMap<(String, usize), String> = group
+            .processes
+            .iter()
+            .chain(&group.omitted)
+            .map(|p| {
+                (
+                    (p.source.cite.path.clone(), p.source.cite.line),
+                    format!("{}::{}", p.source.cite.path, p.source.cite.symbol),
+                )
+            })
+            .collect();
         let mut taken: BTreeSet<String> = group
             .processes
             .iter()
@@ -479,6 +494,10 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             .iter()
             .map(|p| Candidate {
                 root: root_of(p),
+                origin: origin
+                    .get(&(p.source.cite.path.clone(), p.source.cite.line))
+                    .cloned()
+                    .unwrap_or_default(),
                 cite: p.source.cite.clone(),
                 statements: p
                     .steps
@@ -659,6 +678,13 @@ fn default_steps(p: &statement::Process, statements: &[statement::Statement]) ->
         steps.push(vec![k]);
     }
     steps
+}
+
+/// FNV-1a: a short, stable fingerprint for names.
+fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// Each statement's id in plans: `root#operation:table`, with `#2`, `#3` for later statements of
@@ -872,11 +898,22 @@ fn apply_plan(
                                 let (op, table) = key(k);
                                 let n = (0..=k).filter(|&j| key(j) == key(k)).count();
                                 let table = skeleton::ident(&table);
-                                if n > 1 {
+                                let mut seg = if n > 1 {
                                     format!("{op}{table}__{n}")
                                 } else {
                                     format!("{op}{table}")
+                                };
+                                // The queries a statement runs inside it (CTEs, subqueries) are
+                                // part of what it is: another set of them is another step.
+                                let st = &statements[p.steps[k].statement];
+                                if !st.parts.is_empty() {
+                                    let shape: Vec<String> = st
+                                        .all()
+                                        .map(|x| format!("{} {}", x.operation, x.table))
+                                        .collect();
+                                    let _ = write!(seg, "_h{:04x}", fnv(&shape.join(",")) & 0xffff);
                                 }
+                                seg
                             })
                             .collect::<Vec<_>>()
                             .join("_")
@@ -1051,30 +1088,33 @@ fn extract(
             let changes = crate::facts::changed_head_lines(git, &prev, &head)?;
             let facts: serde_json::Value = read_json(&fv_dir(git, &prev)?.join("facts.json"))?;
             let prev_map = read_json::<FvMap>(&fv_dir(git, &prev)?.join("fv-map.json")).ok();
-            let matches = match_previous(&facts, &build(git, rules, &base, &head, &[])?);
-            Ok((prev, changes, facts, prev_map, matches))
+            let prev_groups = prev_groups(&facts);
+            let fresh = build(git, rules, &base, &head, &[])?;
+            let matches = match_previous(&prev_groups, &fresh);
+            Ok((prev, changes, facts, prev_map, matches, prev_groups, fresh))
         })
         .transpose()?;
     let (carried_plans, carried_also): (Vec<Plan>, Vec<String>) = match (&old, &previous) {
-        (None, Some((_, _, _, Some(prev_map), matches))) => {
-            let new_of = |prev_id: &str| {
-                matches
-                    .iter()
-                    .find(|(_, p)| p.as_str() == prev_id)
-                    .map(|(n, _)| n.clone())
-            };
-            (
-                prev_map
-                    .plans
-                    .iter()
-                    .filter_map(|plan| {
-                        let mut plan = plan.clone();
-                        plan.group = new_of(&plan.group)?;
-                        Some(plan)
-                    })
-                    .collect(),
-                prev_map.also.iter().filter_map(|id| new_of(id)).collect(),
-            )
+        (None, Some((_, _, _, Some(prev_map), matches, prev_groups, fresh))) => {
+            let mut plans = Vec::new();
+            let mut also = Vec::new();
+            for (new_id, prev_id) in matches {
+                let (Some(pg), Some(g)) = (
+                    prev_groups.iter().find(|g| &g.id == prev_id),
+                    fresh.iter().find(|g| &g.id == new_id),
+                ) else {
+                    continue;
+                };
+                if let Some(plan) = prev_map.plans.iter().find(|p| &p.group == prev_id)
+                    && let Some(plan) = remap_plan(plan, pg, g)
+                {
+                    plans.push(plan);
+                }
+                if prev_map.also.contains(prev_id) {
+                    also.push(new_id.clone());
+                }
+            }
+            (plans, also)
         }
         _ => (Vec::new(), Vec::new()),
     };
@@ -1140,8 +1180,11 @@ fn extract(
     for group in &groups {
         let path = dir.join(group.spec());
         fs::create_dir_all(path.parent().context("spec has no folder")?)?;
-        let text = if let Some((prev, changes, facts, _, matches)) = &previous {
-            let mut fills = carried(git, prev, facts, matches.get(&group.id), group)?;
+        let text = if let Some((prev, changes, facts, _, matches, prev_groups, _)) = &previous {
+            let pg = matches
+                .get(&group.id)
+                .and_then(|id| prev_groups.iter().find(|g| &g.id == id));
+            let mut fills = carried(git, prev, facts, pg, group)?;
             for action in &group.actions {
                 let changed = std::iter::once((&action.cite.path, action.cite.line, action.end))
                     .chain(action.parts.iter().map(|(p, a, b)| (p, *a, *b)))
@@ -1176,8 +1219,24 @@ fn extract(
                 .map(|(id, _)| id)
                 .collect();
             if !lost.is_empty() {
-                let backup = path.with_extension("tla.bak");
-                fs::write(&backup, &before)?;
+                // A new backup each time: an earlier one may hold the only copy of other fills.
+                let mut backup = path.with_extension("tla.bak");
+                for n in 2.. {
+                    match fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&backup)
+                    {
+                        Ok(mut f) => {
+                            std::io::Write::write_all(&mut f, before.as_bytes())?;
+                            break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                            backup = path.with_extension(format!("tla.bak{n}"));
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
                 println!(
                     "{}: regions {} are gone; their fills are in {}: move them by hand",
                     group.spec(),
@@ -1272,79 +1331,210 @@ fn extract(
 }
 
 /// Fills of the previous head's group that shares the most files with `group`.
-/// Each new group's group at the previous head: the one with the same processes (file and
-/// function), else the one sharing the most when no other shares as many. A group with no
-/// clear match starts afresh, rather than taking another group's plan and fills.
-fn match_previous(facts: &serde_json::Value, groups: &[Group]) -> BTreeMap<String, String> {
-    let prev: Vec<(String, BTreeSet<(String, String)>)> = facts["groups"]
+/// A statement of a previous head's candidate: its id, first operation and table.
+type PrevStatement = (String, String, String);
+
+/// A previous head's group as `fv extract --from` reads it from its facts.
+struct PrevGroup {
+    id: String,
+    /// Each candidate's root, origin and statements.
+    candidates: Vec<(String, String, Vec<PrevStatement>)>,
+}
+
+fn prev_groups(facts: &serde_json::Value) -> Vec<PrevGroup> {
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+    facts["groups"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|g| {
-            let procs = g["processes"]
+        .map(|g| PrevGroup {
+            id: text(&g["id"]),
+            candidates: g["candidates"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|p| {
-                    (
-                        p["path"].as_str().unwrap_or_default().to_owned(),
-                        p["symbol"].as_str().unwrap_or_default().to_owned(),
-                    )
+                .map(|c| {
+                    // Facts from before origins: the cite's file and function.
+                    let origin = c["origin"].as_str().map_or_else(
+                        || format!("{}::{}", text(&c["path"]), text(&c["symbol"])),
+                        str::to_owned,
+                    );
+                    let statements = c["statements"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|st| {
+                            let op = text(&st["operation"])
+                                .split_whitespace()
+                                .next()
+                                .unwrap_or_default()
+                                .to_lowercase();
+                            (text(&st["id"]), op, text(&st["table"]))
+                        })
+                        .collect();
+                    (text(&c["root"]), origin, statements)
                 })
-                .collect();
-            (g["id"].as_str().unwrap_or_default().to_owned(), procs)
+                .collect(),
+        })
+        .collect()
+}
+
+/// Pairs each new group with its group at the previous head by their processes' own files and
+/// functions. A pair holds only when each is the other's single best match, so a split, a
+/// merge or a tie starts afresh instead of copying one group's plan and fills into two.
+fn match_previous(prev: &[PrevGroup], groups: &[Group]) -> BTreeMap<String, String> {
+    let set = |c: &mut dyn Iterator<Item = String>| -> BTreeSet<String> { c.collect() };
+    let new: Vec<(String, BTreeSet<String>)> = groups
+        .iter()
+        .map(|g| {
+            (
+                g.id.clone(),
+                set(&mut g.candidates.iter().map(|c| c.origin.clone())),
+            )
         })
         .collect();
-    let mut out = BTreeMap::new();
-    for group in groups {
-        let mine: BTreeSet<(String, String)> = group
-            .processes
+    let old: Vec<(String, BTreeSet<String>)> = prev
+        .iter()
+        .map(|g| {
+            (
+                g.id.clone(),
+                set(&mut g.candidates.iter().map(|c| c.1.clone())),
+            )
+        })
+        .collect();
+    pair_up(&new, &old)
+}
+
+/// One-to-one pairs of new and old ids whose sets are each other's single best overlap.
+fn pair_up(
+    new: &[(String, BTreeSet<String>)],
+    old: &[(String, BTreeSet<String>)],
+) -> BTreeMap<String, String> {
+    let best = |mine: &BTreeSet<String>, others: &[(String, BTreeSet<String>)]| {
+        let score = |o: &BTreeSet<String>| mine.intersection(o).count();
+        let top = others.iter().map(|(_, o)| score(o)).max().unwrap_or(0);
+        let hits: Vec<&String> = others
             .iter()
-            .map(|p| (p.source.cite.path.clone(), p.source.cite.symbol.clone()))
-            .collect();
-        let score = |other: &BTreeSet<(String, String)>| mine.intersection(other).count();
-        let best = prev.iter().map(|(_, k)| score(k)).max().unwrap_or(0);
-        let exact: Vec<&String> = prev
-            .iter()
-            .filter(|(_, k)| *k == mine)
+            .filter(|(_, o)| top > 0 && score(o) == top)
             .map(|(id, _)| id)
             .collect();
-        let top: Vec<&String> = prev
-            .iter()
-            .filter(|(_, k)| best > 0 && score(k) == best)
-            .map(|(id, _)| id)
-            .collect();
-        if let ([one], _) | ([], [one]) = (exact.as_slice(), top.as_slice()) {
-            out.insert(group.id.clone(), (*one).clone());
+        match hits.as_slice() {
+            [one] => Some((*one).clone()),
+            _ => None,
         }
+    };
+    new.iter()
+        .filter_map(|(id, mine)| {
+            let theirs = best(mine, old)?;
+            let back = old.iter().find(|(o, _)| *o == theirs)?;
+            (best(&back.1, new).as_deref() == Some(id.as_str())).then(|| (id.clone(), theirs))
+        })
+        .collect()
+}
+
+/// Each previous root's name in the new group, through the processes' own files and functions.
+fn root_map(prev: &PrevGroup, group: &Group) -> BTreeMap<String, String> {
+    prev.candidates
+        .iter()
+        .filter_map(|(root, origin, _)| {
+            let now = group.candidates.iter().find(|c| &c.origin == origin)?;
+            Some((root.clone(), now.root.clone()))
+        })
+        .collect()
+}
+
+/// The part of a statement id after `root#`: a position from an older map (`3`) becomes the
+/// stable `operation:table` (`#n` for a repeat) of that statement at the previous head.
+fn stable_rest(sts: &[PrevStatement], rest: &str) -> String {
+    let Some(k) = rest
+        .parse::<usize>()
+        .ok()
+        .filter(|k| (1..=sts.len()).contains(k))
+    else {
+        return rest.to_owned();
+    };
+    let (_, op, table) = &sts[k - 1];
+    let n = sts[..k]
+        .iter()
+        .filter(|(_, o, t)| o == op && t == table)
+        .count();
+    if n > 1 {
+        format!("{op}:{table}#{n}")
+    } else {
+        format!("{op}:{table}")
     }
-    out
+}
+
+/// A previous plan in the new group's names: roots renamed through their origin, and position
+/// ids from older maps turned into stable ids by the previous head's statements. None when one
+/// of its processes is gone.
+fn remap_plan(plan: &Plan, prev: &PrevGroup, group: &Group) -> Option<Plan> {
+    let roots = root_map(prev, group);
+    let stable = |root: &str, rest: &str| -> String {
+        prev.candidates
+            .iter()
+            .find(|c| c.0 == root)
+            .map_or_else(|| rest.to_owned(), |(_, _, sts)| stable_rest(sts, rest))
+    };
+    let id = |sid: &String| -> Option<String> {
+        let (root, rest) = sid.split_once('#')?;
+        Some(format!("{}#{}", roots.get(root)?, stable(root, rest)))
+    };
+    let mut plan = plan.clone();
+    plan.group = group.id.clone();
+    for p in &mut plan.processes {
+        let old_root = p.root.clone();
+        p.root = roots.get(&old_root)?.clone();
+        for step in &mut p.steps {
+            *step = step.iter().map(&id).collect::<Option<_>>()?;
+        }
+        p.dropped = p
+            .dropped
+            .iter()
+            .map(|(sid, why)| Some((id(sid)?, why.clone())))
+            .collect::<Option<_>>()?;
+    }
+    Some(plan)
 }
 
 fn carried(
     git: &Git,
     prev: &str,
     facts: &serde_json::Value,
-    prev_group: Option<&String>,
+    prev_group: Option<&PrevGroup>,
     group: &Group,
 ) -> Result<BTreeMap<String, String>> {
-    let best = prev_group.and_then(|id| {
+    let best = prev_group.and_then(|pg| {
         facts["groups"]
             .as_array()
             .into_iter()
             .flatten()
-            .find(|g| g["id"].as_str() == Some(id.as_str()))
+            .find(|g| g["id"].as_str() == Some(pg.id.as_str()))
     });
-    let Some(best) = best else {
+    let (Some(best), Some(pg)) = (best, prev_group) else {
         return Ok(BTreeMap::new());
     };
+    let roots = root_map(pg, group);
     let spec = format!(
         "{}/{}.tla",
         best["id"].as_str().unwrap_or_default(),
         best["module"].as_str().unwrap_or_default()
     );
     let text = fs::read_to_string(fv_dir(git, prev)?.join(spec)).unwrap_or_default();
-    let (_, mut fills) = skeleton::regions(&text);
+    let (_, fills) = skeleton::regions(&text);
+    // Region names start with their process's name: follow a renamed process (the longest old
+    // name that fits, so `run_2` is not read as `run`).
+    let mut fills: BTreeMap<String, String> = fills
+        .into_iter()
+        .map(|(id, body)| {
+            let renamed = roots
+                .iter()
+                .filter(|(old, _)| id.starts_with(&format!("{old}_")))
+                .max_by_key(|(old, _)| old.len())
+                .map(|(old, new)| format!("{new}{}", &id[old.len()..]));
+            (renamed.unwrap_or(id), body)
+        })
+        .collect();
     // Actions that no longer exist lose their fills; every other region carries over.
     fills.retain(|id, _| {
         !id.contains('_') || group.actions.iter().any(|a| &a.name == id) || id.ends_with("_undo")
