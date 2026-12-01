@@ -37,6 +37,11 @@ pub(super) struct Action {
     /// What the step does, in words: "insert ledger, update referees".
     pub what: String,
     pub kind: ActionKind,
+    /// The statements that wait when another process holds their table, by their place in the
+    /// step (0 is `cite`, then `parts`) and table: a `FOR UPDATE` read without SKIP LOCKED, an
+    /// UPDATE or a DELETE.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<(usize, String)>,
 }
 
 /// Which part of a transaction an action is.
@@ -504,6 +509,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         parts: Vec::new(),
                         what: "begins a transaction".to_owned(),
                         kind: ActionKind::Begin,
+                        waits: Vec::new(),
                     });
                     if input.timestamps {
                         body.push_str("  /\\ txStart' = [txStart EXCEPT ![p] = clock]\n");
@@ -554,6 +560,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                             .collect::<Vec<_>>()
                             .join(", "),
                         kind: ActionKind::Step,
+                        waits: waits_of(s, label.tx.is_some()),
                     });
                     let recheck = guards.iter().find(|g| {
                         g.kind == "recheck" && g.name == format!("Recheck_{}", label.name)
@@ -622,6 +629,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         parts: Vec::new(),
                         what: "commits".to_owned(),
                         kind: ActionKind::Commit,
+                        waits: Vec::new(),
                     });
                     let _ = writeln!(out, "{}_effect(p) ==", label.name);
                     hole(
@@ -898,6 +906,27 @@ pub(super) fn added_promises(fills: &BTreeMap<String, String>) -> Vec<Promise> {
 }
 
 /// An UPDATE or DELETE: Postgres locks the rows it changes until the transaction ends.
+/// The statements of a step that wait while another process holds their table, by place and
+/// table. The same rules as the model's lock acquisitions: only inside a transaction, the first
+/// statement per table decides, and a SKIP LOCKED read never waits (so its table never does).
+fn waits_of(s: &Statement, in_tx: bool) -> Vec<(usize, String)> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    if !in_tx {
+        return out;
+    }
+    for (i, x) in s.all().enumerate() {
+        let takes = x.lock.is_some() || locks_rows(x);
+        if !takes || !seen.insert(x.table.clone()) {
+            continue;
+        }
+        if !x.lock.as_ref().is_some_and(|l| l.skip_locked) {
+            out.push((i, x.table.clone()));
+        }
+    }
+    out
+}
+
 fn locks_rows(s: &Statement) -> bool {
     matches!(s.operation.as_str(), "update" | "delete")
 }

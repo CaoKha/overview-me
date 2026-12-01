@@ -33,11 +33,16 @@ fn citations<'a>(cites: impl IntoIterator<Item = &'a Cite>) -> String {
 }
 
 /// Splits `s` at `sep` outside quotes and brackets (`()`, `[]`, `{}`, `<<>>`).
-fn split_top<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
+pub(super) fn split_top<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
     let (mut depth, mut quoted, mut start, mut out) = (0i32, false, 0, Vec::new());
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        // Only whole characters: a key such as `comptesÉpargne` has multi-byte ones.
+        if !s.is_char_boundary(i) {
+            i += 1;
+            continue;
+        }
         let rest = &s[i..];
         match bytes[i] {
             b'"' => quoted = !quoted,
@@ -67,7 +72,7 @@ fn split_top<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
 }
 
 /// The entries of a TLA+ function value `(k1 :> v1 @@ k2 :> v2)`, if `text` is one.
-fn entries(text: &str) -> Option<Vec<(&str, &str)>> {
+pub(super) fn entries(text: &str) -> Option<Vec<(&str, &str)>> {
     let inner = text.strip_prefix('(')?.strip_suffix(')')?;
     split_top(inner, " @@ ")
         .into_iter()
@@ -401,6 +406,18 @@ pub(super) fn render(
         traces.insert((g.id.clone(), p.name.clone()), id);
     }
     let trace_of = |group: &str, promise: &str| traces.get(&(group.to_owned(), promise.to_owned()));
+    // Each violation's replay schedule, beside its spec: the steps a test drives the code through.
+    // They are written only once the report is, so the two never disagree.
+    let mut schedules = std::collections::HashMap::new();
+    for (g, p, result) in &findings {
+        let (Some(trace), Some(id)) = (&result.output.trace, trace_of(&g.id, &p.name)) else {
+            continue;
+        };
+        if let Some(s) = super::schedule::build(g, &p.name, id, trace, result.output.loop_to) {
+            let path = root.join(&g.id).join(format!("{}.schedule.json", p.name));
+            schedules.insert((g.id.clone(), p.name.clone()), (path, s));
+        }
+    }
     let replay = |group: &str, promise: &str| {
         let id = trace_of(group, promise)?;
         map.replays
@@ -818,6 +835,17 @@ pub(super) fn render(
         "OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check {map_path}"
     );
     md.push_str("```\n");
+    // A group folder must be a real folder: a symlink would send schedules into another run.
+    for (path, _) in schedules.values() {
+        if let Some(dir) = path.parent()
+            && fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir())
+        {
+            anyhow::bail!(
+                "{} is not a folder: refusing to write its schedules",
+                dir.display()
+            );
+        }
+    }
     let report = root.join("report.md");
     let mut out = OpenOptions::new()
         .write(true)
@@ -827,6 +855,30 @@ pub(super) fn render(
         .open(&report)
         .with_context(|| format!("opening {} (use --fresh to overwrite)", report.display()))?;
     out.write_all(md.as_bytes())?;
+    // Schedules of traces that no longer exist go, in every group folder, dropped groups
+    // included; the current ones replace them.
+    let group_dir = |e: &fs::DirEntry| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        e.file_type().is_ok_and(|t| t.is_dir())
+            && name
+                .strip_prefix('g')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    for sub in fs::read_dir(root)?.flatten().filter(group_dir) {
+        for entry in fs::read_dir(sub.path())?.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".schedule.json")
+            {
+                fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    for (path, schedule) in schedules.values() {
+        super::write_json(path, schedule)?;
+    }
     println!("Wrote {}", report.display());
     let unplayed = findings
         .iter()
@@ -842,10 +894,13 @@ pub(super) fn render(
             .filter(|(g, p, _)| replay(&g.id, &p.name).is_none())
         {
             println!(
-                "  {} in {}: trace {}",
+                "  {} in {}: trace {}, schedule {}",
                 p.name,
                 g.id,
-                trace_of(&g.id, &p.name).map_or("", String::as_str)
+                trace_of(&g.id, &p.name).map_or("", String::as_str),
+                schedules
+                    .get(&(g.id.clone(), p.name.clone()))
+                    .map_or_else(String::new, |(path, _)| path.display().to_string())
             );
         }
     }
