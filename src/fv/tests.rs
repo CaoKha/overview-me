@@ -111,54 +111,41 @@ fn spec_path(repo: &TempRepo, head: &str) -> PathBuf {
         .join(format!("{head}.fv"))
 }
 
-/// Add 30 steps to the fixture's 11 regions. Only the unlocked read of receipts can be dropped.
-fn large_fixture(tag: &str, with_drop: bool) -> (TempRepo, String, String) {
+/// Add 30 steps to the fixture's 11 regions.
+fn large_fixture(tag: &str) -> (TempRepo, String, String) {
     let (repo, base, _) = fixture(tag);
-    let mut reads = "    await tx.select().from(charges)\n".repeat(28);
-    if with_drop {
-        repo.write(
-            "src/receipts.ts",
-            "const app = pgSchema('app')\nexport const receipts = app.table('receipts', { id: serial('id') })\n",
-        );
-        reads.push_str(
-            "    await tx.select().from(receipts)\n    await tx.select().from(receipts).for('update')\n",
-        );
-    } else {
-        reads.push_str(&"    await tx.select().from(charges)\n".repeat(2));
-    }
+    let reads = "    await tx.select().from(charges)\n".repeat(30);
     let settle = fs::read_to_string(repo.path().join("src/settle.ts")).expect("settle");
     let settle = settle.replace("    const rows", &format!("{reads}    const rows"));
-    let import = if with_drop {
-        "import { receipts } from './receipts'\n"
-    } else {
-        ""
-    };
-    repo.write("src/settle.ts", &format!("{import}{settle}"));
+    repo.write("src/settle.ts", &settle);
     let head = repo.commit("add reads");
     (repo, base, head)
 }
 
 #[test]
-fn extract_skips_an_oversize_group_without_a_reason() {
+fn extract_writes_spec_for_an_oversize_plan_without_a_reason() {
     if !checker_present() {
         return;
     }
-    let (repo, base, head) = large_fixture("fv-too-big", false);
+    let (repo, base, head) = large_fixture("fv-too-big");
     let git = Git::new(repo.path());
     let rules = Rules::load(None).expect("rules");
     extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
     let root = spec_path(&repo, &head);
-    assert!(!root.join("g1/G1.tla").exists());
+    assert!(root.join("g1/G1.tla").is_file());
     let map_path = root.join("fv-map.json");
     let map: FvMap = read_json(&map_path).expect("map");
     let groups = build(&git, &rules, &base, &head, &map.plans).expect("build");
     assert_eq!(
         validate(&git, &root, &groups, &map).expect("validate"),
         [
-            r#"plan g1: 41 regions to fill, over the cap of 40: drop statements the promises do not read, merge steps the code makes atomic, or set "oversize": "<reason>" in the plan"#
+            r#"plan g1: 41 regions to fill, over the cap of 40: drop statements the promises do not read or merge steps the code makes atomic, then rerun fv extract; or set "oversize": "<reason>" in the plan"#
         ],
     );
     for command in [
+        Command::Validate {
+            map: map_path.clone(),
+        },
         Command::Check {
             map: map_path.clone(),
         },
@@ -176,7 +163,7 @@ fn extract_writes_an_oversize_group_with_a_reason() {
     if !checker_present() {
         return;
     }
-    let (repo, base, head) = large_fixture("fv-allow-oversize", false);
+    let (repo, base, head) = large_fixture("fv-allow-oversize");
     let git = Git::new(repo.path());
     let rules = Rules::load(None).expect("rules");
     let extract = || extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
@@ -189,30 +176,8 @@ fn extract_writes_an_oversize_group_with_a_reason() {
     extract();
     let spec = fs::read_to_string(root.join("g1/G1.tla")).expect("spec");
     assert_eq!(skeleton::regions(&spec).1.len(), MAX_HOLES + 1);
-}
-
-#[test]
-fn an_oversize_draft_drops_an_irrelevant_read() {
-    let (repo, base, head) = large_fixture("fv-condense", true);
-    let git = Git::new(repo.path());
-    let rules = Rules::load(None).expect("rules");
-    let groups = build(&git, &rules, &base, &head, &[]).expect("build");
-    let group = &groups[0];
-    assert_eq!(group.holes, MAX_HOLES);
-    assert!(group.problems.is_empty(), "{:?}", group.problems);
-    let job = group
-        .plan
-        .processes
-        .iter()
-        .find(|p| p.root == "settleJob")
-        .expect("job");
-    assert_eq!(
-        job.dropped,
-        BTreeMap::from([(
-            "settleJob#29".into(),
-            "auto: no other modelled process or promise uses it".into(),
-        )]),
-    );
+    let groups = build(&git, &rules, &base, &head, &map.plans).expect("build");
+    assert!(groups[0].problems.is_empty(), "{:?}", groups[0].problems);
 }
 
 #[test]

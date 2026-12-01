@@ -80,9 +80,10 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    - `promises`: the suggested ones that matter for this PR. This is the only step that chooses
      them, and each one you keep must end with a verdict.
 
-   Extract caps each group at 40 regions to fill and pre-drops statements it can prove irrelevant when
-   drafting a larger group. If it is still too big, extract writes no spec until the plan drops
-   more statements, merges more steps, or sets `oversize` with a reason. Never drop a promise to fit.
+   Extract caps each group at 40 regions to fill. Over the cap, it says so: shrink the plan
+   (drop statements the promises do not read, merge steps the code makes atomic) and rerun extract
+   before filling. If the promises need the larger model, set `"oversize"` in the plan to a one-line
+   reason; the report shows it. Never drop a promise to fit.
 
    Rerun `fv extract` (without `--from`): it validates the plan, prints any problem, and writes the
    skeleton from it. `fv validate` rejects a step that is not atomic in the code (statements not
