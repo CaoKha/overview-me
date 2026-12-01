@@ -148,10 +148,12 @@ fn extract_writes_spec_for_an_oversize_plan_without_a_reason() {
         },
         Command::Check {
             map: map_path.clone(),
+            groups: Vec::new(),
         },
         Command::Render {
             map: map_path.clone(),
             fresh: false,
+            groups: Vec::new(),
         },
     ] {
         assert!(!run(&git, &rules, command).expect("reject the plan"));
