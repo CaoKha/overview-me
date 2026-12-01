@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::git::Git;
-use crate::map::ChangeMap;
+use crate::map::{ChangeMap, read_json, write_json_pretty};
 
 /// Lines around a finding's range searched for its `existing_code`.
 const SLACK: usize = 3;
@@ -590,16 +590,8 @@ pub fn run(
     head: Option<&str>,
     out: Option<PathBuf>,
 ) -> Result<PathBuf> {
-    let map: ChangeMap = serde_json::from_str(
-        &std::fs::read_to_string(map_path)
-            .with_context(|| format!("reading {}", map_path.display()))?,
-    )
-    .with_context(|| format!("parsing {}", map_path.display()))?;
-    let value: Value = serde_json::from_str(
-        &std::fs::read_to_string(review)
-            .with_context(|| format!("reading {}", review.display()))?,
-    )
-    .with_context(|| format!("parsing {}", review.display()))?;
+    let map: ChangeMap = read_json(map_path)?;
+    let value: Value = read_json(review)?;
     let mut report = parse(&value).with_context(|| format!("reading {}", review.display()))?;
     report.commits.extend(head.map(str::to_owned));
     if report.commits.is_empty() {
@@ -626,8 +618,7 @@ pub fn run(
         git.show(&map.head, p)
     });
     let out = out.unwrap_or_else(|| path_for(map_path, &map.head));
-    std::fs::write(&out, serde_json::to_string_pretty(&file)? + "\n")
-        .with_context(|| format!("writing {}", out.display()))?;
+    write_json_pretty(&out, &file)?;
     print_summary(&out, &file);
     Ok(out)
 }

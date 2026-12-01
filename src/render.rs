@@ -217,6 +217,11 @@ pub(crate) fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
+/// Text that stays in one markdown table cell.
+pub(crate) fn cell(value: &str) -> String {
+    value.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
 /// The Findings section: a summary line, the findings on stops, those outside the change, and
 /// how many were rejected.
 pub fn findings_section(map: &ChangeMap, file: &crate::findings::FindingsFile) -> String {
@@ -524,7 +529,7 @@ pub fn page(map: &ChangeMap, flow: &FlowFile, changes: &Changes, kind: &Kind<'_>
             let _ = writeln!(
                 w,
                 "| `{}` `{}` | {} | {} |",
-                l.symbol.replace('|', "\\|"),
+                cell(&l.symbol),
                 l.at,
                 l.nodes.join(", "),
                 slot(hint)
@@ -561,7 +566,7 @@ pub fn page(map: &ChangeMap, flow: &FlowFile, changes: &Changes, kind: &Kind<'_>
                 w,
                 "| {} {} | {status} | {code} | {} |",
                 c.id,
-                c.text.replace('|', "\\|"),
+                cell(&c.text),
                 c.tests.len()
             );
         }

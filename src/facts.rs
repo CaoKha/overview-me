@@ -244,6 +244,9 @@ fn parse_diff(raw: &[u8]) -> Vec<FileDiff> {
             file.submodule |= line.ends_with(" 160000");
         }
     }
+    for f in &mut files {
+        f.bad_path |= f.path.is_empty();
+    }
     files
 }
 
@@ -507,7 +510,7 @@ pub(crate) fn changes_in_with(
     // Files marked `-diff` in .gitattributes are generated: one check-attr for all of them.
     let paths: Vec<&str> = files
         .iter()
-        .filter(|f| !f.bad_path && !f.path.is_empty() && !f.deleted)
+        .filter(|f| !f.bad_path && !f.deleted)
         .map(|f| f.path.as_str())
         .collect();
     let generated = generated_paths(git, head, &paths)?;
@@ -517,15 +520,13 @@ pub(crate) fn changes_in_with(
         lanes: Lanes::new(
             files
                 .iter()
-                .filter(|f| {
-                    !f.bad_path && !f.path.is_empty() && !f.submodule && !rules.is_test(&f.path)
-                })
+                .filter(|f| !f.bad_path && !f.submodule && !rules.is_test(&f.path))
                 .map(|f| f.path.as_str()),
         ),
         ..Changes::default()
     };
     for mut f in files {
-        if f.bad_path || f.path.is_empty() {
+        if f.bad_path {
             out.skipped.push(Skipped {
                 file: f.path,
                 reason: "path is not valid UTF-8",
@@ -1035,25 +1036,8 @@ mod tests {
     /// A repo whose config tries every setting that changes diff output.
     #[test]
     fn changes_ignore_hostile_git_config() {
-        let dir = std::env::temp_dir().join(format!("overview-me-hostile-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let sh = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .args(args)
-                .output()
-                .expect("git runs")
-                .status
-                .success();
-            assert!(ok, "git {args:?}");
-        };
-        sh(&["init", "-q"]);
+        let repo = crate::testutil::TempRepo::new("hostile");
         for (k, v) in [
-            ("user.email", "t@t"),
-            ("user.name", "t"),
-            ("commit.gpgsign", "false"),
             ("diff.noprefix", "true"),
             ("diff.mnemonicPrefix", "true"),
             ("diff.interHunkContext", "10"),
@@ -1062,28 +1046,30 @@ mod tests {
             ("diff.external", "false"),
             ("diff.relative", "true"),
         ] {
-            sh(&["config", k, v]);
+            repo.git(&["config", k, v]);
         }
-        let file = dir.join("é x.ts");
         let body: Vec<String> = (1..=12).map(|i| format!("const v{i} = {i}")).collect();
-        std::fs::write(&file, body.join("\n") + "\n").expect("write");
-        std::fs::write(dir.join("gone.ts"), "const g = 1\n").expect("write");
-        std::fs::create_dir_all(dir.join("sub")).expect("sub dir");
-        std::fs::write(dir.join("sub/keep.ts"), "const k = 1\n").expect("write");
-        sh(&["add", "-A"]);
-        sh(&["commit", "-q", "-m", "base"]);
+        repo.write("é x.ts", &(body.join("\n") + "\n"));
+        repo.write("gone.ts", "const g = 1\n");
+        repo.write("sub/keep.ts", "const k = 1\n");
+        repo.commit("base");
         let mut changed = body.clone();
         changed[2] = "const v3 = 30".into();
         changed[6] = "const v7 = 70".into();
-        std::fs::write(&file, changed.join("\n") + "\n").expect("write");
-        std::fs::write(dir.join("bin.ts"), b"const s = 'caf\xe9'\n").expect("write");
-        std::fs::remove_file(dir.join("gone.ts")).expect("rm");
-        sh(&["add", "-A"]);
-        sh(&["commit", "-q", "-m", "head"]);
+        repo.write("é x.ts", &(changed.join("\n") + "\n"));
+        std::fs::write(repo.path().join("bin.ts"), b"const s = 'caf\xe9'\n").expect("write");
+        std::fs::remove_file(repo.path().join("gone.ts")).expect("rm");
+        repo.commit("head");
 
         let rules = Rules::load(None).expect("rules");
         // Run from a subdirectory: with diff.relative, git would hide files outside it.
-        let got = changes(&Git::new(&dir.join("sub")), &rules, "HEAD~1", "HEAD").expect("changes");
+        let got = changes(
+            &Git::new(&repo.path().join("sub")),
+            &rules,
+            "HEAD~1",
+            "HEAD",
+        )
+        .expect("changes");
         let mut units: Vec<(String, u32, u32)> = got
             .units
             .iter()
@@ -1099,7 +1085,6 @@ mod tests {
             ]
         );
         assert_eq!(got.deleted, vec!["gone.ts"]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

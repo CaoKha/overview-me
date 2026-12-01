@@ -190,7 +190,7 @@ impl Lang {
     /// Whether `path` is a file whose tests the language's runner collects: pytest reads
     /// `test_*.py` and `*_test.py`, `go test` reads `*_test.go`. Other languages mark tests in code.
     fn collects_tests(self, path: &str) -> bool {
-        let file = path.rsplit('/').next().unwrap_or(path);
+        let file = file_name(path);
         let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
         match self {
             Self::Python => stem.starts_with("test_") || stem.ends_with("_test"),
@@ -226,6 +226,11 @@ pub fn same_go_package(a: &str, b: &str) -> bool {
 
 pub(crate) fn dir(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
+}
+
+/// The last segment of a `/` path.
+pub(crate) fn file_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, f)| f)
 }
 
 /// Parses `source`; `None` for languages without a grammar here (they map to whole-file nodes).

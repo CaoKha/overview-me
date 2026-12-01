@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Config, ConfigKind, read_json, write_json};
+use super::{Config, read_json, write_json};
 use crate::git::Git;
 
 const INSTALL: &str =
@@ -59,9 +59,7 @@ impl Verdict {
         if self.output.distinct.is_none() || self.output.generated.is_none() {
             return false;
         }
-        let promise = match &config.kind {
-            ConfigKind::Main { promise } | ConfigKind::Mutation { promise } => promise,
-        };
+        let promise = &config.promise;
         let traced = self.output.trace.as_ref().is_some_and(|t| !t.is_empty());
         let violated = match (
             self.exit,
@@ -89,10 +87,7 @@ pub(super) fn guards_ignored<'a>(
     verdict: impl Fn(&Config) -> Option<&'a Verdict>,
 ) -> Vec<&'a str> {
     let mut groups: BTreeMap<&str, bool> = BTreeMap::new();
-    for c in configs
-        .iter()
-        .filter(|c| matches!(c.kind, ConfigKind::Mutation { .. }))
-    {
+    for c in configs.iter().filter(|c| c.mutation) {
         // Only a real violation counts: a run stopped at a limit says nothing.
         let broke = verdict(c).is_some_and(|v| v.valid_for(c) && v.exit != 0);
         *groups.entry(&c.group).or_default() |= broke;

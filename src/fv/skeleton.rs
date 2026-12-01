@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use super::statement::{Process, Statement, Transaction};
+use super::statement::{Access, Process, Statement, Transaction};
 use super::{Cite, Kind};
 
 pub(super) const FILL: &str = "\\* fill ";
@@ -18,9 +18,27 @@ pub(super) const STALE: &str = "\\* stale:";
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Guard {
     pub name: String,
-    pub kind: &'static str,
+    pub kind: GuardKind,
     #[serde(flatten)]
     pub cite: Cite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum GuardKind {
+    Lock,
+    Recheck,
+    Timeout,
+}
+
+impl std::fmt::Display for GuardKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Lock => "lock",
+            Self::Recheck => "recheck",
+            Self::Timeout => "timeout",
+        })
+    }
 }
 
 /// One generated action and the code it stands for.
@@ -241,20 +259,20 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         {
                             guards.push(Guard {
                                 name: format!("Lock_{}", label.name),
-                                kind: "lock",
+                                kind: GuardKind::Lock,
                                 cite: lock.cite.clone(),
                             });
                         }
                         // A recheck after a read in the same atomic step sees the state that
                         // read saw, so switching it off changes nothing: not a guard.
                         let after_read = read_before;
-                        read_before |= part.kind == "read";
+                        read_before |= part.kind == Access::Read;
                         if let Some(recheck) = part.recheck.as_ref().filter(|_| !after_read) {
                             let name = format!("Recheck_{}", label.name);
                             if !guards.iter().any(|g| g.name == name) {
                                 guards.push(Guard {
                                     name,
-                                    kind: "recheck",
+                                    kind: GuardKind::Recheck,
                                     cite: recheck.clone(),
                                 });
                             }
@@ -287,7 +305,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     {
                         guards.push(Guard {
                             name: format!("Timeout_{}", label.name),
-                            kind: "timeout",
+                            kind: GuardKind::Timeout,
                             cite: timeout.clone(),
                         });
                     }
@@ -296,7 +314,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             }
         }
     }
-    let has_timeout = guards.iter().any(|g| g.kind == "timeout");
+    let has_timeout = guards.iter().any(|g| g.kind == GuardKind::Timeout);
     // The tables each step locks: a `FOR UPDATE` read (switched by its guard, maybe SKIP
     // LOCKED), and every UPDATE or DELETE, which locks its rows until commit in Postgres.
     let acquires: BTreeMap<String, Vec<(String, Option<String>, bool)>> = labels
@@ -522,10 +540,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                 }
                 LabelKind::Statement(si) => {
                     let s = &input.statements[si];
-                    let parts: Vec<String> = s
-                        .all()
-                        .map(|x| format!("{}:{}", x.source.cite.path, x.source.cite.line))
-                        .collect();
+                    let parts: Vec<String> = s.all().map(|x| x.source.cite.at()).collect();
                     let tables: Vec<String> = s
                         .all()
                         .map(|x| {
@@ -563,7 +578,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         waits: waits_of(s, label.tx.is_some()),
                     });
                     let recheck = guards.iter().find(|g| {
-                        g.kind == "recheck" && g.name == format!("Recheck_{}", label.name)
+                        g.kind == GuardKind::Recheck && g.name == format!("Recheck_{}", label.name)
                     });
                     let mut hint = format!(
                         "the effect of this {} on {} as primed state variables (UNCHANGED for the rest)",
@@ -674,7 +689,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
         );
         let _ = write!(out, "{}", unchanged(&["pc", "holder", "tries"]));
         next.push(format!("{}_fail(p)", names[p]));
-        for g in guards.iter().filter(|g| g.kind == "timeout") {
+        for g in guards.iter().filter(|g| g.kind == GuardKind::Timeout) {
             let Some(begin) = list
                 .iter()
                 .position(|l| g.name == format!("Timeout_{}", l.name))

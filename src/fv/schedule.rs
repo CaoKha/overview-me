@@ -7,8 +7,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::Group;
+use super::report::{text, who};
 use super::results::TraceStep;
 use super::skeleton::ActionKind;
+use crate::flow::span_path;
 
 #[derive(Debug, Serialize)]
 pub(super) struct Schedule {
@@ -152,10 +154,6 @@ pub(super) struct Step {
     pub changes: BTreeMap<String, String>,
 }
 
-fn text(v: &Value) -> String {
-    v.as_str().map_or_else(|| v.to_string(), str::to_owned)
-}
-
 /// A model value with each process key, `<<"job", 2>>`, written as its process name.
 fn named(v: &str, keys: &[(String, String)], names: &[String]) -> String {
     let mut out = v.to_owned();
@@ -184,15 +182,8 @@ fn parse_key(key: &str) -> Option<(String, u32)> {
 
 /// An action's code as `path:line` or `path:start-end`, merged statements included.
 fn code_of(a: &super::skeleton::Action) -> Vec<String> {
-    let range = |path: &str, from: usize, to: usize| {
-        if to > from {
-            format!("{path}:{from}-{to}")
-        } else {
-            format!("{path}:{from}")
-        }
-    };
-    std::iter::once(range(&a.cite.path, a.cite.line, a.end))
-        .chain(a.parts.iter().map(|(p, f, t)| range(p, *f, *t)))
+    std::iter::once(span_path(&a.cite.path, a.cite.line, a.end))
+        .chain(a.parts.iter().map(|(p, f, t)| span_path(p, *f, *t)))
         .collect()
 }
 
@@ -205,26 +196,8 @@ pub(super) fn build(
 ) -> Option<Schedule> {
     let first = trace.first()?;
     let keys = per_process(&first.state, "pc");
-    let names: Vec<String> = keys
-        .iter()
-        .map(|(k, _)| {
-            parse_key(k).map_or_else(
-                || k.clone(),
-                |(name, n)| {
-                    if keys
-                        .iter()
-                        .filter(|(o, _)| o.contains(&format!("\"{name}\"")))
-                        .count()
-                        > 1
-                    {
-                        format!("{name} #{n}")
-                    } else {
-                        name
-                    }
-                },
-            )
-        })
-        .collect();
+    let all: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
+    let names: Vec<String> = all.iter().map(|k| who(k, &all)).collect();
     let processes = keys
         .iter()
         .zip(&names)
@@ -233,7 +206,7 @@ pub(super) fn build(
             let p = group.processes.iter().find(|p| super::root_of(p) == root)?;
             Some(Process {
                 name: name.clone(),
-                root: format!("{}:{}", p.source.cite.path, p.source.cite.line),
+                root: p.source.cite.at(),
                 copy,
             })
         })

@@ -1,11 +1,8 @@
 function savedNumber(key, ok) {
-  try {
-    const stored = localStorage.getItem(key);
-    if (stored === null) return null;
-    const value = Number(stored);
-    if (Number.isFinite(value) && ok(value)) return value;
-  } catch {}
-  return null;
+  const stored = saved(key);
+  if (stored === null) return null;
+  const value = Number(stored);
+  return Number.isFinite(value) && ok(value) ? value : null;
 }
 
 // Drag, resize and remember the side panel (desktop), or the bottom sheet height (phones).
@@ -19,8 +16,8 @@ function panelResize(panel) {
   if (width !== null) panel.style.setProperty('--panel-width', `${width}px`);
   let panelPosition = null;
   try {
-    const saved = JSON.parse(localStorage.getItem(panelPositionKey));
-    if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) panelPosition = saved;
+    const stored = JSON.parse(saved(panelPositionKey));
+    if (stored && Number.isFinite(stored.x) && Number.isFinite(stored.y)) panelPosition = stored;
   } catch {}
   const sheetHeight = savedNumber(panelHeightKey, (n) => n >= 25 && n <= 90);
   if (sheetHeight !== null) panel.style.setProperty('--sheet-height', `${sheetHeight}vh`);
@@ -38,13 +35,13 @@ function panelResize(panel) {
     panel.style.setProperty('--panel-top', `${panelPosition.y}px`);
   };
   const persistPosition = () => {
-    try { if (panelPosition) localStorage.setItem(panelPositionKey, JSON.stringify(panelPosition)); } catch {}
+    if (panelPosition) save(panelPositionKey, JSON.stringify(panelPosition));
   };
   const persistSize = (dx, dy) => {
     const style = panel.style;
     for (const [axis, property, key] of [[dx, '--panel-width', panelWidthKey], [dy, '--panel-height', desktopHeightKey]]) {
       if (axis && style.getPropertyValue(property)) {
-        try { localStorage.setItem(key, parseFloat(style.getPropertyValue(property))); } catch {}
+        save(key, parseFloat(style.getPropertyValue(property)));
       }
     }
     persistPosition();
@@ -101,12 +98,12 @@ function panelResize(panel) {
     grip.addEventListener('dblclick', () => {
       if (dx) {
         panel.style.removeProperty('--panel-width');
-        try { localStorage.removeItem(panelWidthKey); } catch {}
+        save(panelWidthKey, null);
       }
       if (dy) {
         panel.style.removeProperty('--panel-height');
         panel.classList.remove('panel-sized');
-        try { localStorage.removeItem(desktopHeightKey); } catch {}
+        save(desktopHeightKey, null);
       }
       place();
       persistPosition();
@@ -144,7 +141,7 @@ function panelResize(panel) {
     if (move?.id !== ev.pointerId) return;
     if (move.phone) {
       const height = panel.style.getPropertyValue('--sheet-height');
-      try { if (height) localStorage.setItem(panelHeightKey, parseFloat(height)); } catch {}
+      if (height) save(panelHeightKey, parseFloat(height));
     } else persistPosition();
     move = null;
     panel.classList.remove('dragging');
@@ -153,12 +150,12 @@ function panelResize(panel) {
     if (!headTarget(ev)) return;
     if (innerWidth <= 640) {
       panel.style.removeProperty('--sheet-height');
-      try { localStorage.removeItem(panelHeightKey); } catch {}
+      save(panelHeightKey, null);
     } else {
       panelPosition = null;
       panel.style.removeProperty('--panel-left');
       panel.style.removeProperty('--panel-top');
-      try { localStorage.removeItem(panelPositionKey); } catch {}
+      save(panelPositionKey, null);
     }
   });
   new ResizeObserver(() => { place(); updateAria(); }).observe(panel);
@@ -191,10 +188,7 @@ function treeResize(split) {
     if (width === null) style.removeProperty('--tree-width');
     else style.setProperty('--tree-width', `${Math.round(Math.min(Math.max(min, width), max()))}px`);
     report();
-    try {
-      if (width === null) localStorage.removeItem(treeWidthKey);
-      else localStorage.setItem(treeWidthKey, String(Math.round(tree().getBoundingClientRect().width)));
-    } catch {}
+    save(treeWidthKey, width === null ? null : String(Math.round(tree().getBoundingClientRect().width)));
   };
   let drag = null;
   grip.addEventListener('pointerdown', (ev) => {

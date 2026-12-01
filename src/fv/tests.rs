@@ -603,9 +603,8 @@ fn an_unnamed_liveness_violation_belongs_to_the_configs_property() {
         module: "G1".into(),
         file: "G1.Terminates.cfg".into(),
         text: String::new(),
-        kind: ConfigKind::Main {
-            promise: "Terminates".into(),
-        },
+        promise: "Terminates".into(),
+        mutation: false,
     };
     let verdict: results::Verdict = serde_json::from_value(serde_json::json!({
         "exit": 13, "status": "liveness", "name": null, "distinct": 1, "generated": 1,

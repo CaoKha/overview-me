@@ -14,11 +14,12 @@ use serde::Serialize;
 use crate::facts::{self, Changes, Skipped, Unit, to_u32};
 use crate::git::Git;
 use crate::map::{
-    ChangeMap, Deletion, Edge, EdgeKind, Grouping, MAX_AT, Node, Risk, Site, TestRef,
+    ChangeMap, Deletion, Edge, EdgeKind, Grouping, Node, Risk, Site, TestRef, push_at, read_json,
+    write_json_pretty,
 };
 use crate::rules::{Lanes, Rules};
 use crate::scope::{Scope, under};
-use crate::symbols::{self, Symbol};
+use crate::symbols::{self, Symbol, file_name};
 
 /// Folder drafts start above this many symbol, deletion and move nodes.
 const LARGE_THRESHOLD: usize = 300;
@@ -120,11 +121,7 @@ fn draft_nodes(units: &[Unit]) -> Vec<Draft<'_>> {
             let first = us[0];
             let symbol = match first.ident {
                 Some(_) => first.symbol.clone(),
-                None => format!(
-                    "{} {}",
-                    first.symbol,
-                    first.file.rsplit('/').next().unwrap_or(&first.file)
-                ),
+                None => format!("{} {}", first.symbol, file_name(&first.file)),
             };
             let node = Node {
                 symbol,
@@ -291,21 +288,14 @@ fn call_edges(
             .find(|(a, b, _)| *a <= line && line <= *b)
             .map(|(_, _, d)| *d)
     };
-    let parsed: HashMap<_, _> = changes
+    let files: Vec<_> = changes
         .files
         .iter()
         .filter_map(|f| Some((f.path.as_str(), f.parsed.as_ref()?)))
         .collect();
+    let parsed: HashMap<_, _> = files.iter().copied().collect();
     let parsed_at = |path: &str| parsed.get(path).copied();
-    let mut refs: HashMap<&str, Vec<(&str, &crate::symbols::Parsed, &crate::symbols::Ident)>> =
-        HashMap::new();
-    for file in &changes.files {
-        if let Some(p) = &file.parsed {
-            for r in &p.identifiers {
-                refs.entry(&r.name).or_default().push((&file.path, p, r));
-            }
-        }
-    }
+    let refs = crate::flow::index_references(files);
     let mut seen: HashMap<(String, String), usize> = HashMap::new();
     let mut module_refs = HashSet::new();
     for callee in drafts {
@@ -347,10 +337,7 @@ fn call_edges(
                         continue;
                     }
                 } else if let Some(&i) = seen.get(&(from.clone(), to.clone())) {
-                    let at = &mut edges[i].at;
-                    if at.len() < MAX_AT && !at.contains(&site) {
-                        at.push(site);
-                    }
+                    push_at(&mut edges[i].at, site);
                     continue;
                 } else {
                     seen.insert((from.clone(), to.clone()), edges.len());
@@ -461,9 +448,7 @@ fn group_folders(
             .or_default();
         *weight += 1;
         for site in e.at {
-            if at.len() < MAX_AT && !at.contains(&site) {
-                at.push(site);
-            }
+            push_at(at, site);
         }
     }
     let mut edges: Vec<Edge> = weights
@@ -535,9 +520,7 @@ fn main_first(node: &mut Node, changes: &Changes, units: &HashMap<&str, Vec<&Uni
 /// Print just one node's diffs, without expanding the whole map on stdout.
 pub fn node(git: &Git, rules: &Rules, id: &str, path: Option<PathBuf>) -> Result<()> {
     let path = path.map_or_else(|| git.map_path("HEAD"), Ok)?;
-    let map: ChangeMap = serde_json::from_str(
-        &std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?,
-    )?;
+    let map: ChangeMap = read_json(&path)?;
     let node = map
         .nodes
         .iter()
@@ -684,7 +667,7 @@ pub fn run(
     for file in &changes.deleted {
         nodes.push(Node {
             id: format!("N{}", nodes.len() + 1),
-            symbol: format!("(deleted) {}", file.rsplit('/').next().unwrap_or(file)),
+            symbol: format!("(deleted) {}", file_name(file)),
             lane: changes.lanes.lane(file),
             deletions: vec![Deletion { file: file.clone() }],
             ..Node::default()
@@ -694,10 +677,7 @@ pub fn run(
     for rename in &changes.renames {
         nodes.push(Node {
             id: format!("N{}", nodes.len() + 1),
-            symbol: format!(
-                "(moved) {}",
-                rename.to.rsplit('/').next().unwrap_or(&rename.to)
-            ),
+            symbol: format!("(moved) {}", file_name(&rename.to)),
             lane: changes.lanes.lane(&rename.to),
             risk: Risk::Skim,
             renames: vec![rename.clone()],
@@ -794,8 +774,7 @@ pub fn run(
     for dir in [out.parent(), Some(store.as_path())].into_iter().flatten() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    std::fs::write(&out, serde_json::to_string_pretty(&facts)?)
-        .with_context(|| format!("writing {}", out.display()))?;
+    write_json_pretty(&out, &facts)?;
     let map_path = options
         .map
         .clone()
@@ -805,19 +784,15 @@ pub fn run(
     }
     prune_store(&store, &head, &map_path);
     let kept = !options.fresh
-        && std::fs::read_to_string(&map_path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<ChangeMap>(&t).ok())
-            .is_some_and(|m| {
-                m.base == base
-                    && m.head == head
-                    && m.path == draft.path
-                    && m.grouped == draft.grouped
-                    && m.grouping == draft.grouping
-            });
+        && read_json::<ChangeMap>(&map_path).is_ok_and(|m| {
+            m.base == base
+                && m.head == head
+                && m.path == draft.path
+                && m.grouped == draft.grouped
+                && m.grouping == draft.grouping
+        });
     if !kept {
-        std::fs::write(&map_path, serde_json::to_string_pretty(&draft)? + "\n")
-            .with_context(|| format!("writing {}", map_path.display()))?;
+        write_json_pretty(&map_path, &draft)?;
     }
 
     let files: HashSet<&str> = changes.units.iter().map(|u| u.file.as_str()).collect();
