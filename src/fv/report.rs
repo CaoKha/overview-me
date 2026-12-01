@@ -689,7 +689,7 @@ pub(super) fn render(
     }
 
     // Mutations: guards switched off, and whether a promise caught it.
-    md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail: a safety promise loses the locks and rechecks, `Terminates` loses the lock timeouts. When no mutation of a model breaks its promise, nothing shows its guards matter, and its passes have no verdict.\n\n");
+    md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail: a safety promise loses the locks and rechecks, `Terminates` loses the lock timeouts. When a model has mutations and none breaks its promise, nothing shows its guards matter, and its passes have no verdict. A model with no guards has no mutations.\n\n");
     for group in groups {
         // Two steps can share one lock or timeout site: list each site once.
         let mut sites: Vec<(&str, &str, usize)> = group
