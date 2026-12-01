@@ -4,7 +4,7 @@ Review a PR with the code and its flow side by side.
 
 overview-me is a set of agent skills for [Claude Code](https://claude.com/claude-code) and [pi](https://pi.dev). Ask your agent about a PR, your uncommitted changes, a feature or a whole codebase, and it writes a one-page overview you can click through.
 
-![Click a box in the flow to see its files in a folder tree beside the code; click an eye icon to find that code in the flow](docs/images/demo.gif)
+![Click a box in the flow to see its files in a folder tree beside the code; click an eye icon to open that code and ring the flow boxes that hold it](docs/images/demo.gif)
 
 ## Why I made this
 

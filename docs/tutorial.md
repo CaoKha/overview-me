@@ -1,6 +1,6 @@
 # Tutorial: read an overview
 
-This tutorial walks through one real page: the PR overview of overview-me's own PR #40, which makes code previews light up the flow diagram. Every overview page works the same way.
+This tutorial walks through one real page: the PR overview of overview-me's own PR #85, which shows a box's files as a folder tree beside the code. Every overview page works the same way.
 
 ## 1. Make an overview
 
@@ -106,7 +106,7 @@ The **Features** table lists what users can do and the entry points behind each 
 
 ## 9. Light, dark and phone
 
-The page follows your system light or dark mode. The picker in the header switches the color palette (Default, Catppuccin, Catppuccin Macchiato, Catppuccin Frappe, Gruvbox, Rose Pine, Rose Pine Moon or Solarized, plus any you add with `--theme`; see [DESIGN.md](../DESIGN.md#palettes) to write one); the page remembers your choice. On a phone, the sections bar sits at the top and panels open as a bottom sheet you can drag taller or shorter. Only one sheet shows at a time; opening either side closes the other.
+The page follows your system light or dark mode. The picker in the header switches the color palette: Catppuccin Macchiato on first open, or Plain, Catppuccin, Catppuccin Frappe, Gruvbox, Rose Pine, Rose Pine Moon or Solarized, plus any you add with `--theme`; see [DESIGN.md](../DESIGN.md#palettes) to write one. The page remembers your choice. On a phone, the sections bar sits at the top and panels open as a bottom sheet you can drag taller or shorter. Only one sheet shows at a time; opening either side closes the other.
 
 | Light | Phone |
 | --- | --- |
