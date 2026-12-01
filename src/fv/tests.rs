@@ -111,6 +111,110 @@ fn spec_path(repo: &TempRepo, head: &str) -> PathBuf {
         .join(format!("{head}.fv"))
 }
 
+/// Add 30 steps to the fixture's 11 regions. Only the unlocked read of receipts can be dropped.
+fn large_fixture(tag: &str, with_drop: bool) -> (TempRepo, String, String) {
+    let (repo, base, _) = fixture(tag);
+    let mut reads = "    await tx.select().from(charges)\n".repeat(28);
+    if with_drop {
+        repo.write(
+            "src/receipts.ts",
+            "const app = pgSchema('app')\nexport const receipts = app.table('receipts', { id: serial('id') })\n",
+        );
+        reads.push_str(
+            "    await tx.select().from(receipts)\n    await tx.select().from(receipts).for('update')\n",
+        );
+    } else {
+        reads.push_str(&"    await tx.select().from(charges)\n".repeat(2));
+    }
+    let settle = fs::read_to_string(repo.path().join("src/settle.ts")).expect("settle");
+    let settle = settle.replace("    const rows", &format!("{reads}    const rows"));
+    let import = if with_drop {
+        "import { receipts } from './receipts'\n"
+    } else {
+        ""
+    };
+    repo.write("src/settle.ts", &format!("{import}{settle}"));
+    let head = repo.commit("add reads");
+    (repo, base, head)
+}
+
+#[test]
+fn extract_skips_an_oversize_group_without_a_reason() {
+    if !checker_present() {
+        return;
+    }
+    let (repo, base, head) = large_fixture("fv-too-big", false);
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
+    let root = spec_path(&repo, &head);
+    assert!(!root.join("g1/G1.tla").exists());
+    let map_path = root.join("fv-map.json");
+    let map: FvMap = read_json(&map_path).expect("map");
+    let groups = build(&git, &rules, &base, &head, &map.plans).expect("build");
+    assert_eq!(
+        validate(&git, &root, &groups, &map).expect("validate"),
+        [
+            r#"plan g1: 41 regions to fill, over the cap of 40: drop statements the promises do not read, merge steps the code makes atomic, or set "oversize": "<reason>" in the plan"#
+        ],
+    );
+    for command in [
+        Command::Check {
+            map: map_path.clone(),
+        },
+        Command::Render {
+            map: map_path.clone(),
+            fresh: false,
+        },
+    ] {
+        assert!(!run(&git, &rules, command).expect("reject the plan"));
+    }
+}
+
+#[test]
+fn extract_writes_an_oversize_group_with_a_reason() {
+    if !checker_present() {
+        return;
+    }
+    let (repo, base, head) = large_fixture("fv-allow-oversize", false);
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    let extract = || extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
+    extract();
+    let root = spec_path(&repo, &head);
+    let map_path = root.join("fv-map.json");
+    let mut map: FvMap = read_json(&map_path).expect("map");
+    map.plans[0].oversize = Some("The charge reads need separate steps.".into());
+    write_json(&map_path, &map).expect("map");
+    extract();
+    let spec = fs::read_to_string(root.join("g1/G1.tla")).expect("spec");
+    assert_eq!(skeleton::regions(&spec).1.len(), MAX_HOLES + 1);
+}
+
+#[test]
+fn an_oversize_draft_drops_an_irrelevant_read() {
+    let (repo, base, head) = large_fixture("fv-condense", true);
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    let groups = build(&git, &rules, &base, &head, &[]).expect("build");
+    let group = &groups[0];
+    assert_eq!(group.holes, MAX_HOLES);
+    assert!(group.problems.is_empty(), "{:?}", group.problems);
+    let job = group
+        .plan
+        .processes
+        .iter()
+        .find(|p| p.root == "settleJob")
+        .expect("job");
+    assert_eq!(
+        job.dropped,
+        BTreeMap::from([(
+            "settleJob#29".into(),
+            "auto: no other modelled process or promise uses it".into(),
+        )]),
+    );
+}
+
 #[test]
 fn schema_and_promise_reference_are_up_to_date() {
     check_schema::<FvMap>("schema/fv-map.schema.json");
