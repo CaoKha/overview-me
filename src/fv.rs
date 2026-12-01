@@ -1138,6 +1138,9 @@ fn extract(
     {
         for mut a in old.assumptions {
             a.stale = changes.carry(&mut a.cite.path, &mut a.cite.line);
+            // Group ids are ranks of this head, not names: a carried assumption is shared until
+            // someone scopes it again.
+            a.group = None;
             map.assumptions.push(a);
         }
     }
