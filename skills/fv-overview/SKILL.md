@@ -39,9 +39,10 @@ and `<root>/references/fv-promises.md` for the promise kinds.
 - **replay**: a test or script that drives the real code through a violation's trace, one step
   per numbered step. A violation is **reproduced** when the real code breaks the promise the same
   way, and **model only** until a replay runs.
-- **verdict**: the result of one promise: holds or violated. Every promise in the plan must end
-  with a verdict. A model error or a run stopped at a limit is not a verdict: it is a problem to
-  fix before you report.
+- **verdict**: the result of one promise: holds or violated. **holds** means no violation in
+  this model at its bounds; it is a claim about the model, and it covers the code only as far as
+  the fills match the code. Every promise in the plan must end with a verdict. A model error or a
+  run stopped at a limit is not a verdict: it is a problem to fix before you report.
 - **bounds**: the size of the model: copies per process, steps, rows and value domains. The
   draft's copies are the minimum the CLI allows. Each copy above the draft multiplies the state
   count.
@@ -104,6 +105,11 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    - Each promise: a formula over your variables, following its hint. Never `TRUE`.
    - Optional extra promises go in the `added` region, each after a line
      `\* promise Name (critical|low): one sentence`.
+   - If you can consult an advisor model (a second model your coding agent offers for advice), give
+     it each spec and the code each filled region cites, and ask it to find fills that do not match
+     the code: an effect that writes less or more than the statement, a write staged outside its
+     transaction, a guard the fill ignores, a promise formula weaker than its hint. Fix what it
+     finds. Without an advisor, skip this.
 5. **Validate and check.** Run the printed `fv validate` until it prints `ok`, then `fv check`.
    A model error means the model is wrong, not the code: a promise that fails `TypeOK`, or a group
    whose guards-off mutations all pass (the effects ignore the guards). Fix the fills, not the
@@ -164,7 +170,8 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    paragraph in the code's words that cites `path:line`, the outcome slot with the worst realistic
    outcome in this codebase, and the fix slot with a fix to consider (or why none is needed); read
    the code before proposing one, and never apply it. A slot never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite, and `"group": "gN"` when it concerns one group only)
-   for anything your fills assume that the code does not show.
+   for anything your fills assume that the code does not show. When a promise holds, say it holds
+   in the model, never that the code is race-free.
 9. **Show and hand off.** Run the printed `overview-me page` command as
    `<root>/references/show-page.md` describes. Give the page, what was checked, the bounds and state
    counts, the verdict of every promise in the plan (and why any has none), the violations with their severity and whether each was reproduced (the replay's path, or why

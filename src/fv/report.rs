@@ -523,7 +523,7 @@ pub(super) fn render(
     // Verdict: every promise, worst first, with its model and state count.
     let _ = writeln!(
         md,
-        "\n## Verdict\n\n**{headline}** {held} {} at the bounds below. The CLI wrote each model's processes, steps, transactions and locks from the code; the model wrote the state, the effects and the promise formulas.\n",
+        "\n## Verdict\n\n**{headline}** {held} {} in the model at the bounds below. A pass means no violation in this model, so it covers the code as far as the filled effects match it. The CLI wrote each model's processes, steps, transactions and locks from the code; the model wrote the state, the effects and the promise formulas.\n",
         if held == 1 {
             "promise holds"
         } else {
@@ -548,7 +548,7 @@ pub(super) fn render(
                     "⚠ no verdict: no guards-off run broke a promise".to_owned(),
                 )
             } else if result.exit == 0 {
-                (2, "✓ holds".to_owned())
+                (2, "✓ holds in the model".to_owned())
             } else if replay(&group.id, &p.name).is_some_and(|r| !r.reproduced) {
                 (1, "⚠ model error: the real code holds".to_owned())
             } else {
