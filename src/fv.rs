@@ -3,6 +3,7 @@
 //! model fills only the marked regions (state, effects, promise formulas).
 
 mod detect;
+mod living;
 mod report;
 mod results;
 mod skeleton;
@@ -52,6 +53,26 @@ pub enum Command {
         /// Replace the report, discarding filled slots.
         #[arg(long)]
         fresh: bool,
+    },
+    /// Keep a checked group in the repo as a living model, `fv/<name>/`, to recheck on every
+    /// later change.
+    Adopt {
+        map: PathBuf,
+        /// The group to keep, such as g1.
+        #[arg(long)]
+        group: String,
+        /// The model's name: lowercase words joined by dashes, such as referral-settlement.
+        #[arg(long)]
+        name: String,
+        /// Replace an existing model of that name.
+        #[arg(long)]
+        update: bool,
+        /// A violated promise the team accepts, as PROMISE=reason (repeatable).
+        #[arg(long)]
+        accept: Vec<String>,
+        /// A promise to stop checking, as PROMISE=reason (repeatable).
+        #[arg(long)]
+        retire: Vec<String>,
     },
 }
 
@@ -105,7 +126,7 @@ struct FvMap {
 }
 
 /// A test or script that drove the real code through one violation's trace, step by step.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Replay {
     /// The group, such as `g1`.
@@ -149,7 +170,7 @@ struct PlannedProcess {
     dropped: BTreeMap<String, String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Assumption {
     text: String,
@@ -1019,7 +1040,10 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
             extract(git, rules, base, head, from.as_deref(), *fresh, groups)?;
             return Ok(true);
         }
-        Command::Validate { map } | Command::Check { map } | Command::Render { map, .. } => map,
+        Command::Validate { map }
+        | Command::Check { map }
+        | Command::Render { map, .. }
+        | Command::Adopt { map, .. } => map,
     };
     let map: FvMap = read_json(path)?;
     let root = path
@@ -1044,11 +1068,35 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
         }
         return Ok(false);
     }
-    match command {
+    match &command {
         Command::Validate { .. } => println!("ok"),
         Command::Check { .. } => return results::check(git, root, &configs(root, &groups)?),
         Command::Render { fresh, .. } => {
-            report::render(git, root, &groups, &configs(root, &groups)?, &map, fresh)?;
+            report::render(git, root, &groups, &configs(root, &groups)?, &map, *fresh)?;
+        }
+        Command::Adopt {
+            group,
+            name,
+            update,
+            accept,
+            retire,
+            ..
+        } => {
+            let dir = living::adopt(
+                git,
+                root,
+                &groups,
+                &configs(root, &groups)?,
+                &map,
+                &living::Adopt {
+                    group,
+                    name,
+                    update: *update,
+                    accept,
+                    retire,
+                },
+            )?;
+            println!("Wrote {}: commit it with this change.", dir.display());
         }
         Command::Extract { .. } => unreachable!(),
     }

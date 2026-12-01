@@ -114,6 +114,7 @@ fn spec_path(repo: &TempRepo, head: &str) -> PathBuf {
 #[test]
 fn schema_and_promise_reference_are_up_to_date() {
     check_schema::<FvMap>("schema/fv-map.schema.json");
+    check_schema::<super::living::Model>("schema/fv-model.schema.json");
     let mut md = String::from(
         "# fv-overview promise kinds\n\nGenerated from `fv-promises.json` by `cargo test` (`UPDATE_SCHEMA=1` rewrites it). `fv extract` suggests a promise when the group's code has its facts; the model writes its formula. `Terminates` is written by the CLI when a transaction has a lock timeout.\n\n| Promise | Severity | Suggested when | Promise text | Hint for the formula |\n| --- | --- | --- | --- | --- |\n",
     );
@@ -626,5 +627,79 @@ fn a_split_group_starts_afresh_and_old_positions_become_stable_ids() {
     assert_eq!(
         super::stable_rest(&sts, "update:accounts"),
         "update:accounts"
+    );
+}
+
+#[test]
+fn adopt_keeps_a_checked_group_in_the_repo() {
+    if !checker_present() {
+        return;
+    }
+    let (repo, base, head) = fixture("fv-adopt");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
+    let root = spec_path(&repo, &head);
+    let spec = root.join("g1/G1.tla");
+    let filled = skeleton::fill(&fs::read_to_string(&spec).expect("spec"), &fills());
+    fs::write(&spec, filled).expect("fill");
+    let map = root.join("fv-map.json");
+    assert!(run(&git, &rules, Command::Check { map: map.clone() }).expect("check"));
+    let adopt = |update: bool, accept: &[&str], retire: &[&str]| {
+        run(
+            &git,
+            &rules,
+            Command::Adopt {
+                map: map.clone(),
+                group: "g1".into(),
+                name: "charge-settlement".into(),
+                update,
+                accept: accept.iter().map(|s| (*s).to_owned()).collect(),
+                retire: retire.iter().map(|s| (*s).to_owned()).collect(),
+            },
+        )
+    };
+    // WindowCovers is violated in this fixture: it needs an accepted reason.
+    let err = adopt(false, &[], &[]).expect_err("unaccepted violation");
+    assert!(
+        err.to_string()
+            .contains("violated, not accepted: WindowCovers"),
+        "{err}"
+    );
+    assert!(adopt(false, &["WindowCovers=the sweep reruns hourly"], &[]).expect("adopt"));
+    let dir = repo.path().join("fv/charge-settlement");
+    let model: serde_json::Value = read_json(&dir.join("model.json")).expect("model");
+    assert_eq!(model["verifiedAt"], head.as_str());
+    assert_eq!(model["accepted"]["WindowCovers"], "the sweep reruns hourly");
+    assert_eq!(model["plan"]["group"], "charge-settlement");
+    let tla = fs::read_to_string(dir.join("ChargeSettlement.tla")).expect("spec");
+    assert!(tla.contains("MODULE ChargeSettlement"));
+    // A second adopt replaces only with --update.
+    assert!(adopt(false, &[], &[]).is_err());
+    assert!(adopt(true, &[], &[]).expect("update keeps the accepted reason"));
+    // A promise leaves the model only by being retired.
+    let mut m: serde_json::Value = read_json(&map).expect("map");
+    let promises = m["plans"][0]["promises"].as_array_mut().expect("promises");
+    promises.retain(|p| p != "BalanceMatchesSettled");
+    fs::write(&map, m.to_string()).expect("map");
+    extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
+    assert!(run(&git, &rules, Command::Check { map: map.clone() }).expect("check"));
+    let err = adopt(true, &[], &[]).expect_err("dropped promise");
+    assert!(
+        err.to_string().contains("--retire BalanceMatchesSettled"),
+        "{err}"
+    );
+    assert!(
+        adopt(
+            true,
+            &[],
+            &["BalanceMatchesSettled=covered by the ledger model"]
+        )
+        .expect("retire")
+    );
+    let model: serde_json::Value = read_json(&dir.join("model.json")).expect("model");
+    assert_eq!(
+        model["retired"]["BalanceMatchesSettled"],
+        "covered by the ledger model"
     );
 }

@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Model",
+  "description": "`fv/<name>/model.json`: everything a later run needs to rebuild and recheck the model.",
+  "type": "object",
+  "properties": {
+    "accepted": {
+      "description": "Violated promises the team accepts, with why. A check does not fail on them.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Assumption"
+      }
+    },
+    "checker": {
+      "description": "The everystate version that checked it.",
+      "type": "string"
+    },
+    "generator": {
+      "description": "The overview-me version that generated the skeleton.",
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "plan": {
+      "$ref": "#/$defs/Plan"
+    },
+    "replays": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Replay"
+      }
+    },
+    "retired": {
+      "description": "Promises no longer checked, with why. A promise leaves a model only this way.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "verifiedAt": {
+      "description": "The commit the fills were last checked at: a fill whose cited code changed since is stale.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "generator",
+    "checker",
+    "verifiedAt",
+    "plan"
+  ],
+  "$defs": {
+    "Assumption": {
+      "type": "object",
+      "properties": {
+        "cite": {
+          "$ref": "#/$defs/Cite"
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "cite"
+      ]
+    },
+    "Cite": {
+      "type": "object",
+      "properties": {
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line",
+        "symbol"
+      ]
+    },
+    "Plan": {
+      "description": "Which processes a group models, how their statements merge into steps, and which promises\nit checks. `fv validate` checks every choice against the code.",
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "string"
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlannedProcess"
+          }
+        },
+        "promises": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "group",
+        "processes",
+        "promises"
+      ]
+    },
+    "PlannedProcess": {
+      "type": "object",
+      "properties": {
+        "copies": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "dropped": {
+          "description": "Statement ids left out of the model, with why they cannot affect the promises.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "root": {
+          "description": "A candidate process root, as `facts.json` lists it.",
+          "type": "string"
+        },
+        "steps": {
+          "description": "Statement ids (`root#operation:table`, `#2` for a repeat) per step, in code order. One step\nis one atomic action. Positional ids (`root#3`) from older maps are still read.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "copies",
+        "steps"
+      ]
+    },
+    "Replay": {
+      "description": "A test or script that drove the real code through one violation's trace, step by step.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The command that runs it.",
+          "type": "string"
+        },
+        "group": {
+          "description": "The group, such as `g1`.",
+          "type": "string"
+        },
+        "promise": {
+          "description": "The violated promise.",
+          "type": "string"
+        },
+        "reproduced": {
+          "description": "Whether the real code broke the promise the way the trace does. `false` makes the\nviolation a model error: the model is wrong until its fills match the code.",
+          "type": "boolean"
+        },
+        "test": {
+          "description": "The test or script, as `path:line`.",
+          "type": "string"
+        },
+        "trace": {
+          "description": "The trace id `fv render` prints for the violation. A replay of another trace (or of none)\nis ignored.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "group",
+        "promise",
+        "reproduced",
+        "test",
+        "command"
+      ]
+    }
+  }
+}

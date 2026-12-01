@@ -151,3 +151,9 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    counts, the verdict of every promise in the plan (and why any has none), the violations with their severity and whether each was reproduced (the replay's path, or why
    not), the assumptions, and what was not modelled. A pass
    covers the model at its bounds, not the running system.
+10. **Offer to keep the models.** A kept model is rechecked on every later change. List the groups
+    whose promises all have a verdict and ask which to keep, with a name for each
+    (`referral-settlement`). For each one the user picks, run
+    `overview-me fv adopt <map> --group gN --name <name>`. A violated promise needs the user's
+    reason: pass `--accept <Promise>=<why>` only with it. Tell the user to commit `fv/<name>/` with
+    the PR. Never adopt without the user's pick.
