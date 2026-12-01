@@ -31,20 +31,7 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       # The everystate 0.4.4 release binary, checked against its pinned SHA-256.
       - name: Install everystate
-        shell: bash
-        run: |
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) asset=linux-x64; sum=ab35d68842a6a3886d3885227080ecd54101d225e561c01891c6e4b2d6ba5fa0 ;;
-            macOS-ARM64) asset=darwin-arm64; sum=c006d0732ae9929e4253eaa4447bf23700da78c82ff3cf6ab8d6aca48a8b727f ;;
-            *) echo "no pinned everystate for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
-          esac
-          curl -fsSL -o "$RUNNER_TEMP/everystate.tgz" "https://github.com/mattzcarey/everystate/releases/download/v0.4.4/everystate-$asset.tar.gz"
-          echo "$sum  $RUNNER_TEMP/everystate.tgz" | shasum -a 256 -c
-          mkdir -p "$RUNNER_TEMP/everystate"
-          tar xzf "$RUNNER_TEMP/everystate.tgz" -C "$RUNNER_TEMP/everystate"
-          # The release tarball stores the binary without its execute bit.
-          chmod +x "$RUNNER_TEMP/everystate/everystate"
-          echo "$RUNNER_TEMP/everystate" >> "$GITHUB_PATH"
+        run: scripts/install-everystate.sh "$RUNNER_TEMP/everystate"
       - run: cargo test --locked
       # The same install the README gives users, so a green main means `cargo install` works.
       - name: cargo install
@@ -79,9 +66,26 @@ jobs:
               [ -f "$s/SKILL.md" ] || { echo "::error::$s has no SKILL.md"; exit 1; }
             done
           done
-      - name: Install script
-        run: bash -n scripts/ensure-cli.sh && shellcheck scripts/ensure-cli.sh
+      - name: Install scripts
+        run: |
+          for f in scripts/ensure-cli.sh scripts/install-everystate.sh; do
+            bash -n "$f" && shellcheck "$f"
+          done
       # Checks .claude-plugin/plugin.json, marketplace.json, hooks and the skills' frontmatter.
       - run: npx -y @anthropic-ai/claude-code plugin validate .
         env:
           DISABLE_TELEMETRY: "1"
+
+  # The fv-ci action end to end on this repo: it builds overview-me from this commit, installs
+  # everystate and rechecks fv/ (empty here, so it reports no models).
+  fv-ci-action:
+    name: fv-ci action
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./fv-ci # zizmor: ignore[self-repository]
+        with:
+          from-source: "true"

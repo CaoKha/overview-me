@@ -56,6 +56,30 @@ The findings skill needs the `ocr` CLI. See [how to read findings on the flow](d
 
 Install the `everystate` CLI with `npm install -g everystate` or `cargo install everystate`. See the [promise kinds](references/fv-promises.md) it checks.
 
+### Recheck models in CI
+
+At the end of a run, `fv-overview` offers to keep a model in your repo, under `fv/<name>/`. The `fv-ci` action checks every kept model again on each push and pull request:
+
+```yaml
+name: Living models
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  fv-ci:
+    runs-on: ubuntu-latest # or macos-latest (Apple silicon)
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # fv ci compares each model with the commit it was verified at
+          persist-credentials: false
+      - uses: CaoKha/overview-me/fv-ci@vX.Y.Z # a release tag; the action installs that release
+        # with:
+        #   fail-stale: "true" # once the models are trusted: also fail when one is stale
+```
+
+The job fails when a promise that held is violated now. A model whose code changed (stale) or whose plan no longer fits the code (out of date) is a warning, and it fails only with `fail-stale: "true"`. The job summary lists each model with its result. Refresh a stale model in the same change: run `fv-overview` on the PR, then `overview-me fv adopt --update`.
+
 ## Update
 
 In Claude Code, in a terminal:
