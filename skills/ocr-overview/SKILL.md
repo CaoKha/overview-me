@@ -1,6 +1,6 @@
 ---
 name: ocr-overview
-description: 'Review a PR, branch or uncommitted work with OpenCodeReview (`ocr`) and pin each finding on the overview flow. Use only when the user wants findings on the flow or map, or names OpenCodeReview/OCR ("show the bugs on the flow", "OCR overview"). A plain review request is not for this skill.'
+description: 'Review a PR, branch or uncommitted work with OpenCodeReview (`ocr`) and pin each finding on the overview flow. Use only when the user wants findings on the overview, flow or map, or names OpenCodeReview/OCR ("show the bugs on the flow", "OCR overview"). A plain review request is not for this skill.'
 ---
 
 # OCR overview
