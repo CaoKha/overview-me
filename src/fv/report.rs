@@ -33,7 +33,7 @@ fn citations<'a>(cites: impl IntoIterator<Item = &'a Cite>) -> String {
 }
 
 /// Splits `s` at `sep` outside quotes and brackets (`()`, `[]`, `{}`, `<<>>`).
-fn split_top<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
+pub(super) fn split_top<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
     let (mut depth, mut quoted, mut start, mut out) = (0i32, false, 0, Vec::new());
     let bytes = s.as_bytes();
     let mut i = 0;
@@ -402,6 +402,7 @@ pub(super) fn render(
     }
     let trace_of = |group: &str, promise: &str| traces.get(&(group.to_owned(), promise.to_owned()));
     // Each violation's replay schedule, beside its spec: the steps a test drives the code through.
+    // They are written only once the report is, so the two never disagree.
     let mut schedules = std::collections::HashMap::new();
     for (g, p, result) in &findings {
         let (Some(trace), Some(id)) = (&result.output.trace, trace_of(&g.id, &p.name)) else {
@@ -409,8 +410,7 @@ pub(super) fn render(
         };
         if let Some(s) = super::schedule::build(g, &p.name, id, trace, result.output.loop_to) {
             let path = root.join(&g.id).join(format!("{}.schedule.json", p.name));
-            super::write_json(&path, &s)?;
-            schedules.insert((g.id.clone(), p.name.clone()), path);
+            schedules.insert((g.id.clone(), p.name.clone()), (path, s));
         }
     }
     let replay = |group: &str, promise: &str| {
@@ -839,6 +839,24 @@ pub(super) fn render(
         .open(&report)
         .with_context(|| format!("opening {} (use --fresh to overwrite)", report.display()))?;
     out.write_all(md.as_bytes())?;
+    // Schedules of traces that no longer exist go; the current ones replace them.
+    for group in groups {
+        let Ok(dir) = fs::read_dir(root.join(&group.id)) else {
+            continue;
+        };
+        for entry in dir.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".schedule.json")
+            {
+                fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    for (path, schedule) in schedules.values() {
+        super::write_json(path, schedule)?;
+    }
     println!("Wrote {}", report.display());
     let unplayed = findings
         .iter()
@@ -860,7 +878,7 @@ pub(super) fn render(
                 trace_of(&g.id, &p.name).map_or("", String::as_str),
                 schedules
                     .get(&(g.id.clone(), p.name.clone()))
-                    .map_or_else(String::new, |path| path.display().to_string())
+                    .map_or_else(String::new, |(path, _)| path.display().to_string())
             );
         }
     }

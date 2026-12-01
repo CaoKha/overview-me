@@ -340,6 +340,15 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
                 .is_empty()
     );
     assert_eq!(schedule["breaksAt"].as_u64(), Some(steps.len() as u64));
+    // The fixture holds every model value, those no step changes included, and no bookkeeping.
+    let start = schedule["start"].as_object().expect("start");
+    let changed: std::collections::BTreeSet<&String> = steps
+        .iter()
+        .flat_map(|s| s["changes"].as_object().into_iter().flatten())
+        .map(|(k, _)| k)
+        .collect();
+    assert!(start.keys().any(|k| !changed.contains(k)), "{start:?}");
+    assert!(!start.contains_key("pc") && !start.contains_key("holder"));
     for step in steps {
         let n = step["n"].as_u64().expect("n");
         if let Some(w) = step["waitFor"].as_u64() {
@@ -376,7 +385,11 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
             "test": "test/cutoff.test.ts:12", "command": "npm test -- cutoff"
         })
     };
+    // A schedule of a trace that no longer exists is removed by the next render.
+    fs::write(root.join("g1/Gone.schedule.json"), "{}").expect("stale schedule");
     let report = replayed(serde_json::json!([entry("000000000000", false)])).expect("render");
+    assert!(!root.join("g1/Gone.schedule.json").exists());
+    assert!(root.join("g1/WindowCovers.schedule.json").exists());
     assert!(report.contains("## Finding 1"), "a stale replay is ignored");
     let report = replayed(serde_json::json!([entry(&trace, true)])).expect("render");
     assert!(report.contains("**Reproduced** in the real code by test/cutoff.test.ts:12"));

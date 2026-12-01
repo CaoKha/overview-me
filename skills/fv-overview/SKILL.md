@@ -134,8 +134,13 @@ and `<root>/references/fv-promises.md` for the promise kinds.
      statement, commit, fail, timeout, tick), the `code` it runs and the values it changes. Run
      each process copy on its own connection. A step with `waitFor` starts only after that step
      finished: put a pause point there (a barrier, a second connection that waits, an advisory
-     lock). Make a `fail` step's transaction error, a `timeout` step's lock wait give up, and a
-     `tick` move the clock. After step `breaksAt`, check the promise.
+     lock). Make a `fail` step's transaction error at its `code`, and a `timeout` step's lock wait
+     give up there; its `outcome` says whether the process retries from the start or stops. A
+     `tick` moves the clock. After step `breaksAt`, check the promise.
+   - A liveness schedule (`loopsTo`) ends with processes stuck: `pending` lists where each waits
+     and `holders` who holds the locks. Start each pending statement, confirm it is waiting on a
+     lock (for Postgres, `pg_locks` or `pg_stat_activity.wait_event`), and check whether the wait
+     ends while the holders keep their locks. It is reproduced if the wait never ends.
    - Record each run in the map's `replays` with the trace id `fv render` printed, one entry per
      trace, then rerun `fv render --fresh`. A replay of an older trace is ignored.
      `{"group": "g1", "promise": "WindowCovers", "trace": "3f9c2a7b1d04", "reproduced": true, "test": "test/cutoff.test.ts:12", "command": "npm test -- cutoff"}`
