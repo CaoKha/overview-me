@@ -296,6 +296,40 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
 }
 
 /// With `partial`, only some groups' configs are given: the others keep their recorded results.
+/// Held while results are written, so concurrent checks of different groups merge.
+struct ResultsLock(std::path::PathBuf);
+
+impl ResultsLock {
+    fn take(root: &Path) -> Result<Self> {
+        let path = root.join(".results.lock");
+        let start = Instant::now();
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Ok(Self(path)),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    ensure!(
+                        start.elapsed().as_secs() < 30,
+                        "{} is held: another fv check is writing results, or one was interrupted (then delete the file)",
+                        path.display()
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+impl Drop for ResultsLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 pub(super) fn check(git: &Git, root: &Path, configs: &[Config], partial: bool) -> Result<bool> {
     let version = version()?;
     let file = root.join("results.json");
@@ -320,28 +354,6 @@ pub(super) fn check(git: &Git, root: &Path, configs: &[Config], partial: bool) -
     }
     let mut results = Results::new();
     let mut timings = Timings::new();
-    if partial {
-        let given: BTreeSet<String> = configs.iter().map(Config::key).collect();
-        results.extend(
-            old.iter()
-                .filter(|(k, _)| !given.contains(*k))
-                .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        Entry {
-                            key: v.key.clone(),
-                            verdict: v.verdict.clone(),
-                        },
-                    )
-                }),
-        );
-        timings.extend(
-            old_timings
-                .iter()
-                .filter(|(k, _)| !given.contains(*k))
-                .map(|(k, v)| (k.clone(), *v)),
-        );
-    }
     let mut ok = true;
     for config in configs {
         let path = config.key();
@@ -378,6 +390,23 @@ pub(super) fn check(git: &Git, root: &Path, configs: &[Config], partial: bool) -
         }
         timings.insert(path.clone(), seconds);
         results.insert(path, Entry { key, verdict });
+    }
+    // Another `fv check --group` may have written meanwhile: under a lock, start from the latest
+    // files and replace only this run's configs.
+    let _lock = ResultsLock::take(root)?;
+    if partial {
+        let given: BTreeSet<String> = configs.iter().map(Config::key).collect();
+        let latest: Results = read_json(&file).unwrap_or_default();
+        let latest_timings: Timings = read_json(&timing_file).unwrap_or_default();
+        for (k, v) in latest.into_iter().filter(|(k, _)| !given.contains(k)) {
+            results.entry(k).or_insert(v);
+        }
+        for (k, v) in latest_timings
+            .into_iter()
+            .filter(|(k, _)| !given.contains(k))
+        {
+            timings.entry(k).or_insert(v);
+        }
     }
     write_json(&timing_file, &timings)?;
     write_json(&file, &results)?;

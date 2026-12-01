@@ -123,7 +123,8 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    and set `OVERVIEW_ME_FV_MEMORY_MB` to at most half of it, for example
    `OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check <map>`; `fv check` stops a run past that cap.
    Run everystate only through `fv check`, never directly.
-6. **Render.** Run the printed `fv render`. It prints each violation that has no replay yet, with
+6. **Render.** Run the printed `fv render` (with `--group gN` to report only finished groups
+   when another one is still being filled; `fv check` takes the same flag). It prints each violation that has no replay yet, with
    its trace id.
 7. **Replay each violation** in the real code before you fill anything. A model can be wrong, so a
    violation is only a model's claim until the code breaks the same way.

@@ -133,12 +133,33 @@ fn stage(path: &Path, contents: &[u8]) -> Result<PathBuf> {
     unreachable!()
 }
 
+/// Finishes or undoes a swap an interrupted adopt left behind: a complete old generation is put
+/// back if the folder is missing, and leftovers go.
+fn recover(fv_root: &Path, name: &str) -> Result<()> {
+    let (dir, prev, next) = (
+        fv_root.join(name),
+        fv_root.join(format!(".{name}.prev")),
+        fv_root.join(format!(".{name}.next")),
+    );
+    if prev.exists() {
+        if dir.exists() {
+            fs::remove_dir_all(&prev)?;
+        } else {
+            fs::rename(&prev, &dir)?;
+        }
+    }
+    if next.exists() {
+        fs::remove_dir_all(&next)?;
+    }
+    Ok(())
+}
+
 /// Held while a model is written, so two adopts of one model never interleave.
 struct Lock(PathBuf);
 
 impl Lock {
-    fn take(dir: &Path) -> Result<Self> {
-        let path = dir.join(".adopt.lock");
+    fn take(fv_root: &Path, name: &str) -> Result<Self> {
+        let path = fv_root.join(format!(".{name}.lock"));
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -250,9 +271,13 @@ pub(super) fn adopt(
         );
     }
 
-    let dir = PathBuf::from(git.run(&["rev-parse", "--show-toplevel"])?.trim())
-        .join("fv")
-        .join(args.name);
+    let fv_root = PathBuf::from(git.run(&["rev-parse", "--show-toplevel"])?.trim()).join("fv");
+    fs::create_dir_all(&fv_root)?;
+    // Held from before the model is read until the new one is in place, so two adopts of one
+    // model never both start from the same old state.
+    let _lock = Lock::take(&fv_root, args.name)?;
+    recover(&fv_root, args.name)?;
+    let dir = fv_root.join(args.name);
     let model_path = dir.join("model.json");
     let old: Option<Model> = if model_path.exists() {
         ensure!(
@@ -382,35 +407,71 @@ pub(super) fn adopt(
             })
             .collect(),
     };
-    fs::create_dir_all(&dir)?;
-    let _lock = Lock::take(&dir)?;
-    // Only the model's own files are written; anything else in the folder is left alone, and a
-    // first adoption never replaces a spec that is already there.
-    let spec_path = dir.join(format!("{module}.tla"));
+    // Only the model's own files change; anything else in the folder comes along untouched, and
+    // a first adoption never replaces a spec that is already there.
+    let spec_name = format!("{module}.tla");
     ensure!(
-        old.is_some() || !spec_path.exists(),
+        old.is_some() || !dir.join(&spec_name).exists(),
         "{} exists but is not part of a model: move it, or pick another name",
-        spec_path.display()
+        dir.join(&spec_name).display()
     );
     let spec = spec.replacen(
         &format!("MODULE {}", group.module),
         &format!("MODULE {module}"),
         1,
     );
-    // Both files are staged first, then put in place with the model last, so an interrupted
-    // write never pairs a new model with an old spec.
-    let staged_spec = stage(&spec_path, spec.as_bytes())?;
+    // The whole folder is written as a new generation beside the old one, then swapped in, so a
+    // reader or an interrupted adopt never sees a new spec with an old model.
+    let next = fv_root.join(format!(".{}.next", args.name));
+    fs::create_dir_all(&next)?;
+    if dir.is_dir() {
+        for entry in fs::read_dir(&dir)?.flatten() {
+            let name = entry.file_name();
+            if name == "model.json" || name.to_string_lossy() == spec_name {
+                continue;
+            }
+            if entry.file_type()?.is_file() {
+                fs::copy(entry.path(), next.join(&name))?;
+            }
+        }
+    }
+    let staged_spec = stage(&next.join(&spec_name), spec.as_bytes())?;
+    fs::rename(&staged_spec, next.join(&spec_name))?;
     let staged_model = stage(
-        &model_path,
+        &next.join("model.json"),
         (serde_json::to_string_pretty(&model)? + "\n").as_bytes(),
     )?;
-    fs::rename(&staged_spec, &spec_path)?;
-    fs::rename(&staged_model, &model_path)?;
+    fs::rename(&staged_model, next.join("model.json"))?;
+    let prev = fv_root.join(format!(".{}.prev", args.name));
+    if dir.exists() {
+        fs::rename(&dir, &prev)?;
+    }
+    fs::rename(&next, &dir)?;
+    if prev.exists() {
+        fs::remove_dir_all(&prev)?;
+    }
     Ok(dir)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_interrupted_swap_is_undone() {
+        let root = std::env::temp_dir().join(format!("overview-me-recover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // Stopped after moving the old folder aside, before the new one moved in.
+        std::fs::create_dir_all(root.join(".m.prev")).expect("prev");
+        std::fs::write(root.join(".m.prev/model.json"), "old").expect("old model");
+        std::fs::create_dir_all(root.join(".m.next")).expect("next");
+        super::recover(&root, "m").expect("recover");
+        assert_eq!(
+            std::fs::read_to_string(root.join("m/model.json")).expect("model"),
+            "old"
+        );
+        assert!(!root.join(".m.prev").exists() && !root.join(".m.next").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn names_are_kebab_case_and_modules_pascal_case() {
         assert!(super::valid_name("referral-settlement"));

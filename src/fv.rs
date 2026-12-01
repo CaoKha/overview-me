@@ -58,6 +58,9 @@ pub enum Command {
         /// Replace the report, discarding filled slots.
         #[arg(long)]
         fresh: bool,
+        /// Report only this group (repeatable), so an unfinished group does not block it.
+        #[arg(long = "group")]
+        groups: Vec<String>,
     },
     /// Keep a checked group in the repo as a living model, `fv/<name>/`, to recheck on every
     /// later change.
@@ -1070,7 +1073,9 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
     // group must not block them.
     let only: Vec<&String> = match &command {
         Command::Adopt { group, .. } => vec![group],
-        Command::Check { groups: only, .. } => only.iter().collect(),
+        Command::Check { groups: only, .. } | Command::Render { groups: only, .. } => {
+            only.iter().collect()
+        }
         _ => Vec::new(),
     };
     if !only.is_empty() {

@@ -314,7 +314,8 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
             &rules,
             Command::Render {
                 map: map_path.clone(),
-                fresh: false
+                fresh: false,
+                groups: Vec::new(),
             }
         )
         .expect("render")
@@ -344,6 +345,7 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
             Command::Render {
                 map: map_path.clone(),
                 fresh: true,
+                groups: Vec::new(),
             },
         )
         .map(|_| fs::read_to_string(root.join("report.md")).expect("report"))
