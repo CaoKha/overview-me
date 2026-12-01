@@ -9,8 +9,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 use super::results::{self, TraceStep, Verdict};
-use super::skeleton::{self, ActionKind, GuardKind, Promise};
-use super::statement::Access;
+use super::skeleton::{ActionKind, GuardKind, Promise};
 use super::{Cite, Config, FvMap, Group, shell_quote};
 use crate::git::Git;
 use crate::render::{SLOT, cell, plural, slot};
@@ -105,7 +104,7 @@ pub(super) fn text(v: &Value) -> String {
 /// Variables the skeleton keeps for itself; the step's words already say what they show.
 const BOOKKEEPING: &[&str] = &["pc", "holder", "tries", "txStart"];
 
-/// A step's SQL in a few words: `lock tradesInPerp · update referees`.
+/// A step's statements in a few words: `lock tradesInPerp · update referees`.
 fn gist(what: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     for part in what.split(", ") {
@@ -299,7 +298,7 @@ fn flow_block(group: &Group) -> String {
         for (k, step) in p.steps.iter().enumerate() {
             let st = &group.statements[step.statement];
             let key = format!("p{pi}s{k}");
-            let name = super::short_symbol(&st.source.cite.symbol);
+            let name = super::short_symbol(&st.cite.symbol);
             let what: Vec<String> = st
                 .all()
                 .map(|x| {
@@ -316,7 +315,7 @@ fn flow_block(group: &Group) -> String {
                 json!({
                     "label": crate::flow::label(if name.is_empty() { &st.table } else { name }),
                     "note": gist(&what.join(", ")),
-                    "paths": [st.source.cite.at()],
+                    "paths": [st.cite.at()],
                 }),
             );
             if let Some(prev) = ids.last() {
@@ -325,20 +324,18 @@ fn flow_block(group: &Group) -> String {
             for x in st.all() {
                 let verb = if x.lock.is_some() {
                     "locks"
-                } else if x.kind == Access::Write {
-                    x.operation.as_str()
+                } else if x.operation.writes() {
+                    "writes"
                 } else {
                     continue;
                 };
                 let table = format!("t_{}", x.table);
-                tables
-                    .entry(table.clone())
-                    .or_insert_with(|| x.source.cite.at());
+                tables.entry(table.clone()).or_insert_with(|| x.cite.at());
                 edge(&mut edges, &key, &table, verb);
             }
             ids.push(key);
         }
-        let root = super::short_symbol(&p.source.cite.symbol);
+        let root = super::short_symbol(&p.cite.symbol);
         let name = if p.copies > 1 {
             format!("{root} ×{}", p.copies)
         } else {
@@ -380,9 +377,7 @@ pub(super) fn render(
     let mut findings: Vec<(&Group, Promise, &results::Verdict)> = Vec::new();
     let mut errors = Vec::new();
     for group in groups {
-        let text = fs::read_to_string(root.join(group.spec()))?;
-        let added = skeleton::added_promises(&skeleton::regions(&text).1);
-        for p in group.promises.iter().chain(&added) {
+        for p in &group.promises {
             let violated = configs
                 .iter()
                 .find(|c| c.group == group.id && !c.mutation && c.promise == p.name);
@@ -534,9 +529,7 @@ pub(super) fn render(
     md.push_str("| Promise | Result | States |\n| --- | --- | --- |\n");
     let mut verdicts: Vec<(usize, String)> = Vec::new();
     for group in groups {
-        let text = fs::read_to_string(root.join(group.spec())).unwrap_or_default();
-        let added = skeleton::added_promises(&skeleton::regions(&text).1);
-        for p in group.promises.iter().chain(&added) {
+        for p in &group.promises {
             let Some(c) = main_of(group, &p.name) else {
                 continue;
             };
@@ -583,7 +576,7 @@ pub(super) fn render(
             .processes
             .iter()
             .map(|p| {
-                let name = super::short_symbol(&p.source.cite.symbol);
+                let name = super::short_symbol(&p.cite.symbol);
                 let retry = if p.retries > 0 {
                     format!(", {} retry", p.retries)
                 } else {
@@ -664,7 +657,7 @@ pub(super) fn render(
         let roots: Vec<String> = group
             .processes
             .iter()
-            .map(|p| super::short_symbol(&p.source.cite.symbol).to_owned())
+            .map(|p| super::short_symbol(&p.cite.symbol).to_owned())
             .collect();
         let _ = writeln!(md, "\n## Model {}: {}\n", group.id, roots.join(" and "));
         if let Some(reason) = &group.plan.oversize {
@@ -682,7 +675,7 @@ pub(super) fn render(
             .collect();
         let _ = writeln!(
             md,
-            "It checks {} over every interleaving of these processes. Each SQL statement is one atomic step, under READ COMMITTED; a transaction's writes become visible at its commit.\n",
+            "It checks {} over every interleaving of these processes. Each step is one atomic action; a transaction's writes become visible at its commit.\n",
             promises.join(", ")
         );
         md.push_str("Each process's steps in code order; a solid arrow takes a lock on the table, a dashed one writes it.\n\n");
@@ -714,7 +707,7 @@ pub(super) fn render(
     }
 
     // Mutations: guards switched off, and whether a promise caught it.
-    md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail: a safety promise loses the locks and rechecks, `Terminates` loses the lock timeouts. When a model has mutations and none breaks its promise, nothing shows its guards matter, and its passes have no verdict. A model with no guards has no mutations.\n\n");
+    md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail: a safety promise loses the locks and rechecks, a liveness promise loses the lock timeouts. When a model has mutations and none breaks its promise, nothing shows its guards matter, and its passes have no verdict. A model with no guards has no mutations.\n\n");
     for group in groups {
         // Two steps can share one lock or timeout site: list each site once.
         let mut sites: Vec<(GuardKind, &str, usize)> = group
@@ -820,18 +813,18 @@ pub(super) fn render(
         }
     }
 
-    md.push_str("\n## Assumptions and not checked\n\n### The model trusts\n\n- Locks are per table: a lock on one row is modelled as blocking every row of that table. An UPDATE or DELETE locks its table until commit, and a step takes all its locks when it starts.\n- A failure rolls back the open transaction; a job with retries restarts from its first step.\n- Postgres resolves lock cycles itself, so only a holder that never commits keeps a waiter waiting.\n");
+    md.push_str("\n## Assumptions and not checked\n\n### The model trusts\n\n- Locks are per table: a lock on one row is modelled as blocking every row of that table. An update or delete in a transaction locks its table until commit, and a step takes all its locks when it starts.\n- A failure rolls back the open transaction; a job with retries restarts from its first step.\n- The database resolves lock cycles itself, so only a holder that never commits keeps a waiter waiting.\n");
     for a in map.assumptions.iter().filter(|a| a.applies_to(groups)) {
         let _ = writeln!(md, "- {} {}", a.text, citations([&a.cite]));
     }
-    md.push_str("\n### Not checked\n\n- Interleavings beyond the bounds above: a pass covers the model at those bounds, not the running system.\n- Processes in files the PR did not change: a writer there that races with the changed code is not a candidate.\n- A lock timeout inside a savepoint rolls back the whole transaction in the model; in the code only the savepoint rolls back.\n");
+    md.push_str("\n### Not checked\n\n- Interleavings beyond the bounds above: a pass covers the model at those bounds, not the running system.\n- Processes the facts do not list: a writer the facts miss that races with the changed code is not a candidate.\n- A lock timeout inside a savepoint rolls back the whole transaction in the model; in the code only the savepoint rolls back.\n");
     for group in groups {
         for p in &group.omitted {
             let _ = writeln!(
                 md,
                 "- `{}` ({}) also writes {}'s tables; it was not modelled.",
-                p.source.cite.symbol,
-                citations([&p.source.cite]),
+                p.cite.symbol,
+                citations([&p.cite]),
                 group.id
             );
         }

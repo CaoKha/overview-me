@@ -52,7 +52,7 @@ The page follows your light or dark mode. A picker in its header switches the co
 
 The PR overview ends with a review of the change by your agent's own model, and pins each finding on the flow box that holds its code. See [how to read findings on the flow](docs/tutorial.md#6-read-findings-on-the-flow).
 
-Install the `everystate` CLI with `npm install -g everystate` or `cargo install everystate`. See the [promise kinds](references/fv-promises.md) it checks.
+Install the `everystate` CLI with `npm install -g everystate` or `cargo install everystate`. Your agent writes the facts and the promises; see the [facts file](references/cli.md#the-facts-file).
 
 ## Update
 

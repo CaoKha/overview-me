@@ -199,7 +199,6 @@ version = "0.35.0"
 dependencies = [
  "anyhow",
  "clap",
- "regex",
  "schemars",
  "serde",
  "serde_json",

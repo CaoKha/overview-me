@@ -1,504 +1,208 @@
-//! SQL call chains and process order recovered from committed syntax.
+//! The facts the agent writes about the code (`facts.json`): each process with its statements on
+//! shared state in code order, its transactions and the clock columns a cutoff reads. The CLI
+//! checks every citation against the code at head and works out which statements the PR changed.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
+use std::fmt;
+use std::path::Path;
 
-use anyhow::Result;
-use regex::Regex;
-use serde::Serialize;
-use tree_sitter::Node;
+use anyhow::{Result, bail};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
+use crate::facts::HeadChanges;
 use crate::git::Git;
-use crate::scope::Scope;
-use crate::symbols::{Parsed, Role};
+use crate::map::read_json;
 
 use super::Cite;
-use super::detect::{self, File, inner_call, method, outer_call};
 
-#[derive(Clone, Debug, Serialize)]
-pub(super) struct Source {
+/// `facts.json`: what the agent read in the code, checked by `fv extract` against head.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "FV facts")]
+pub(super) struct Facts {
+    #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
+    pub base: String,
+    #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
+    pub head: String,
+    /// Every process that runs a changed statement on shared state, and every process that
+    /// writes or locks what those statements touch.
+    pub processes: Vec<FactProcess>,
+    #[serde(default)]
+    pub transactions: Vec<Transaction>,
+    /// Columns stamped with the time, listed only when a cutoff on them matters.
+    #[serde(default)]
+    pub timestamps: Vec<Timestamp>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FactProcess {
+    /// The function a run starts in, as an identifier (letters, digits, `_`): `settleJob`.
+    pub root: String,
+    pub path: String,
+    /// First line of the root function.
+    pub line: usize,
+    /// Last line of the root function, inclusive.
+    pub end: usize,
+    pub start: Start,
+    /// Two runs can overlap: two requests to one handler, a job whose next run (or retry)
+    /// starts before the last one commits.
+    pub concurrent: bool,
+    /// How many times a failed run starts again from its first statement.
+    #[serde(default)]
+    pub retries: u32,
+    /// Its statements on shared state, in the order a run executes them.
+    pub statements: Vec<Statement>,
+}
+
+/// What starts a process.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Start {
+    Request,
+    Job,
+    Event,
+}
+
+impl fmt::Display for Start {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Request => "request",
+            Self::Job => "job",
+            Self::Event => "event",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Operation {
+    Read,
+    Insert,
+    Update,
+    Delete,
+}
+
+impl Operation {
+    pub fn writes(self) -> bool {
+        self != Self::Read
+    }
+}
+
+impl fmt::Display for Operation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Read => "read",
+            Self::Insert => "insert",
+            Self::Update => "update",
+            Self::Delete => "delete",
+        })
+    }
+}
+
+/// One statement on shared state. `path`, `line` and `symbol` (the function it is in) cite it.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Statement {
+    /// `root#k`: the process root and the statement's place in it, from 1.
+    pub id: String,
     #[serde(flatten)]
     pub cite: Cite,
+    /// Last line, inclusive.
     pub end: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum Access {
-    Read,
-    Write,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(super) struct Statement {
-    #[serde(flatten)]
-    pub source: Source,
-    pub first_line: String,
+    /// Lines `line` to `end` at head, copied exactly (indentation and blank lines may differ).
+    pub code: String,
+    /// The table, or other shared store, it reads or writes.
     pub table: String,
-    pub operation: String,
-    pub kind: Access,
+    pub operation: Operation,
+    /// A lock the code takes explicitly, such as `for update`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<Lock>,
-    pub recheck: Option<Cite>,
-    pub set: BTreeSet<String>,
-    pub returning: bool,
+    /// A condition the write checks again, such as `status = 'pending'`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recheck: Option<Recheck>,
+    /// The id of the transaction it runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transaction: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// Whether the PR changed one of its lines: the CLI sets it from the diff.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+    /// In a planned step: the step's other statements.
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Statement>,
-    #[serde(skip)]
-    pub byte: usize,
-    #[serde(skip)]
-    pub symbol: Option<usize>,
-    #[serde(skip)]
-    pub balance_add: bool,
-    #[serde(skip)]
-    pub cutoff: BTreeSet<(String, String)>,
-    #[serde(skip)]
-    pub status_flip: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Lock {
+    /// How the code locks, in its own words: `for update`.
     pub mode: String,
-    #[serde(rename = "skipLocked")]
+    /// Rows another transaction holds are skipped instead of waited for.
+    #[serde(default, rename = "skipLocked")]
     pub skip_locked: bool,
     #[serde(flatten)]
     pub cite: Cite,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub(super) struct Transaction {
-    pub id: String,
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Recheck {
+    /// The condition, in the code's words.
+    pub condition: String,
     #[serde(flatten)]
-    pub source: Source,
-    pub timeouts: Vec<Cite>,
-    #[serde(skip)]
-    pub span: Range<usize>,
-    #[serde(skip)]
-    pub scoped: bool,
+    pub cite: Cite,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Transaction {
+    /// Statements name it in `transaction`. A helper that opens a transaction and runs twice in
+    /// one process is two transactions.
+    pub id: String,
+    /// Where it begins.
+    #[serde(flatten)]
+    pub cite: Cite,
+    /// Where the code makes a lock wait give up, failing the transaction.
+    #[serde(
+        default,
+        rename = "lockTimeout",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_timeout: Option<Cite>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Timestamp {
+    /// Where the column gets its time.
     #[serde(flatten)]
     pub cite: Cite,
     pub table: String,
     pub column: String,
-    pub visibility: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Step {
     pub statement: usize,
     pub transaction: Option<String>,
-    /// A scoped transaction helper that joined `transaction` (its lock timeout applies).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
-    /// In a planned process: the number (`root#n`) of the step's first statement.
+    /// The `k` of the step's first statement id `root#k`.
     #[serde(skip)]
     pub number: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Process {
+    /// The root function; `symbol` is the root.
     #[serde(flatten)]
-    pub source: Source,
+    pub cite: Cite,
+    pub end: usize,
+    pub start: Start,
+    #[serde(skip)]
+    pub concurrent: bool,
     pub copies: u32,
     pub retries: u32,
     pub steps: Vec<Step>,
-}
-
-#[derive(Default)]
-pub(super) struct Syntax {
-    pub statements: Vec<Statement>,
-    pub calls: BTreeMap<usize, usize>,
-    pub schedules: BTreeMap<usize, u32>,
-    pub transactions: Vec<Transaction>,
-    pub timestamps: Vec<Timestamp>,
-}
-
-fn nodes(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
-    let mut pending = vec![root];
-    std::iter::from_fn(move || {
-        let node = pending.pop()?;
-        let children: Vec<_> = node.named_children(&mut node.walk()).collect();
-        pending.extend(children.into_iter().rev());
-        Some(node)
-    })
-}
-
-fn field<'a>(node: Node<'_>, name: &str, source: &'a str) -> Option<&'a str> {
-    Some(&source[node.child_by_field_name(name)?.byte_range()])
-}
-
-fn chain(call: Node<'_>) -> impl Iterator<Item = Node<'_>> {
-    std::iter::successors(Some(call), |&node| outer_call(node))
-}
-
-fn args(call: Node<'_>) -> impl Iterator<Item = Node<'_>> {
-    call.child_by_field_name("arguments")
-        .into_iter()
-        .flat_map(|args| args.named_children(&mut args.walk()).collect::<Vec<_>>())
-        .filter(|n| n.kind() != "comment")
-}
-
-fn arg(call: Node<'_>) -> Option<Node<'_>> {
-    args(call).next()
-}
-
-struct Query<'tree> {
-    call: Node<'tree>,
-    final_call: Node<'tree>,
-    with: Option<Node<'tree>>,
-    statement: Statement,
-}
-
-pub(super) fn scan(
-    root: Node<'_>,
-    source: &str,
-    masked: &str,
-    path: &str,
-    parsed: &Parsed,
-    transactions: Vec<Transaction>,
-    patterns: &detect::Patterns,
-) -> Syntax {
-    let cite = |node: Node<'_>| Cite {
-        path: path.to_owned(),
-        line: node.start_position().row + 1,
-        symbol: enclosing(parsed, node.start_byte())
-            .map_or_else(String::new, |i| parsed.symbols[i].name.clone()),
-    };
-    let mut syntax = Syntax {
-        transactions,
-        ..Syntax::default()
-    };
-    let found = |id: &str, text: &str| patterns.matches(id, text).next().is_some();
-    let mut queries = Vec::new();
-    let mut definitions = Vec::new();
-    // Same-file helpers a predicate may call, such as `where(isPending({ cutoff }))`.
-    let helpers: BTreeMap<&str, &str> = nodes(root)
-        .filter(|n| matches!(n.kind(), "variable_declarator" | "function_declaration"))
-        .filter_map(|n| {
-            let body = n
-                .child_by_field_name("value")
-                .or_else(|| n.child_by_field_name("body"))?;
-            Some((field(n, "name", source)?, &masked[body.byte_range()]))
-        })
-        .collect();
-    let mut cte_bodies = Vec::new();
-    for node in nodes(root) {
-        if matches!(node.kind(), "variable_declarator" | "function_declaration")
-            && let Some(name) = field(node, "name", source)
-        {
-            definitions.push((name, node));
-        }
-        if node.kind() != "call_expression" {
-            continue;
-        }
-        if let Some(callee) = node.child_by_field_name("function") {
-            let name = callee.child_by_field_name("property").unwrap_or(callee);
-            if matches!(name.kind(), "identifier" | "property_identifier") {
-                syntax.calls.insert(name.start_byte(), node.end_byte());
-            }
-        }
-        if node
-            .child_by_field_name("function")
-            .is_some_and(|f| found("cron-job", &format!("{}(", &source[f.byte_range()])))
-            && let Some(symbol) = enclosing(parsed, node.start_byte())
-        {
-            let decl = &masked[parsed.symbols[symbol].bytes.clone()];
-            // A scheduler may take a function reference or a callback.
-            for arg in args(node).filter(|n| n.kind() == "identifier") {
-                syntax.calls.insert(arg.start_byte(), node.end_byte());
-            }
-            syntax.schedules.insert(
-                symbol,
-                patterns
-                    .matches("effect-retry", decl)
-                    .next()
-                    .map_or(0, |m| {
-                        u32::from(
-                            m.name("times")
-                                .is_some_and(|t| t.as_str().bytes().any(|b| b != b'0')),
-                        )
-                    }),
-            );
-        }
-        let operation = method(node, source);
-        if operation == Some("as")
-            && inner_call(node).is_some_and(|n| method(n, source) == Some("$with"))
-        {
-            cte_bodies.extend(args(node));
-        }
-        let Some((operation, table)) = (match operation {
-            Some("select" | "selectDistinct" | "selectDistinctOn") => chain(node)
-                .find(|&n| method(n, source) == Some("from"))
-                .and_then(arg)
-                .map(|table| ("select", table)),
-            Some(op @ ("update" | "insert" | "delete")) => arg(node).map(|t| (op, t)),
-            _ => None,
-        }) else {
-            continue;
-        };
-        let table = match table.kind() {
-            "identifier" => &source[table.byte_range()],
-            "member_expression" => field(table, "property", source).unwrap_or_default(),
-            _ => continue,
-        };
-        let final_call = chain(node).last().unwrap_or(node);
-        let with = inner_call(node).filter(|&n| method(n, source) == Some("with"));
-        let mut lock = None;
-        let mut guard = None;
-        let mut set = BTreeSet::new();
-        let mut status_flip = false;
-        let mut balance_add = false;
-        let mut returning = false;
-        let mut cutoffs = BTreeSet::new();
-        for call in chain(node) {
-            match method(call, source) {
-                Some("for") if operation == "select" => {
-                    if let Some(mode) =
-                        arg(call).map(|n| source[n.byte_range()].trim_matches(['\'', '"']))
-                        && matches!(mode, "update" | "no key update")
-                    {
-                        lock = Some(Lock {
-                            mode: mode.to_owned(),
-                            skip_locked: found("skip-locked", &masked[call.byte_range()]),
-                            cite: method_cite(call, cite(call)),
-                        });
-                    }
-                }
-                Some("where") => {
-                    let predicate = &masked[call.byte_range()];
-                    if operation == "update" && found("status-recheck", predicate) {
-                        guard = Some(method_cite(call, cite(call)));
-                    }
-                    if operation == "select" {
-                        let called = helper_call()
-                            .captures_iter(predicate)
-                            .filter_map(|m| helpers.get(&m[1]).copied());
-                        for text in std::iter::once(predicate).chain(called) {
-                            cutoffs.extend(
-                                patterns
-                                    .matches("cutoff-query", text)
-                                    .map(|m| (m["table"].to_owned(), m["column"].to_owned())),
-                            );
-                        }
-                    }
-                }
-                Some("set") if operation == "update" => {
-                    if let Some(object) = arg(call).filter(|n| n.kind() == "object") {
-                        for pair in object.named_children(&mut object.walk()) {
-                            let key = field(pair, "key", source).or_else(|| {
-                                (pair.kind() == "shorthand_property_identifier")
-                                    .then(|| &source[pair.byte_range()])
-                            });
-                            if let Some(key) = key {
-                                let key = key.trim_matches(['\'', '"']);
-                                set.insert(key.to_owned());
-                                status_flip |= key == "status"
-                                    && field(pair, "value", source).is_none_or(|v| {
-                                        !matches!(v.trim(), "'pending'" | "\"pending\"")
-                                    });
-                            }
-                        }
-                    }
-                    balance_add = patterns
-                        .matches("balance-add", &masked[call.byte_range()])
-                        .next()
-                        .is_some();
-                }
-                Some("returning") => returning = true,
-                _ => {}
-            }
-        }
-        let start = cite(node);
-        queries.push(Query {
-            call: node,
-            final_call,
-            with,
-            statement: Statement {
-                source: Source {
-                    cite: start,
-                    end: final_call.end_position().row + 1,
-                },
-                first_line: source[node.byte_range()]
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned(),
-                table: table.to_owned(),
-                operation: operation.to_owned(),
-                kind: if operation == "select" {
-                    Access::Read
-                } else {
-                    Access::Write
-                },
-                lock,
-                recheck: guard,
-                set,
-                returning,
-                transaction: transaction_at(&syntax.transactions, node.start_byte())
-                    .map(|tx| tx.id.clone()),
-                parts: Vec::new(),
-                byte: node.start_byte(),
-                symbol: enclosing(parsed, node.start_byte()),
-                balance_add,
-                cutoff: cutoffs,
-                status_flip,
-            },
-        });
-    }
-    // CTE definitions build queries. Only the final WITH call executes them.
-    let mut definitions_only = BTreeSet::new();
-    let parts = |expr, found: &mut BTreeSet<usize>| {
-        cte_parts(
-            expr,
-            &definitions,
-            &queries,
-            source,
-            &mut BTreeSet::new(),
-            found,
-        );
-    };
-    for body in cte_bodies {
-        parts(body, &mut definitions_only);
-    }
-    let mut subqueries = BTreeSet::new();
-    for query in &queries {
-        let mut statement = query.statement.clone();
-        if let Some(with) = query.with {
-            let mut ids = BTreeSet::new();
-            for arg in args(with) {
-                parts(arg, &mut ids);
-            }
-            for id in ids {
-                let mut part = queries[id].statement.clone();
-                part.transaction.clone_from(&statement.transaction);
-                statement.parts.push(part);
-                definitions_only.insert(id);
-            }
-        }
-        // A query inside this one's call chain (a subquery in `where` or `select`) runs as
-        // part of this SQL statement.
-        let range = query.final_call.byte_range();
-        for (id, inner) in queries.iter().enumerate() {
-            let inner_range = inner.call.byte_range();
-            if !std::ptr::eq(inner, query)
-                && range.start <= inner_range.start
-                && inner_range.end <= range.end
-                && inner_range != range
-                && !definitions_only.contains(&id)
-                // The smallest enclosing query owns it.
-                && !queries.iter().any(|other| {
-                    let o = other.final_call.byte_range();
-                    !std::ptr::eq(other, query)
-                        && !std::ptr::eq(other, inner)
-                        && range.start <= o.start
-                        && o.end <= range.end
-                        && o != range
-                        && o.start <= inner_range.start
-                        && inner_range.end <= o.end
-                })
-            {
-                let mut part = inner.statement.clone();
-                part.transaction.clone_from(&statement.transaction);
-                statement.parts.push(part);
-                subqueries.insert(id);
-            }
-        }
-        syntax.statements.push(statement);
-    }
-    definitions_only.extend(subqueries);
-    let mut index = 0;
-    syntax.statements.retain(|_| {
-        let keep = !definitions_only.contains(&index);
-        index += 1;
-        keep
-    });
-    syntax.statements.sort_by_key(|s| (s.byte, s.source.end));
-    syntax
-}
-
-fn helper_call() -> &'static Regex {
-    static CALL: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    CALL.get_or_init(|| Regex::new(r"\b([A-Za-z_$][\w$]*)\s*\(").expect("valid call pattern"))
-}
-
-fn method_cite(call: Node<'_>, mut cite: Cite) -> Cite {
-    if let Some(p) = call
-        .child_by_field_name("function")
-        .and_then(|f| f.child_by_field_name("property"))
-    {
-        cite.line = p.start_position().row + 1;
-    }
-    cite
-}
-
-fn cte_parts(
-    expr: Node<'_>,
-    definitions: &[(&str, Node<'_>)],
-    queries: &[Query<'_>],
-    source: &str,
-    visited: &mut BTreeSet<usize>,
-    found: &mut BTreeSet<usize>,
-) {
-    if !visited.insert(expr.id()) {
-        return;
-    }
-    for node in nodes(expr) {
-        if let Some((i, _)) = queries
-            .iter()
-            .enumerate()
-            .find(|(_, q)| q.final_call == node || q.call == node)
-        {
-            found.insert(i);
-        }
-        let reference = match node.kind() {
-            "identifier" => Some(node),
-            "call_expression" => node
-                .child_by_field_name("function")
-                .filter(|n| n.kind() == "identifier"),
-            _ => None,
-        };
-        if let Some(reference) = reference {
-            let at = reference.start_byte();
-            let name = &source[reference.byte_range()];
-            // Resolve the nearest declaration whose lexical block contains the use.
-            if let Some((_, declaration)) = definitions
-                .iter()
-                .filter(|(key, _)| *key == name)
-                .filter_map(|entry @ (_, decl)| {
-                    let scope = std::iter::successors(decl.parent(), |n| n.parent())
-                        .find(|n| matches!(n.kind(), "statement_block" | "program"))?;
-                    scope.byte_range().contains(&at).then_some((
-                        scope.byte_range().len(),
-                        std::cmp::Reverse(decl.start_byte()),
-                        entry,
-                    ))
-                })
-                .min_by_key(|(scope, byte, _)| (*scope, *byte))
-                .map(|(_, _, entry)| entry)
-                && let Some(value) = declaration
-                    .child_by_field_name("value")
-                    .or_else(|| declaration.child_by_field_name("body"))
-            {
-                cte_parts(value, definitions, queries, source, visited, found);
-            }
-        }
-    }
-}
-
-pub(super) fn enclosing(parsed: &Parsed, byte: usize) -> Option<usize> {
-    // Symbols are collected children first.
-    parsed.symbols.iter().rposition(|s| s.bytes.contains(&byte))
-}
-
-pub(super) fn transaction_at(transactions: &[Transaction], byte: usize) -> Option<&Transaction> {
-    transactions
-        .iter()
-        .filter(|tx| tx.span.contains(&byte))
-        .min_by_key(|tx| (tx.scoped, tx.span.len()))
 }
 
 impl Statement {
@@ -507,220 +211,222 @@ impl Statement {
     }
 }
 
-type Symbol = (usize, usize);
-
-struct ProcessOrder<'a> {
-    statements: &'a [Statement],
-    events: BTreeMap<Symbol, Vec<(usize, Event)>>,
-    /// Transactions that run inside the caller's transaction when there is one.
-    scoped: BTreeSet<String>,
-    /// Invocations inlined so far: numbers transaction instances.
-    calls: std::cell::Cell<usize>,
+/// The checked facts: every statement once, processes pointing into them.
+pub(super) struct Loaded {
+    pub statements: Vec<Statement>,
+    pub processes: Vec<Process>,
+    pub transactions: Vec<Transaction>,
+    pub timestamps: Vec<Timestamp>,
 }
 
-enum Event {
-    Query(usize),
-    Call(Symbol, Option<String>),
+/// Reads `facts.json`, checks it against the code at `head`, and marks the statements the PR
+/// changed (their lines overlap a hunk of `base...head`).
+///
+/// # Errors
+/// When the file does not parse, or with every citation that does not hold.
+pub(super) fn load(git: &Git, path: &Path, base: &str, head: &str) -> Result<Loaded> {
+    let facts: Facts = read_json(path)?;
+    let problems = check(git, &facts, base, head);
+    if !problems.is_empty() {
+        bail!(
+            "{}: fix these, then rerun fv extract:\n- {}",
+            path.display(),
+            problems.join("\n- ")
+        );
+    }
+    let changes = crate::facts::changed_head_lines(git, &git.merge_base(base, head)?, head)?;
+    Ok(into_loaded(facts, &changes))
 }
 
-impl ProcessOrder<'_> {
-    /// `inherited`: the transaction the caller runs in. `scope`: a scoped helper that joined it.
-    fn inline(
-        &self,
-        symbol: Symbol,
-        inherited: Option<&str>,
-        scope: Option<&str>,
-        active: &mut BTreeSet<Symbol>,
-        steps: &mut Vec<Step>,
-    ) {
-        if !active.insert(symbol) {
-            return;
-        }
-        // Each invocation that opens its own transaction opens a new one: `id@n`.
-        let call = self.calls.get();
-        self.calls.set(call + 1);
-        // A scoped helper joins the transaction it is called in; else it opens its own.
-        let join = |own: Option<&str>| -> (Option<String>, Option<String>) {
-            match own {
-                Some(t) if self.scoped.contains(t) && inherited.is_some() => {
-                    (inherited.map(str::to_owned), Some(t.to_owned()))
-                }
-                Some(t) => (Some(format!("{t}@{call}")), scope.map(str::to_owned)),
-                None => (inherited.map(str::to_owned), scope.map(str::to_owned)),
-            }
-        };
-        if let Some(events) = self.events.get(&symbol) {
-            for (_, event) in events {
-                match event {
-                    Event::Query(statement) => {
-                        let (transaction, scope) =
-                            join(self.statements[*statement].transaction.as_deref());
-                        steps.push(Step {
-                            statement: *statement,
-                            transaction,
-                            scope,
-                            number: 0,
-                        });
-                    }
-                    Event::Call(callee, transaction) => {
-                        let (tx, scope) = join(transaction.as_deref());
-                        self.inline(*callee, tx.as_deref(), scope.as_deref(), active, steps);
-                    }
-                }
-            }
-        }
-        active.remove(&symbol);
-    }
-}
-
-pub(super) fn processes(
-    git: &Git,
-    head: &str,
-    files: &[(&str, &File)],
-    statements: &[Statement],
-) -> Result<Vec<Process>> {
-    let scoped = files
-        .iter()
-        .flat_map(|(_, f)| &f.syntax.transactions)
-        .filter(|t| t.scoped)
-        .map(|t| t.id.clone())
-        .collect();
-    let mut order = ProcessOrder {
-        statements,
-        events: BTreeMap::new(),
-        scoped,
-        calls: std::cell::Cell::new(0),
-    };
-    let mut called = BTreeSet::new();
-    let paths: BTreeMap<_, _> = files
-        .iter()
-        .enumerate()
-        .map(|(i, (p, _))| (*p, i))
-        .collect();
-    for (i, st) in statements.iter().enumerate() {
-        if let Some(sym) = st.symbol {
-            order
-                .events
-                .entry((paths[st.source.cite.path.as_str()], sym))
-                .or_default()
-                .push((st.byte, Event::Query(i)));
-        }
-    }
-    if order.events.is_empty() {
-        return Ok(Vec::new());
-    }
-    let scope = Scope::load(git, head)?;
-    for (path, file) in files {
-        scope.remember_parsed(path, file.parsed.clone());
-    }
-    let mut definitions = BTreeMap::<_, Vec<_>>::new();
-    for (i, (_, file)) in files.iter().enumerate() {
-        for (j, symbol) in file.parsed.symbols.iter().enumerate() {
-            if enclosing(&file.parsed, symbol.bytes.start) == Some(j) {
-                definitions
-                    .entry(symbol.ident.as_str())
-                    .or_default()
-                    .push((i, j));
-            }
-        }
-    }
-    for (i, (path, file)) in files.iter().enumerate() {
-        for reference in &file.parsed.identifiers {
-            let Some(&end) = file.syntax.calls.get(&reference.byte) else {
-                continue;
-            };
-            let Some(caller) = enclosing(&file.parsed, reference.byte) else {
-                continue;
-            };
-            let alias = match &reference.role {
-                Role::Name => file
-                    .parsed
-                    .import_from
-                    .get(&reference.name)
-                    .and_then(|i| i.name.as_deref()),
-                _ => None,
-            };
-            let name = alias.unwrap_or(&reference.name);
-            let Some(candidates) = definitions.get(name) else {
-                continue;
-            };
-            for &(target, callee) in candidates {
-                if (i, caller) == (target, callee) {
-                    continue;
-                }
-                let (other, decl) = files[target];
-                if !scope.reaches(
-                    path,
-                    &file.parsed,
-                    reference,
-                    other,
-                    &decl.parsed.symbols[callee],
-                ) {
-                    continue;
-                }
-                let tx =
-                    transaction_at(&file.syntax.transactions, reference.byte).map(|t| t.id.clone());
-                // Arguments run before a call, including a nested call on the same line.
-                order
-                    .events
-                    .entry((i, caller))
-                    .or_default()
-                    .push((end, Event::Call((target, callee), tx)));
-                called.insert((target, callee));
-                break;
-            }
-        }
-    }
-    for events in order.events.values_mut() {
-        events.sort_by_key(|(at, _)| *at);
-    }
-    let mut candidates = Vec::new();
-    let mut covered = BTreeSet::new();
-    // Visit roots first. A recursive component without a root gets one entry point.
-    for key in order
-        .events
-        .keys()
-        .filter(|k| !called.contains(k))
-        .chain(order.events.keys())
-    {
-        if called.contains(key)
-            && order.events[key].iter().all(|(_, event)| match event {
-                Event::Query(i) => covered.contains(i),
-                Event::Call(..) => true,
-            })
-        {
-            continue;
-        }
-        if candidates.iter().any(|(k, _)| k == key) {
-            continue;
-        }
-        let (i, j) = *key;
-        let (path, file) = files[i];
-        let symbol = &file.parsed.symbols[j];
+fn into_loaded(facts: Facts, changes: &HeadChanges) -> Loaded {
+    let mut statements = Vec::new();
+    let mut processes = Vec::new();
+    for p in facts.processes {
         let mut steps = Vec::new();
-        order.inline(*key, None, None, &mut BTreeSet::new(), &mut steps);
-        if steps.is_empty() {
-            continue;
+        for (k, mut s) in p.statements.into_iter().enumerate() {
+            s.changed = (s.cite.line..=s.end).any(|l| changes.changed(&s.cite.path, l));
+            steps.push(Step {
+                statement: statements.len(),
+                transaction: s.transaction.clone(),
+                number: k + 1,
+            });
+            statements.push(s);
         }
-        covered.extend(steps.iter().map(|s| s.statement));
-        candidates.push((
-            *key,
-            Process {
-                source: Source {
-                    cite: Cite {
-                        path: path.to_owned(),
-                        line: symbol.start,
-                        symbol: symbol.name.clone(),
-                    },
-                    end: symbol.end,
-                },
-                copies: 1,
-                retries: file.syntax.schedules.get(&j).copied().unwrap_or_default(),
-                steps,
+        processes.push(Process {
+            cite: Cite {
+                path: p.path,
+                line: p.line,
+                symbol: p.root,
             },
+            end: p.end,
+            start: p.start,
+            concurrent: p.concurrent,
+            copies: 1,
+            retries: p.retries,
+            steps,
+        });
+    }
+    Loaded {
+        statements,
+        processes,
+        transactions: facts.transactions,
+        timestamps: facts.timestamps,
+    }
+}
+
+/// Every way the facts do not hold at head.
+fn check(git: &Git, facts: &Facts, base: &str, head: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if facts.base != base || facts.head != head {
+        problems.push(format!(
+            "it describes {}...{}, not {base}...{head}",
+            facts.base, facts.head
         ));
     }
-    let mut all: Vec<_> = candidates.into_iter().map(|(_, p)| p).collect();
-    all.sort_by(|a, b| a.source.cite.cmp(&b.source.cite));
-    Ok(all)
+    let mut files: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+    // Lines `a..=b` of `path` at head, or why they are not there.
+    let mut exists = |path: &str, a: usize, b: usize| -> Result<Vec<String>, String> {
+        let text = files.entry(path.to_owned()).or_insert_with(|| {
+            git.show(head, path)
+                .map(|s| s.lines().map(str::to_owned).collect())
+        });
+        let Some(text) = text else {
+            return Err(format!("{path} is not a file at head"));
+        };
+        if a == 0 || b < a || b > text.len() {
+            return Err(format!(
+                "lines {a}-{b} are not in {path} ({} lines at head)",
+                text.len()
+            ));
+        }
+        Ok(text[a - 1..b].to_vec())
+    };
+    let tx_ids: BTreeSet<&str> = facts.transactions.iter().map(|t| t.id.as_str()).collect();
+    let mut roots = BTreeSet::new();
+    for p in &facts.processes {
+        if p.root.is_empty() || super::skeleton::ident(&p.root) != p.root {
+            problems.push(format!(
+                "process {:?}: root must be an identifier (letters, digits, _)",
+                p.root
+            ));
+        }
+        if !roots.insert(p.root.as_str()) {
+            problems.push(format!("process {} is listed twice", p.root));
+        }
+        if let Err(e) = exists(&p.path, p.line, p.end) {
+            problems.push(format!("process {}: {e}", p.root));
+        }
+        if p.statements.is_empty() {
+            problems.push(format!("process {} has no statements", p.root));
+        }
+        for (k, s) in p.statements.iter().enumerate() {
+            let id = format!("{}#{}", p.root, k + 1);
+            if s.id != id {
+                problems.push(format!(
+                    "statement {} is the {}th of {}: its id must be {id}",
+                    s.id,
+                    k + 1,
+                    p.root
+                ));
+            }
+            let what = format!("statement {id}");
+            match exists(&s.cite.path, s.cite.line, s.end) {
+                Err(e) => problems.push(format!("{what}: {e}")),
+                Ok(at_head) => {
+                    let want = crate::findings::normalized(s.code.lines());
+                    if want.is_empty()
+                        || want != crate::findings::normalized(at_head.iter().map(String::as_str))
+                    {
+                        problems.push(format!(
+                            "{what}: its code is not lines {}-{} of {} at head; copy them exactly",
+                            s.cite.line, s.end, s.cite.path
+                        ));
+                    }
+                }
+            }
+            if s.table.trim().is_empty() {
+                problems.push(format!("{what}: table is empty"));
+            }
+            if let Some(tx) = &s.transaction
+                && !tx_ids.contains(tx.as_str())
+            {
+                problems.push(format!("{what}: transaction {tx} is not listed"));
+            }
+            let within =
+                |c: &Cite| c.path == s.cite.path && (s.cite.line..=s.end).contains(&c.line);
+            if s.lock.as_ref().is_some_and(|l| !within(&l.cite)) {
+                problems.push(format!("{what}: its lock must cite one of its own lines"));
+            }
+            if let Some(r) = &s.recheck {
+                if !within(&r.cite) {
+                    problems.push(format!(
+                        "{what}: its recheck must cite one of its own lines"
+                    ));
+                }
+                if r.condition.trim().is_empty() {
+                    problems.push(format!("{what}: its recheck needs a condition"));
+                }
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for t in &facts.transactions {
+        if !seen.insert(t.id.as_str()) {
+            problems.push(format!("transaction {} is listed twice", t.id));
+        }
+        if let Err(e) = exists(&t.cite.path, t.cite.line, t.cite.line) {
+            problems.push(format!("transaction {}: {e}", t.id));
+        }
+        if let Some(c) = &t.lock_timeout
+            && let Err(e) = exists(&c.path, c.line, c.line)
+        {
+            problems.push(format!("transaction {} lock timeout: {e}", t.id));
+        }
+    }
+    for t in &facts.timestamps {
+        if let Err(e) = exists(&t.cite.path, t.cite.line, t.cite.line) {
+            problems.push(format!("timestamp {}.{}: {e}", t.table, t.column));
+        }
+    }
+    problems
+}
+
+/// Moves every citation of a previous head's facts to where its line is at the new head. A line
+/// the diff changed keeps its number; the check against head then shows it.
+pub(super) fn carry(facts: &mut Facts, changes: &HeadChanges) {
+    let at = |c: &mut Cite| {
+        changes.carry(&mut c.path, &mut c.line);
+    };
+    let span = |c: &mut Cite, end: &mut usize| {
+        let mut path = c.path.clone();
+        changes.carry(&mut path, end);
+        changes.carry(&mut c.path, &mut c.line);
+    };
+    for p in &mut facts.processes {
+        let mut cite = Cite {
+            path: std::mem::take(&mut p.path),
+            line: p.line,
+            symbol: String::new(),
+        };
+        span(&mut cite, &mut p.end);
+        (p.path, p.line) = (cite.path, cite.line);
+        for s in &mut p.statements {
+            span(&mut s.cite, &mut s.end);
+            if let Some(l) = &mut s.lock {
+                at(&mut l.cite);
+            }
+            if let Some(r) = &mut s.recheck {
+                at(&mut r.cite);
+            }
+        }
+    }
+    for t in &mut facts.transactions {
+        at(&mut t.cite);
+        if let Some(c) = &mut t.lock_timeout {
+            at(c);
+        }
+    }
+    for t in &mut facts.timestamps {
+        at(&mut t.cite);
+    }
 }

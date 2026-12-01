@@ -486,17 +486,6 @@ pub fn changes_in(
     head: &str,
     path: Option<&str>,
 ) -> Result<Changes> {
-    changes_in_with(git, rules, base, head, path, |_, _, _, _| Ok(()))
-}
-
-pub(crate) fn changes_in_with(
-    git: &Git,
-    rules: &Rules,
-    base: &str,
-    head: &str,
-    path: Option<&str>,
-    mut observe: impl FnMut(&str, &str, &Parsed, &tree_sitter::Tree) -> Result<()>,
-) -> Result<Changes> {
     let range = format!("{base}...{head}");
     let mut args = DIFF_FLAGS.to_vec();
     args.extend(["--end-of-options", &range, "--"]);
@@ -573,12 +562,7 @@ pub(crate) fn changes_in_with(
         let source = git
             .show(head, &f.path)
             .with_context(|| format!("reading {} at {head}", f.path))?;
-        let parsed = symbols::parse_with_tree(&f.path, &source)?
-            .map(|(parsed, tree)| {
-                observe(&f.path, &source, &parsed, &tree)?;
-                Ok::<_, anyhow::Error>(parsed)
-            })
-            .transpose()?;
+        let parsed = symbols::parse(&f.path, &source)?;
         let lines: Vec<&str> = source.lines().collect();
         if from_tests {
             f.hunks = vec![Hunk {

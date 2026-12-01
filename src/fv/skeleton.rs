@@ -1,5 +1,5 @@
-//! The TLA+ skeleton of one group: processes, one action per SQL statement, transactions, locks
-//! and guards come from the code. The model fills only the regions between `\* fill <id>:` and
+//! The TLA+ skeleton of one group: processes, one action per step, transactions, locks and guards
+//! come from the facts. The model fills only the regions between `\* fill <id>:` and
 //! `\* end <id>` lines.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,8 +7,8 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use super::statement::{Access, Process, Statement, Transaction};
-use super::{Cite, Kind};
+use super::statement::{Operation, Process, Statement, Transaction};
+use super::{Cite, PlannedPromise, PromiseKind};
 
 pub(super) const FILL: &str = "\\* fill ";
 pub(super) const END: &str = "\\* end ";
@@ -71,15 +71,13 @@ pub(super) enum ActionKind {
     Commit,
 }
 
-/// A promise the model must state, from the kinds whose facts the group has.
+/// A promise the plan declares; the model writes its formula.
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Promise {
     pub name: String,
     pub severity: crate::findings::Severity,
     pub text: String,
-    /// `None`: the CLI writes the formula. `Some`: the hint for the model's formula.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hint: Option<String>,
+    /// A liveness promise: a temporal PROPERTY rather than an INVARIANT.
     pub property: bool,
 }
 
@@ -111,8 +109,6 @@ struct Label {
     name: String,
     kind: LabelKind,
     tx: Option<usize>,
-    /// The step runs inside a scoped helper that sets its own lock timeout.
-    scoped_timeout: bool,
 }
 
 enum LabelKind {
@@ -129,10 +125,7 @@ pub(super) struct Input<'a> {
     pub transactions: &'a [Transaction],
     pub processes: &'a [Process],
     pub timestamps: bool,
-    pub kinds: &'a [Kind],
-    pub facts: &'a [&'static str],
-    /// Write `Terminates` (the plan chose it and a transaction has a lock timeout).
-    pub terminates: bool,
+    pub promises: &'a [PlannedPromise],
 }
 
 fn hole(out: &mut String, id: &str, hint: &str, indent: &str) {
@@ -144,7 +137,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
     let mut out = String::new();
     let mut actions = Vec::new();
     let mut guards = Vec::new();
-    // Transaction instances (`id@n`, one per invocation) and the transaction each instance runs.
+    // The transactions the steps run in, numbered.
     let instances: BTreeSet<&str> = input
         .processes
         .iter()
@@ -155,12 +148,11 @@ pub(super) fn generate(input: &Input) -> Skeleton {
         instances.iter().enumerate().map(|(i, t)| (*t, i)).collect();
     let base_of: Vec<usize> = instances
         .iter()
-        .map(|inst| {
-            let id = inst.split('@').next().unwrap_or(inst);
+        .map(|id| {
             input
                 .transactions
                 .iter()
-                .position(|t| t.id == id)
+                .position(|t| t.id == *id)
                 .unwrap_or_default()
         })
         .collect();
@@ -183,7 +175,6 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     name: format!("{}_commit{runs}", names[p]),
                     kind: LabelKind::Commit,
                     tx: open,
-                    scoped_timeout: false,
                 });
             }
             if tx.is_some() && open != tx {
@@ -191,7 +182,6 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     name: format!("{}_begin{}", names[p], runs + 1),
                     kind: LabelKind::Begin,
                     tx,
-                    scoped_timeout: false,
                 });
             }
             open = tx;
@@ -212,12 +202,6 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                 ),
                 kind: LabelKind::Statement(step.statement),
                 tx,
-                scoped_timeout: step.scope.as_deref().is_some_and(|id| {
-                    input
-                        .transactions
-                        .iter()
-                        .any(|t| t.id == id && !t.timeouts.is_empty())
-                }),
             });
         }
         if open.is_some() {
@@ -226,7 +210,6 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                 name: format!("{}_commit{runs}", names[p]),
                 kind: LabelKind::Commit,
                 tx: open,
-                scoped_timeout: false,
             });
         }
         labels.push(list);
@@ -266,14 +249,14 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         // A recheck after a read in the same atomic step sees the state that
                         // read saw, so switching it off changes nothing: not a guard.
                         let after_read = read_before;
-                        read_before |= part.kind == Access::Read;
+                        read_before |= part.operation == Operation::Read;
                         if let Some(recheck) = part.recheck.as_ref().filter(|_| !after_read) {
                             let name = format!("Recheck_{}", label.name);
                             if !guards.iter().any(|g| g.name == name) {
                                 guards.push(Guard {
                                     name,
                                     kind: GuardKind::Recheck,
-                                    cite: recheck.clone(),
+                                    cite: recheck.cite.clone(),
                                 });
                             }
                         }
@@ -291,15 +274,13 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                                 .copied()
                                 == label.tx
                         })
-                        .flat_map(|s| s.transaction.iter().chain(&s.scope))
-                        .map(|id| id.split('@').next().unwrap_or(id))
+                        .filter_map(|s| s.transaction.as_deref())
                         .collect();
                     let timeout = input
                         .transactions
                         .iter()
                         .filter(|t| ids.contains(t.id.as_str()))
-                        .flat_map(|t| &t.timeouts)
-                        .next();
+                        .find_map(|t| t.lock_timeout.as_ref());
                     if let Some(timeout) = timeout
                         && !lock_tables.is_empty()
                     {
@@ -314,9 +295,8 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             }
         }
     }
-    let has_timeout = guards.iter().any(|g| g.kind == GuardKind::Timeout);
     // The tables each step locks: a `FOR UPDATE` read (switched by its guard, maybe SKIP
-    // LOCKED), and every UPDATE or DELETE, which locks its rows until commit in Postgres.
+    // LOCKED), and every update or delete in a transaction, which holds its rows until commit.
     let acquires: BTreeMap<String, Vec<(String, Option<String>, bool)>> = labels
         .iter()
         .flatten()
@@ -369,28 +349,17 @@ pub(super) fn generate(input: &Input) -> Skeleton {
         )
     };
 
-    // Promises from the kinds the facts call for; Terminates is fully generated.
-    let mut promises: Vec<Promise> = input
-        .kinds
+    let promises: Vec<Promise> = input
+        .promises
         .iter()
-        .filter(|k| input.facts.contains(&k.when.as_str()))
-        .map(|k| Promise {
-            name: k.name.clone(),
-            severity: k.severity,
-            text: k.text.clone(),
-            hint: Some(k.hint.clone()),
-            property: false,
+        .map(|p| Promise {
+            name: p.name.clone(),
+            severity: p.severity,
+            text: p.text.clone(),
+            property: p.kind == PromiseKind::Liveness,
         })
         .collect();
-    if has_timeout && input.terminates {
-        promises.push(Promise {
-            name: super::TERMINATES.to_owned(),
-            severity: crate::findings::Severity::Low,
-            text: "A transaction waiting for a lock eventually stops waiting, even when the holder never commits.".to_owned(),
-            hint: None,
-            property: true,
-        });
-    }
+    let liveness = promises.iter().any(|p| p.property);
 
     let all_labels: Vec<&Label> = labels.iter().flatten().collect();
     let _ = writeln!(out, "---- MODULE {} ----", input.module);
@@ -502,9 +471,9 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             out,
             "\n\\* Process {}: {}:{}-{}, {} copies, {} retries",
             names[p],
-            process.source.cite.path,
-            process.source.cite.line,
-            process.source.end,
+            process.cite.path,
+            process.cite.line,
+            process.end,
             process.copies,
             process.retries
         );
@@ -515,15 +484,11 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             match label.kind {
                 LabelKind::Begin => {
                     let t = &input.transactions[base_of[label.tx.unwrap_or_default()]];
-                    let _ = writeln!(
-                        out,
-                        "\\* Begin transaction {}:{}",
-                        t.source.cite.path, t.source.cite.line
-                    );
+                    let _ = writeln!(out, "\\* Begin transaction {}:{}", t.cite.path, t.cite.line);
                     actions.push(Action {
                         name: label.name.clone(),
-                        cite: t.source.cite.clone(),
-                        end: t.source.cite.line,
+                        cite: t.cite.clone(),
+                        end: t.cite.line,
                         parts: Vec::new(),
                         what: "begins a transaction".to_owned(),
                         kind: ActionKind::Begin,
@@ -540,7 +505,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                 }
                 LabelKind::Statement(si) => {
                     let s = &input.statements[si];
-                    let parts: Vec<String> = s.all().map(|x| x.source.cite.at()).collect();
+                    let parts: Vec<String> = s.all().map(|x| x.cite.at()).collect();
                     let tables: Vec<String> = s
                         .all()
                         .map(|x| {
@@ -555,12 +520,12 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     let _ = writeln!(out, "\\* {} — {}", parts.join(", "), tables.join("; "));
                     actions.push(Action {
                         name: label.name.clone(),
-                        cite: s.source.cite.clone(),
-                        end: s.source.end,
+                        cite: s.cite.clone(),
+                        end: s.end,
                         parts: s
                             .all()
                             .skip(1)
-                            .map(|x| (x.source.cite.path.clone(), x.source.cite.line, x.source.end))
+                            .map(|x| (x.cite.path.clone(), x.cite.line, x.end))
                             .collect(),
                         what: s
                             .all()
@@ -617,9 +582,13 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         fair.push(label.name.clone());
                     }
                     if let Some(g) = recheck {
+                        let condition = s
+                            .all()
+                            .find_map(|x| x.recheck.as_ref())
+                            .map_or("", |r| r.condition.as_str());
                         let _ = write!(
                             hint,
-                            "; the update's status condition holds only when {} is TRUE",
+                            "; its recheck `{condition}` applies only when {} is TRUE",
                             g.name
                         );
                     }
@@ -635,12 +604,12 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     let _ = writeln!(
                         out,
                         "\\* Commit transaction {}:{}",
-                        t.source.cite.path, t.source.cite.line
+                        t.cite.path, t.cite.line
                     );
                     actions.push(Action {
                         name: label.name.clone(),
-                        cite: t.source.cite.clone(),
-                        end: t.source.cite.line,
+                        cite: t.cite.clone(),
+                        end: t.cite.line,
                         parts: Vec::new(),
                         what: "commits".to_owned(),
                         kind: ActionKind::Commit,
@@ -697,16 +666,10 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                 continue;
             };
             let tx = list[begin].tx;
-            // The transaction's own timeout covers all its waits; a scoped helper's covers only
-            // the steps inside that helper.
-            let own = !input.transactions[base_of[tx.unwrap_or_default()]]
-                .timeouts
-                .is_empty();
+            // The transaction's timeout covers all its waits.
             let cases: Vec<String> = list
                 .iter()
-                .filter(|l| {
-                    l.tx == tx && acquires.contains_key(&l.name) && (own || l.scoped_timeout)
-                })
+                .filter(|l| l.tx == tx && acquires.contains_key(&l.name))
                 .map(|l| waiting(&l.name))
                 .collect();
             if cases.is_empty() {
@@ -764,7 +727,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
         "Next == (\\E p \\in Procs: {steps}){}",
         if input.timestamps { " \\/ Tick" } else { "" }
     );
-    let fairness: String = if has_timeout && input.terminates {
+    let fairness: String = if liveness {
         fair.iter()
             .map(|f| format!(" /\\ \\A p \\in Procs: WF_vars({f}(p))"))
             .collect()
@@ -775,7 +738,8 @@ pub(super) fn generate(input: &Input) -> Skeleton {
     let _ = writeln!(out, "TypeOK ==");
     let _ = writeln!(out, "  /\\ pc \\in [Procs -> {{{}}}]", label_set.join(", "));
     let _ = writeln!(out, "  /\\ holder \\in [LockTables -> SUBSET Procs]");
-    let _ = writeln!(out, "  /\\ tries \\in [Procs -> 0..1]");
+    let max_retries = input.processes.iter().map(|p| p.retries).max().unwrap_or(0);
+    let _ = writeln!(out, "  /\\ tries \\in [Procs -> 0..{max_retries}]");
     if input.timestamps {
         let _ = writeln!(
             out,
@@ -784,42 +748,41 @@ pub(super) fn generate(input: &Input) -> Skeleton {
     }
     let _ = writeln!(out, "  /\\ StateTypeOK");
 
+    if liveness {
+        // A process waits while another holds a table its step needs.
+        let waits: Vec<String> = acquires.keys().map(|l| waiting(l)).collect();
+        let _ = writeln!(
+            out,
+            "\nWaiting(p) == {}",
+            if waits.is_empty() {
+                "FALSE".to_owned()
+            } else {
+                waits.join(" \\/ ")
+            }
+        );
+    }
     for promise in &promises {
         let _ = writeln!(
             out,
-            "\n\\* Promise {} ({}): {}",
+            "\n\\* Promise {} ({}, {}): {}",
             promise.name,
             promise.severity.label().to_lowercase(),
+            if promise.property {
+                "liveness"
+            } else {
+                "safety"
+            },
             promise.text
         );
-        if let Some(hint) = &promise.hint {
-            let _ = writeln!(out, "{} ==", promise.name);
-            hole(&mut out, &promise.name, hint, "  ");
+        let _ = writeln!(out, "{} ==", promise.name);
+        let hint = if promise.property {
+            "a temporal formula over your variables; for a lock wait that must end: \\A p \\in Procs: [](Waiting(p) => <>~Waiting(p))"
         } else {
-            let waits: Vec<String> = acquires.keys().map(|l| waiting(l)).collect();
-            let _ = writeln!(
-                out,
-                "Waiting(p) == {}",
-                if waits.is_empty() {
-                    "FALSE".to_owned()
-                } else {
-                    waits.join(" \\/ ")
-                }
-            );
-            let _ = writeln!(
-                out,
-                "{} == \\A p \\in Procs: [](Waiting(p) => <>~Waiting(p))",
-                promise.name
-            );
-        }
+            "a state predicate over your variables that holds in every reachable state"
+        };
+        hole(&mut out, &promise.name, hint, "  ");
     }
     out.push('\n');
-    hole(
-        &mut out,
-        "added",
-        "optional extra promises: before each, a line `\\* promise Name (critical|low): one sentence`",
-        "",
-    );
     let _ = writeln!(out, "====");
     Skeleton {
         text: out,
@@ -892,35 +855,6 @@ pub(super) fn filled(body: &str) -> bool {
     })
 }
 
-/// `\* promise Name (critical|low): text` lines in the added region.
-pub(super) fn added_promises(fills: &BTreeMap<String, String>) -> Vec<Promise> {
-    fills
-        .get("added")
-        .map(|body| {
-            body.lines()
-                .filter_map(|l| {
-                    let rest = l.trim().strip_prefix("\\* promise ")?;
-                    let (head, text) = rest.split_once(':')?;
-                    let (name, severity) = head.trim().split_once(' ')?;
-                    let severity = match severity.trim().trim_matches(['(', ')']) {
-                        "critical" => crate::findings::Severity::Critical,
-                        "low" => crate::findings::Severity::Low,
-                        _ => return None,
-                    };
-                    Some(Promise {
-                        name: name.to_owned(),
-                        severity,
-                        text: text.trim().to_owned(),
-                        hint: None,
-                        property: false,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// An UPDATE or DELETE: Postgres locks the rows it changes until the transaction ends.
 /// The statements of a step that wait while another process holds their table, by place and
 /// table. The same rules as the model's lock acquisitions: only inside a transaction, the first
 /// statement per table decides, and a SKIP LOCKED read never waits (so its table never does).
@@ -942,6 +876,7 @@ fn waits_of(s: &Statement, in_tx: bool) -> Vec<(usize, String)> {
     out
 }
 
+/// An update or delete holds the rows it changes until its transaction ends.
 fn locks_rows(s: &Statement) -> bool {
-    matches!(s.operation.as_str(), "update" | "delete")
+    matches!(s.operation, Operation::Update | Operation::Delete)
 }

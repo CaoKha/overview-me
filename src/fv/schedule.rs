@@ -206,7 +206,7 @@ pub(super) fn build(
             let p = group.processes.iter().find(|p| super::root_of(p) == root)?;
             Some(Process {
                 name: name.clone(),
-                root: p.source.cite.at(),
+                root: p.cite.at(),
                 copy,
             })
         })

@@ -361,7 +361,7 @@ fn repo_path(raw: &str, root: &Path) -> Result<String, String> {
 }
 
 /// Lines trimmed, blank ones dropped: the code with its layout ignored.
-fn normalized<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+pub(crate) fn normalized<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     lines.map(str::trim).filter(|l| !l.is_empty()).collect()
 }
 

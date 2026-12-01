@@ -1,8 +1,9 @@
-//! Model-check the concurrency design of a PR with TLA+. The CLI writes a skeleton spec from the
-//! code (processes, one action per SQL statement, transactions, locks, guards, mutations); the
-//! model fills only the marked regions (state, effects, promise formulas).
+//! Model-check the concurrency design of a PR with TLA+. The agent writes the facts (processes,
+//! their statements on shared state, transactions) and checks them against the code with
+//! `fv extract`; the CLI groups them and writes a skeleton spec per group (one action per step,
+//! transactions, locks, guards, mutations); the model fills only the marked regions (state,
+//! effects, promise formulas).
 
-mod detect;
 mod report;
 mod results;
 mod schedule;
@@ -25,11 +26,12 @@ use crate::git::Git;
 use crate::map::read_json;
 use crate::rules::Rules;
 use skeleton::GuardKind;
-use statement::Access;
+use statement::Operation;
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Scan committed code, write the facts and a TLA+ skeleton per group with regions to fill.
+    /// Without facts: write the change's context and a facts template. With facts: check them
+    /// against the code, group them, and write a TLA+ skeleton per group with regions to fill.
     Extract {
         #[arg(long)]
         base: String,
@@ -66,33 +68,30 @@ pub enum Command {
     },
 }
 
-/// A promise kind the facts can call for (`fv-promises.json`).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// A safety promise says a bad state never happens; a liveness promise says something good
+/// eventually happens, such as a lock wait ending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum PromiseKind {
+    Safety,
+    Liveness,
+}
+
+/// A promise the PR must keep, declared by the model; its formula goes in the spec's region of
+/// the same name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Kind {
+struct PlannedPromise {
+    /// An identifier: `PaidOnce`.
     name: String,
-    /// The fact combination that calls for it: `status-credit`, `read-update` or `cutoff`.
-    when: String,
+    kind: PromiseKind,
+    /// `critical` or `low`.
     severity: Severity,
+    /// One sentence in the code's words.
     text: String,
-    hint: String,
 }
 
-const FACTS: &[&str] = &["status-credit", "read-update", "cutoff"];
 const MAX_HOLES: usize = 40;
-
-fn kinds() -> Result<Vec<Kind>> {
-    let kinds: Vec<Kind> = serde_json::from_str(include_str!("../fv-promises.json"))
-        .context("parsing fv-promises.json")?;
-    for k in &kinds {
-        ensure!(
-            FACTS.contains(&k.when.as_str()),
-            "fv-promises.json: unknown `when` {}",
-            k.when
-        );
-    }
-    Ok(kinds)
-}
 
 /// What the model writes besides the specs: cited assumptions.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -144,7 +143,8 @@ struct Replay {
 struct Plan {
     group: String,
     processes: Vec<PlannedProcess>,
-    promises: Vec<String>,
+    /// What the model checks. A group with none fails `fv validate`.
+    promises: Vec<PlannedPromise>,
     /// Why this model needs more than 40 regions to fill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     oversize: Option<String>,
@@ -190,6 +190,7 @@ impl Assumption {
 struct Cite {
     path: String,
     line: usize,
+    #[serde(default)]
     symbol: String,
 }
 
@@ -206,7 +207,6 @@ struct Group {
     id: String,
     module: String,
     files: Vec<String>,
-    facts: Vec<&'static str>,
     statements: Vec<statement::Statement>,
     timestamps: Vec<statement::Timestamp>,
     processes: Vec<statement::Process>,
@@ -226,9 +226,9 @@ struct Group {
     skeleton: String,
     #[serde(skip)]
     holes: usize,
-    /// Critical promises, all promises, changed statements: the order groups are modelled in.
+    /// Changed statements, then contended tables: the order groups are modelled in.
     #[serde(skip)]
-    rank: (usize, usize, usize),
+    rank: (usize, usize),
 }
 
 /// A process the plan may model, as the model reads it in `facts.json`.
@@ -264,45 +264,26 @@ impl Group {
     }
 }
 
+/// `groups.json`: what extract made of the facts.
 #[derive(Serialize)]
-struct Facts<'a> {
+struct Groups<'a> {
     base: &'a str,
     head: &'a str,
     groups: &'a [Group],
 }
 
-/// Facts and skeletons for `base...head`: the same commits always give the same bytes.
+/// Groups and skeletons from checked facts: the same facts always give the same bytes.
 ///
 /// A group starts from a process that runs a statement the PR changed (a seed), adds up to two
-/// partners that share a written or locked table with it, and keeps only the steps on those tables.
-fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Result<Vec<Group>> {
-    let patterns = detect::Patterns::load()?;
-    let kinds = kinds()?;
-    let scan = detect::scan(git, rules, base, head, &patterns)?;
-    // Seed data, scripts and fixtures do not run next to production code.
-    let files: Vec<(&str, &detect::File)> = scan
-        .files
-        .iter()
-        .filter(|(p, _)| patterns.matches("skip-path", p).next().is_none())
-        .map(|(p, f)| (p.as_str(), f))
-        .collect();
-    let statements: Vec<_> = files
-        .iter()
-        .flat_map(|(_, f)| f.syntax.statements.iter().cloned())
-        .collect();
-    let transactions: Vec<_> = files
-        .iter()
-        .flat_map(|(_, f)| f.syntax.transactions.iter().cloned())
-        .collect();
-    let processes = statement::processes(git, head, &files, &statements)?;
-    let changed = |s: &statement::Statement| {
-        s.all().any(|x| {
-            scan.changed.get(&x.source.cite.path).is_some_and(|r| {
-                r.iter()
-                    .any(|&(a, b)| x.source.cite.line <= b && a <= x.source.end)
-            })
-        })
-    };
+/// partners that write or lock a table it uses, and keeps only the steps on those tables.
+fn build(facts: &statement::Loaded, head: &str, plans: &[Plan]) -> Vec<Group> {
+    let statement::Loaded {
+        statements,
+        processes,
+        transactions,
+        timestamps,
+    } = facts;
+    let changed = |s: &statement::Statement| s.all().any(|x| x.changed);
     let run = |p: &statement::Process| -> Vec<&statement::Statement> {
         p.steps
             .iter()
@@ -315,7 +296,7 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
         .map(|p| {
             run(p)
                 .into_iter()
-                .filter(|s| s.kind == Access::Write || s.lock.is_some())
+                .filter(|s| s.operation.writes() || s.lock.is_some())
                 .map(|s| s.table.as_str())
                 .collect()
         })
@@ -336,22 +317,8 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
     let mut seeds: Vec<usize> = (0..processes.len())
         .filter(|&i| changes[i] > 0 && !strong[i].is_empty())
         .collect();
-    seeds.sort_by_key(|&i| {
-        (
-            std::cmp::Reverse(changes[i]),
-            processes[i].source.cite.clone(),
-        )
-    });
+    seeds.sort_by_key(|&i| (std::cmp::Reverse(changes[i]), processes[i].cite.clone()));
 
-    // The promises whose facts hold, and `Terminates` when a modelled transaction times out.
-    let suggested = |facts: &[&str], times_out: bool| -> Vec<String> {
-        kinds
-            .iter()
-            .filter(|k| facts.contains(&k.when.as_str()))
-            .map(|k| k.name.clone())
-            .chain(times_out.then(|| TERMINATES.to_owned()))
-            .collect()
-    };
     let mut groups = Vec::new();
     let mut covered = BTreeSet::new();
     let mut signatures = BTreeSet::new();
@@ -369,7 +336,7 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             (
                 std::cmp::Reverse(changes[i]),
                 std::cmp::Reverse(overlap(i)),
-                processes[i].source.cite.clone(),
+                processes[i].cite.clone(),
             )
         });
         let rest: Vec<usize> = partners.iter().skip(2).copied().collect();
@@ -377,8 +344,8 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             .chain(partners.into_iter().take(2))
             .collect();
         covered.extend(members.iter().copied().filter(|&i| changes[i] > 0));
-        // Contended tables: the seed's writes (its two copies race on them), and tables one
-        // member writes or locks that another member uses.
+        // Contended tables: the seed's writes (two copies race on them), and tables one member
+        // writes or locks that another member uses.
         let mut shared: BTreeSet<&str> = strong[seed].clone();
         for &i in &members {
             shared.extend(
@@ -399,63 +366,57 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             });
             p
         };
-        // Two copies of the seed race with each other; one copy of each partner keeps the search small.
+        // Two copies of a seed that can overlap with itself; one copy of each partner keeps the
+        // search small.
         let mut members: Vec<statement::Process> = members
             .iter()
-            .map(|&i| trim(i, if i == seed { 2 } else { 1 }))
+            .map(|&i| {
+                trim(
+                    i,
+                    if i == seed && processes[i].concurrent {
+                        2
+                    } else {
+                        1
+                    },
+                )
+            })
             .collect();
-        members.sort_by(|a, b| a.source.cite.cmp(&b.source.cite));
+        members.sort_by(|a, b| a.cite.cmp(&b.cite));
         let omitted: Vec<statement::Process> = rest
             .iter()
             .map(|&i| trim(i, 1))
             .filter(|p| !p.steps.is_empty())
             .collect();
-        let mut paths: BTreeSet<String> =
-            members.iter().map(|p| p.source.cite.path.clone()).collect();
+        let mut paths: BTreeSet<String> = members.iter().map(|p| p.cite.path.clone()).collect();
         paths.extend(
             members
                 .iter()
                 .flat_map(|p| &p.steps)
                 .flat_map(|s| statements[s.statement].all())
-                .map(|s| s.source.cite.path.clone()),
+                .map(|s| s.cite.path.clone()),
         );
-        let timestamps: Vec<_> = files
+        let timestamps: Vec<_> = timestamps
             .iter()
-            .flat_map(|(_, f)| &f.syntax.timestamps)
             .filter(|t| shared.contains(t.table.as_str()))
             .cloned()
             .collect();
-        let facts = facts_of(&statements, &members, &timestamps);
-        let has_timeout = times_out(&members, &transactions);
         // Two seeds that reach the same changed code on the same tables make the same model.
         let signature: BTreeSet<(&str, usize)> = members
             .iter()
             .flat_map(|p| &p.steps)
             .map(|s| &statements[s.statement])
             .filter(|s| changed(s))
-            .map(|s| (s.source.cite.path.as_str(), s.source.cite.line))
+            .map(|s| (s.cite.path.as_str(), s.cite.line))
             .collect();
-        if (facts.is_empty() && !has_timeout)
-            || signature.is_empty()
-            || signatures.contains(&signature)
-        {
+        if signature.is_empty() || signatures.contains(&signature) {
             continue;
         }
-        let critical = kinds
-            .iter()
-            .filter(|k| facts.contains(&k.when.as_str()) && k.severity == Severity::Critical)
-            .count();
-        let rank = (
-            critical,
-            suggested(&facts, has_timeout).len(),
-            signature.len(),
-        );
+        let rank = (signature.len(), shared.len());
         signatures.insert(signature);
         groups.push(Group {
             id: String::new(),
             module: String::new(),
             files: paths.into_iter().collect(),
-            facts,
             statements: Vec::new(),
             timestamps,
             processes: members,
@@ -476,24 +437,15 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             rank,
         });
     }
-    // Most critical promises first, then the most changed statements; ties by first process.
+    // Most changed statements first, then the most contended tables; ties by first process.
     groups.sort_by(|a, b| {
         b.rank
             .cmp(&a.rank)
-            .then_with(|| a.processes[0].source.cite.cmp(&b.processes[0].source.cite))
+            .then_with(|| a.processes[0].cite.cmp(&b.processes[0].cite))
     });
     for (i, group) in groups.iter_mut().enumerate() {
         group.id = format!("g{}", i + 1);
         group.module = format!("G{}", i + 1);
-        // Two roots with the same name (`run` in two files) get distinct names in plans and specs.
-        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-        for p in group.processes.iter_mut().chain(group.omitted.iter_mut()) {
-            let n = seen.entry(root_of(p)).or_default();
-            *n += 1;
-            if *n > 1 {
-                p.source.cite.symbol = format!("{}_{n}", root_of(p));
-            }
-        }
         let pool: Vec<statement::Process> = group
             .processes
             .iter()
@@ -504,39 +456,33 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             .iter()
             .map(|p| Candidate {
                 root: root_of(p),
-                cite: p.source.cite.clone(),
+                cite: p.cite.clone(),
                 statements: p
                     .steps
                     .iter()
-                    .enumerate()
-                    .map(|(k, step)| {
+                    .map(|step| {
                         let st = &statements[step.statement];
                         CandidateStatement {
-                            id: statement_id(&root_of(p), k),
-                            cite: st.source.cite.clone(),
-                            operation: st
-                                .all()
-                                .map(|x| format!("{} {}", x.operation, x.table))
-                                .collect::<Vec<_>>()
-                                .join("; "),
+                            id: st.id.clone(),
+                            cite: st.cite.clone(),
+                            operation: format!("{} {}", st.operation, st.table),
                             table: st.table.clone(),
                             transaction: step.transaction.clone(),
-                            locking: st.all().any(|x| x.lock.is_some()),
-                            changed: changed(st),
+                            locking: st.lock.is_some(),
+                            changed: st.changed,
                         }
                     })
                     .collect(),
             })
             .collect();
-        let mut draft = draft_plan(group, &statements);
-        draft.promises = suggested(&group.facts, times_out(&group.processes, &transactions));
+        let draft = draft_plan(group, statements);
         let plan = plans
             .iter()
             .find(|p| p.group == group.id)
             .cloned()
             .unwrap_or_else(|| draft.clone());
         let mut problems = Vec::new();
-        let (merged, modelled) = match apply_plan(&plan, &pool, &statements) {
+        let (merged, modelled) = match apply_plan(&plan, &pool, statements) {
             Ok(applied) => applied,
             Err(errors) => {
                 problems.extend(
@@ -545,22 +491,14 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
                         .map(|e| format!("plan {}: {e}", group.id)),
                 );
                 // The skeleton still follows the draft, so the model sees a valid shape.
-                apply_plan(&draft, &pool, &statements).unwrap_or_default()
+                apply_plan(&draft, &pool, statements).unwrap_or_default()
             }
         };
-        let facts = facts_of(&merged, &modelled, &group.timestamps);
-        let allowed = suggested(&facts, times_out(&modelled, &transactions));
-        for name in &plan.promises {
-            if !allowed.contains(name) {
-                problems.push(format!(
-                    "plan {}: promise {name} needs facts the planned steps no longer have",
-                    group.id
-                ));
-            }
-        }
-        if plan.promises.is_empty() {
-            problems.push(format!("plan {}: no promise to check", group.id));
-        }
+        problems.extend(
+            promise_problems(&plan.promises)
+                .into_iter()
+                .map(|e| format!("plan {}: {e}", group.id)),
+        );
         if plan
             .oversize
             .as_deref()
@@ -568,25 +506,17 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
         {
             problems.push(format!("plan {}: oversize needs a reason", group.id));
         }
-        let chosen: Vec<Kind> = kinds
-            .iter()
-            .filter(|k| plan.promises.contains(&k.name))
-            .cloned()
-            .collect();
         let generated = skeleton::generate(&skeleton::Input {
             module: &group.module,
             head,
             statements: &merged,
-            transactions: &transactions,
+            transactions,
             processes: &modelled,
             timestamps: !group.timestamps.is_empty(),
-            kinds: &chosen,
-            facts: &facts,
-            terminates: plan.promises.iter().any(|p| p == TERMINATES),
+            promises: &plan.promises,
         });
         group.processes = modelled;
         group.statements = merged;
-        group.facts = facts;
         group.plan = plan;
         group.problems = problems;
         group.actions = generated.actions;
@@ -606,26 +536,38 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             ));
         }
     }
-    Ok(groups)
+    groups
 }
 
-/// A process's `k`th statement (from 0) as plans name it: `root#1`.
-fn statement_id(root: &str, k: usize) -> String {
-    format!("{root}#{}", k + 1)
-}
-
-/// The liveness promise the CLI writes itself when a modelled transaction has a lock timeout.
-const TERMINATES: &str = "Terminates";
-
-/// Whether a modelled transaction (or a scoped helper joining one) sets a lock timeout.
-fn times_out(processes: &[statement::Process], transactions: &[statement::Transaction]) -> bool {
-    processes.iter().flat_map(|p| &p.steps).any(|s| {
-        s.transaction.iter().chain(&s.scope).any(|id| {
-            transactions
-                .iter()
-                .any(|t| Some(t.id.as_str()) == id.split('@').next() && !t.timeouts.is_empty())
-        })
-    })
+/// Why a plan's promises cannot be checked: none, or one that is not a usable declaration.
+fn promise_problems(promises: &[PlannedPromise]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if promises.is_empty() {
+        problems
+            .push("no promise to check: add the promises this PR must keep to the plan".to_owned());
+    }
+    let mut names = BTreeSet::new();
+    for p in promises {
+        if p.name.is_empty() || skeleton::ident(&p.name) != p.name {
+            problems.push(format!(
+                "promise {:?}: its name must be an identifier (letters, digits, _)",
+                p.name
+            ));
+        }
+        if !names.insert(p.name.as_str()) {
+            problems.push(format!("promise {} is declared twice", p.name));
+        }
+        if !matches!(p.severity, Severity::Critical | Severity::Low) {
+            problems.push(format!(
+                "promise {}: severity must be critical or low",
+                p.name
+            ));
+        }
+        if p.text.trim().is_empty() {
+            problems.push(format!("promise {}: text needs one sentence", p.name));
+        }
+    }
+    problems
 }
 
 /// A symbol without its container: `Class.method` → `method`.
@@ -633,10 +575,9 @@ fn short_symbol(symbol: &str) -> &str {
     symbol.rsplit('.').next().unwrap_or(symbol)
 }
 
-/// A process's name in plans and specs: its root symbol.
+/// A process's name in plans and specs: its root, an identifier the facts check.
 fn root_of(p: &statement::Process) -> String {
-    let name = short_symbol(&p.source.cite.symbol);
-    skeleton::ident(if name.is_empty() { "proc" } else { name })
+    p.cite.symbol.clone()
 }
 
 /// Why a planned step is not one atomic action in the code, if it is not. A step is one
@@ -665,15 +606,15 @@ fn step_problem(
         if i > 0 && locking {
             return Some(format!(
                 "line {} takes a lock after the step's first statement",
-                st.source.cite.line
+                st.cite.line
             ));
         }
         // A lock covers only the rows it names, so any read without its own lock can see a
         // commit that lands right after it.
-        if i + 1 < step.len() && !locking && st.all().any(|x| x.kind == Access::Read) {
+        if i + 1 < step.len() && !locking && st.all().any(|x| x.operation == Operation::Read) {
             return Some(format!(
                 "line {} reads {} without a lock, so it must end its step",
-                st.source.cite.line, st.table
+                st.cite.line, st.table
             ));
         }
     }
@@ -711,7 +652,7 @@ fn draft_plan(group: &Group, statements: &[statement::Statement]) -> Plan {
                     .into_iter()
                     .map(|step| {
                         step.into_iter()
-                            .map(|k| statement_id(&root_of(p), k))
+                            .map(|k| statements[p.steps[k].statement].id.clone())
                             .collect()
                     })
                     .collect(),
@@ -743,13 +684,9 @@ fn apply_plan(
         .zip(&found)
         .map(|(planned, p)| {
             p.iter()
-                .flat_map(|p| p.steps.iter().enumerate())
-                .filter(|(k, _)| {
-                    !planned
-                        .dropped
-                        .contains_key(&statement_id(&planned.root, *k))
-                })
-                .flat_map(|(_, s)| statements[s.statement].all())
+                .flat_map(|p| &p.steps)
+                .filter(|s| !planned.dropped.contains_key(&statements[s.statement].id))
+                .flat_map(|s| statements[s.statement].all())
                 .collect()
         })
         .collect();
@@ -762,7 +699,7 @@ fn apply_plan(
     let written: BTreeSet<&str> = kept
         .iter()
         .flatten()
-        .filter(|s| s.kind == Access::Write)
+        .filter(|s| s.operation.writes())
         .map(|s| s.table.as_str())
         .collect();
     let mut merged = Vec::new();
@@ -781,14 +718,14 @@ fn apply_plan(
                 planned.root, p.copies
             ));
         }
-        let id = |k: usize| statement_id(&planned.root, k);
-        let index: BTreeMap<String, usize> = (0..p.steps.len()).map(|k| (id(k), k)).collect();
+        let id = |k: usize| statements[p.steps[k].statement].id.as_str();
+        let index: BTreeMap<&str, usize> = (0..p.steps.len()).map(|k| (id(k), k)).collect();
         let mut seen = BTreeSet::new();
         let mut steps = Vec::new();
         for step in &planned.steps {
             let mut ks = Vec::new();
             for sid in step {
-                match index.get(sid) {
+                match index.get(sid.as_str()) {
                     Some(&k) if seen.insert(k) => ks.push(k),
                     Some(_) => errors.push(format!("{sid} is planned twice")),
                     None => errors.push(format!("{sid} is not a statement of {}", planned.root)),
@@ -804,7 +741,7 @@ fn apply_plan(
             steps.push(ks);
         }
         for (sid, reason) in &planned.dropped {
-            let Some(&k) = index.get(sid) else {
+            let Some(&k) = index.get(sid.as_str()) else {
                 errors.push(format!(
                     "dropped {sid} is not a statement of {}",
                     planned.root
@@ -827,8 +764,8 @@ fn apply_plan(
             };
             if statements[p.steps[k].statement].all().any(|x| {
                 x.lock.is_some()
-                    || (x.kind == Access::Write && seen_elsewhere(&x.table))
-                    || (x.kind == Access::Read && written.contains(x.table.as_str()))
+                    || (x.operation.writes() && seen_elsewhere(&x.table))
+                    || (x.operation == Operation::Read && written.contains(x.table.as_str()))
             }) {
                 errors.push(format!(
                     "{sid} takes a lock, writes a table another modelled process uses, or reads a table a kept statement writes, so it cannot be dropped"
@@ -861,8 +798,7 @@ fn apply_plan(
                 statement::Step {
                     statement: merged.len() - 1,
                     transaction: first.transaction.clone(),
-                    scope: ks.iter().find_map(|&k| p.steps[k].scope.clone()),
-                    number: ks[0] + 1,
+                    number: first.number,
                 }
             })
             .collect();
@@ -873,57 +809,6 @@ fn apply_plan(
     } else {
         Err(errors)
     }
-}
-
-/// Which promise kinds the code calls for, from the statements each process runs.
-fn facts_of(
-    statements: &[statement::Statement],
-    processes: &[statement::Process],
-    timestamps: &[statement::Timestamp],
-) -> Vec<&'static str> {
-    let mut facts = BTreeSet::new();
-    let flipped: BTreeSet<&str> = statements
-        .iter()
-        .flat_map(|s| s.all())
-        .filter(|s| s.status_flip)
-        .map(|s| s.table.as_str())
-        .collect();
-    for process in processes {
-        let run: Vec<&statement::Statement> = process
-            .steps
-            .iter()
-            .flat_map(|step| statements[step.statement].all())
-            .collect();
-        if run.iter().any(|s| s.status_flip) && run.iter().any(|s| s.balance_add) {
-            facts.insert("status-credit");
-        }
-        for (i, write) in run.iter().enumerate() {
-            if write.operation == "update"
-                && !write.balance_add
-                && !write.status_flip
-                && run[..i]
-                    .iter()
-                    .any(|r| r.kind == Access::Read && r.table == write.table)
-            {
-                facts.insert("read-update");
-            }
-        }
-        if run.iter().any(|s| {
-            s.cutoff.iter().any(|(table, column)| {
-                flipped.contains(table.as_str())
-                    && timestamps
-                        .iter()
-                        .any(|t| &t.table == table && &t.column == column)
-            })
-        }) {
-            facts.insert("cutoff");
-        }
-    }
-    FACTS
-        .iter()
-        .copied()
-        .filter(|f| facts.contains(f))
-        .collect()
 }
 
 /// How many ranked groups are modelled without `--group`.
@@ -984,10 +869,8 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
         crate::validate::is_commit(git, &map.base) && crate::validate::is_commit(git, &map.head),
         "FV map needs full base and head commit IDs"
     );
-    let mut groups = modelled(
-        build(git, rules, &map.base, &map.head, &map.plans)?,
-        &map.also,
-    );
+    let facts = statement::load(git, &root.join("facts.json"), &map.base, &map.head)?;
+    let mut groups = modelled(build(&facts, &map.head, &map.plans), &map.also);
     // Checking or reporting chosen groups looks at those alone: another group still being
     // filled must not block them.
     let only: Vec<String> = match &command {
@@ -1010,18 +893,10 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
     match command {
         Command::Validate { .. } => println!("ok"),
         Command::Check { .. } => {
-            return results::check(git, root, &configs(root, &groups)?, !only.is_empty());
+            return results::check(git, root, &configs(&groups)?, !only.is_empty());
         }
         Command::Render { fresh, .. } => {
-            report::render(
-                git,
-                root,
-                &groups,
-                &configs(root, &groups)?,
-                &map,
-                fresh,
-                &only,
-            )?;
+            report::render(git, root, &groups, &configs(&groups)?, &map, fresh, &only)?;
         }
         Command::Extract { .. } => unreachable!(),
     }
@@ -1040,25 +915,74 @@ fn extract(
     let version = results::version()?;
     let base = git.rev(base)?;
     let head = git.rev(head)?;
-    // A map that exists but does not parse is an error, not a reason to redraft every plan.
     let dir = fv_dir(git, &head)?;
+    fs::create_dir_all(&dir)?;
+    println!("everystate {}", version.trim());
+    let facts_path = dir.join("facts.json");
+    if !facts_path.exists() {
+        let carried = match from {
+            Some(prev) => carry_facts(git, &git.rev(prev)?, &base, &head, &facts_path)?,
+            None => false,
+        };
+        if !carried {
+            write_context(git, rules, &base, &head, &dir)?;
+            write_json(
+                &facts_path,
+                &statement::Facts {
+                    base: base.clone(),
+                    head: head.clone(),
+                    processes: Vec::new(),
+                    transactions: Vec::new(),
+                    timestamps: Vec::new(),
+                },
+            )?;
+            println!(
+                "Wrote an empty {}: read the context and the code it cites, list the processes and their statements on shared state as references/cli.md says under \"The facts file\", then rerun this extract.",
+                facts_path.display()
+            );
+            return Ok(());
+        }
+    }
+    let facts = statement::load(git, &facts_path, &base, &head)?;
+    // A map that exists but does not parse is an error, not a reason to redraft every plan.
     let map_path = dir.join("fv-map.json");
     let old: Option<FvMap> = if map_path.exists() && !fresh {
         Some(read_json::<FvMap>(&map_path)?).filter(|m| m.base == base && m.head == head)
     } else {
         None
     };
-    let candidates = build(
-        git,
-        rules,
-        &base,
-        &head,
-        old.as_ref().map_or(&[][..], |m| &m.plans),
-    )?;
-    fs::create_dir_all(&dir)?;
+    // Fills carried from a previous head: by group file overlap, then by region id.
+    let previous = from
+        .map(|prev| -> Result<_> {
+            let prev = git.rev(prev)?;
+            let changes = crate::facts::changed_head_lines(git, &prev, &head)?;
+            let groups: serde_json::Value = read_json(&fv_dir(git, &prev)?.join("groups.json"))?;
+            Ok((prev, changes, groups))
+        })
+        .transpose()?;
+    let mut candidates = build(&facts, &head, old.as_ref().map_or(&[][..], |m| &m.plans));
+    // A new head's drafted plans keep the promises of the previous head's matching groups.
+    if old.is_none()
+        && let Some((prev, _, prev_groups)) = &previous
+        && let Ok(prev_map) = read_json::<FvMap>(&fv_dir(git, prev)?.join("fv-map.json"))
+    {
+        let plans: Vec<Plan> = candidates
+            .iter()
+            .map(|g| {
+                let mut plan = g.plan.clone();
+                if let Some(id) = previous_group(prev_groups, g).and_then(|p| p["id"].as_str())
+                    && let Some(old) = prev_map.plans.iter().find(|p| p.group == id)
+                {
+                    plan.promises.clone_from(&old.promises);
+                }
+                plan
+            })
+            .collect();
+        candidates = build(&facts, &head, &plans);
+    }
     write_json(
-        &dir.join("facts.json"),
-        &Facts {
+        &dir.join("groups.json"),
+        &Groups {
             base: &base,
             head: &head,
             groups: &candidates,
@@ -1089,34 +1013,26 @@ fn extract(
         .map(|(_, g)| {
             (
                 g.id.clone(),
-                g.promises.len(),
+                g.statements.len(),
                 g.processes
                     .iter()
-                    .map(|p| p.source.cite.symbol.clone())
+                    .map(|p| p.cite.symbol.clone())
                     .collect::<Vec<_>>()
                     .join(", "),
             )
         })
         .collect();
+    let candidates_empty = candidates.is_empty();
     let groups = modelled(candidates, &map.also);
     // Keep the model's plans; draft one for each newly modelled group.
     map.plans = groups.iter().map(|g| g.plan.clone()).collect();
 
-    // Fills carried from a previous head: by group file overlap, then by region id.
-    let previous = from
-        .map(|prev| -> Result<_> {
-            let prev = git.rev(prev)?;
-            let changes = crate::facts::changed_head_lines(git, &prev, &head)?;
-            let facts: serde_json::Value = read_json(&fv_dir(git, &prev)?.join("facts.json"))?;
-            Ok((prev, changes, facts))
-        })
-        .transpose()?;
     let mut stale_total = 0;
     for group in &groups {
         let path = dir.join(group.spec());
         fs::create_dir_all(path.parent().context("spec has no folder")?)?;
-        let text = if let Some((prev, changes, facts)) = &previous {
-            let mut fills = carried(git, prev, facts, group)?;
+        let text = if let Some((prev, changes, groups)) = &previous {
+            let mut fills = carried(git, prev, groups, group)?;
             for action in &group.actions {
                 let changed = std::iter::once((&action.cite.path, action.cite.line, action.end))
                     .chain(action.parts.iter().map(|(p, a, b)| (p, *a, *b)))
@@ -1161,16 +1077,25 @@ fn extract(
     }
     write_json(&map_path, &map)?;
 
-    println!("everystate {}", version.trim());
-    println!("Wrote {}", dir.join("facts.json").display());
+    println!(
+        "Checked {}; wrote {}",
+        facts_path.display(),
+        dir.join("groups.json").display()
+    );
+    if candidates_empty {
+        println!(
+            "No group: no listed process runs a changed statement that writes or locks shared state."
+        );
+    }
     for group in &groups {
         println!("{}: {}", group.id, group.files.join(", "));
         for p in &group.processes {
             println!(
-                "  process {} {}:{} ({} copies, {} retries, {} statements)",
-                p.source.cite.symbol,
-                p.source.cite.path,
-                p.source.cite.line,
+                "  process {} {}:{} ({}, {} copies, {} retries, {} statements)",
+                p.cite.symbol,
+                p.cite.path,
+                p.cite.line,
+                p.start,
                 p.copies,
                 p.retries,
                 p.steps.len()
@@ -1179,7 +1104,7 @@ fn extract(
         for p in &group.omitted {
             println!(
                 "  not modelled {} {}:{}",
-                p.source.cite.symbol, p.source.cite.path, p.source.cite.line
+                p.cite.symbol, p.cite.path, p.cite.line
             );
         }
         for g in &group.guards {
@@ -1190,9 +1115,10 @@ fn extract(
         }
         for p in &group.promises {
             println!(
-                "  promise {} ({})",
+                "  promise {} ({}, {})",
                 p.name,
-                p.severity.label().to_lowercase()
+                p.severity.label().to_lowercase(),
+                if p.property { "liveness" } else { "safety" }
             );
         }
         for p in &group.plan.processes {
@@ -1218,8 +1144,8 @@ fn extract(
             println!("  spec {}", spec.display());
         }
     }
-    for (id, promises, roots) in &rest {
-        println!("not modelled: {id} ({promises} promises; {roots}); add it with --group {id}");
+    for (id, steps, roots) in &rest {
+        println!("not modelled: {id} ({steps} steps; {roots}); add it with --group {id}");
     }
     if stale_total > 0 {
         println!(
@@ -1228,7 +1154,7 @@ fn extract(
     }
     let map = shell_quote(&map_path);
     println!(
-        "Review each group's plan in the map (facts.json lists every candidate statement); after editing it, rerun this extract. Then fill each spec's regions and run:"
+        "Review each group's plan in the map and declare its promises (groups.json lists each group's candidate statements); after editing it, rerun this extract. Then fill each spec's regions and run:"
     );
     println!("  overview-me fv validate {map}");
     println!("  overview-me fv check {map}");
@@ -1236,14 +1162,12 @@ fn extract(
     Ok(())
 }
 
-/// Fills of the previous head's group that shares the most files with `group`.
-fn carried(
-    git: &Git,
-    prev: &str,
-    facts: &serde_json::Value,
+/// The previous head's group (in its `groups.json`) that shares the most files with `group`.
+fn previous_group<'a>(
+    groups: &'a serde_json::Value,
     group: &Group,
-) -> Result<BTreeMap<String, String>> {
-    let best = facts["groups"]
+) -> Option<&'a serde_json::Value> {
+    groups["groups"]
         .as_array()
         .into_iter()
         .flatten()
@@ -1262,8 +1186,17 @@ fn carried(
                     .count(),
                 std::cmp::Reverse(g["id"].as_str().unwrap_or_default().to_owned()),
             )
-        });
-    let Some(best) = best else {
+        })
+}
+
+/// Fills of the previous head's group that shares the most files with `group`.
+fn carried(
+    git: &Git,
+    prev: &str,
+    groups: &serde_json::Value,
+    group: &Group,
+) -> Result<BTreeMap<String, String>> {
+    let Some(best) = previous_group(groups, group) else {
         return Ok(BTreeMap::new());
     };
     let spec = format!(
@@ -1274,10 +1207,152 @@ fn carried(
     let text = fs::read_to_string(fv_dir(git, prev)?.join(spec)).unwrap_or_default();
     let (_, mut fills) = skeleton::regions(&text);
     // Actions that no longer exist lose their fills; every other region carries over.
-    fills.retain(|id, _| {
-        !id.contains('_') || group.actions.iter().any(|a| &a.name == id) || id.ends_with("_undo")
-    });
+    let was_action = |id: &str| {
+        best["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|a| a["name"].as_str() == Some(id))
+    };
+    fills.retain(|id, _| !was_action(id) || group.actions.iter().any(|a| &a.name == id));
     Ok(fills)
+}
+
+/// Seeds `facts.json` at `head` from the facts of a previous head, each citation moved to where
+/// its line is now. Returns false when the previous head has no facts.
+fn carry_facts(git: &Git, prev: &str, base: &str, head: &str, path: &Path) -> Result<bool> {
+    let old = fv_dir(git, prev)?.join("facts.json");
+    if !old.exists() {
+        return Ok(false);
+    }
+    let mut facts: statement::Facts = read_json(&old)?;
+    statement::carry(
+        &mut facts,
+        &crate::facts::changed_head_lines(git, prev, head)?,
+    );
+    base.clone_into(&mut facts.base);
+    head.clone_into(&mut facts.head);
+    write_json(path, &facts)?;
+    println!("Carried the facts of {prev} to {}", path.display());
+    Ok(true)
+}
+
+/// One changed symbol in `context.json`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextSymbol<'a> {
+    node: &'a str,
+    symbol: &'a str,
+    sites: Vec<String>,
+    /// No caller found in the repo: a route, command, job, handler or exported API.
+    entry_point: bool,
+    /// Changed and unchanged code that calls it, as `symbol at path:line`.
+    called_by: Vec<String>,
+    /// Changed symbols it calls.
+    calls: Vec<&'a str>,
+    hunks: Vec<&'a crate::facts::Unit>,
+}
+
+/// `context.json`: the change as the CLI sees it without reading any framework: the hunks of
+/// `base...head` under their enclosing symbols, the calls between those symbols, their callers
+/// and entry points. The same code finds them as for the pr-overview map and flow.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeContext<'a> {
+    base: &'a str,
+    head: &'a str,
+    symbols: &'a [ContextSymbol<'a>],
+    /// Unchanged code the changed symbols call.
+    depends_on: &'a [crate::flow::Link],
+    deleted: &'a [String],
+    test_files: &'a [String],
+}
+
+fn write_context(git: &Git, rules: &Rules, base: &str, head: &str, dir: &Path) -> Result<()> {
+    let changes = crate::facts::changes_in(git, rules, base, head, None)?;
+    let map = crate::extract::draft_map(git, &changes, base, head)?;
+    let flow = crate::flow::build(git, rules, &map, &changes)?;
+    let symbols: Vec<ContextSymbol> = map
+        .nodes
+        .iter()
+        .map(|n| {
+            let id = n.id.as_str();
+            let symbol_of = |id: &str| {
+                map.nodes
+                    .iter()
+                    .find(|m| m.id == id)
+                    .map_or("", |m| &m.symbol)
+            };
+            let called_by = map
+                .edges
+                .iter()
+                .filter(|e| e.to == id)
+                .map(|e| format!("{} at {}", symbol_of(&e.from), e.at.join(", ")))
+                .chain(
+                    flow.callers
+                        .iter()
+                        .filter(|l| l.nodes.iter().any(|x| x == id))
+                        .map(|l| format!("{} at {}", l.symbol, l.at)),
+                )
+                .collect();
+            ContextSymbol {
+                node: id,
+                symbol: &n.symbol,
+                sites: n
+                    .sites
+                    .iter()
+                    .map(|s| format!("{}:{}-{}", s.file, s.start, s.end))
+                    .collect(),
+                entry_point: flow
+                    .entry_points
+                    .iter()
+                    .any(|l| l.symbol.split(' ').next() == Some(id)),
+                called_by,
+                calls: map
+                    .edges
+                    .iter()
+                    .filter(|e| e.from == id)
+                    .map(|e| e.to.as_str())
+                    .collect(),
+                hunks: changes
+                    .units
+                    .iter()
+                    .filter(|u| {
+                        n.sites
+                            .iter()
+                            .any(|s| s.file == u.file && s.start <= u.start && u.end <= s.end)
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    let path = dir.join("context.json");
+    write_json(
+        &path,
+        &ChangeContext {
+            base,
+            head,
+            symbols: &symbols,
+            depends_on: &flow.depends_on,
+            deleted: &changes.deleted,
+            test_files: &changes.test_files,
+        },
+    )?;
+    println!("Wrote {}", path.display());
+    for s in &symbols {
+        let callers = if s.entry_point {
+            "entry point".to_owned()
+        } else {
+            format!("called by {}", s.called_by.join("; "))
+        };
+        println!(
+            "  {} {} {} ({callers})",
+            s.node,
+            s.symbol,
+            s.sites.join(", ")
+        );
+    }
+    Ok(())
 }
 
 fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec<String>> {
@@ -1298,7 +1373,7 @@ fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec
         }
         let (_, fills) = skeleton::regions(&text);
         for (id, body) in &fills {
-            if id != "added" && !skeleton::filled(body) {
+            if !skeleton::filled(body) {
                 problems.push(format!("{spec}: region `{id}` is empty"));
             }
             if body.contains(skeleton::STALE) {
@@ -1306,9 +1381,7 @@ fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec
             }
         }
         for promise in &group.promises {
-            if promise.hint.is_some()
-                && fills.get(&promise.name).is_some_and(|b| b.trim() == "TRUE")
-            {
+            if fills.get(&promise.name).is_some_and(|b| b.trim() == "TRUE") {
                 problems.push(format!("{spec}: promise {} is TRUE", promise.name));
             }
         }
@@ -1322,16 +1395,8 @@ fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec
             };
             if !fills.get(action).is_some_and(code) {
                 problems.push(format!(
-                    "{spec}: the effect of {action} must use {} for its status condition",
+                    "{spec}: the effect of {action} must use {} for its recheck",
                     guard.name
-                ));
-            }
-        }
-        for p in skeleton::added_promises(&fills) {
-            if group.promises.iter().any(|q| q.name == p.name) {
-                problems.push(format!(
-                    "{spec}: added promise {} has a suggested promise's name",
-                    p.name
                 ));
             }
         }
@@ -1375,13 +1440,10 @@ impl Config {
     }
 }
 
-fn configs(root: &Path, groups: &[Group]) -> Result<Vec<Config>> {
+fn configs(groups: &[Group]) -> Result<Vec<Config>> {
     let mut out = Vec::new();
     for group in groups {
-        let text = fs::read_to_string(root.join(group.spec())).unwrap_or_default();
-        let (_, fills) = skeleton::regions(&text);
-        let mut promises = group.promises.clone();
-        promises.extend(skeleton::added_promises(&fills));
+        let promises = &group.promises;
         let cfg = |off: &[&str], checks: &[&skeleton::Promise]| {
             let mut s = String::from("SPECIFICATION Spec\n");
             if !group.guards.is_empty() {
@@ -1406,7 +1468,7 @@ fn configs(root: &Path, groups: &[Group]) -> Result<Vec<Config>> {
             s.push_str("CHECK_DEADLOCK FALSE\n");
             s
         };
-        for p in &promises {
+        for p in promises {
             out.push(Config {
                 group: group.id.clone(),
                 module: group.module.clone(),
@@ -1418,7 +1480,7 @@ fn configs(root: &Path, groups: &[Group]) -> Result<Vec<Config>> {
         }
         // A liveness promise is about the timeout: switch timeouts off and keep the locks, or
         // nothing waits. A safety promise is about the locks and rechecks.
-        for p in &promises {
+        for p in promises {
             let off: Vec<&str> = group
                 .guards
                 .iter()
