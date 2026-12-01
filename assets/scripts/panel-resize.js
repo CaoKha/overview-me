@@ -46,7 +46,7 @@ function panelResize(panel) {
     }
     persistPosition();
   };
-  const headTarget = (ev) => ev.target.closest('.detail-head') && !ev.target.closest('button, a, .panel-resize');
+  const headTarget = (ev) => ev.target.closest('.detail-head') && !ev.target.closest('button, a, .panel-resize, .tip');
   const resize = (rect, dx, dy, x, y) => {
     const size = (sign, delta, length, end, limit, min, property, key) => {
       if (!sign) return length;

@@ -162,7 +162,7 @@ function showCode(text, preview, href, button, before) {
   const close = showPanel({
     before,
     label: 'Code preview',
-    title: [el('code', null, text)],
+    title: [fileName(text)],
     path: text,
     href,
     tree: others.length > 0 && 'Show all changed files',
