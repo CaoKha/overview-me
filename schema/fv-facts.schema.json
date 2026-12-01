@@ -1,0 +1,346 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FV facts",
+  "description": "`facts.json`: what the agent read in the code, checked by `fv extract` against head.",
+  "type": "object",
+  "properties": {
+    "base": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "processes": {
+      "description": "Every process that runs a changed statement on shared state, and every process that\nwrites or locks what those statements touch.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FactProcess"
+      }
+    },
+    "timestamps": {
+      "description": "Columns stamped with the time, listed only when a cutoff on them matters.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Timestamp"
+      }
+    },
+    "transactions": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Transaction"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "base",
+    "head",
+    "processes"
+  ],
+  "$defs": {
+    "Cite": {
+      "type": "object",
+      "properties": {
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line"
+      ]
+    },
+    "FactProcess": {
+      "type": "object",
+      "properties": {
+        "concurrent": {
+          "description": "Two runs can overlap: two requests to one handler, a job whose next run (or retry)\nstarts before the last one commits.",
+          "type": "boolean"
+        },
+        "end": {
+          "description": "Last line of the root function, inclusive.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "line": {
+          "description": "First line of the root function.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        },
+        "retries": {
+          "description": "How many times a failed run starts again from its first statement.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "root": {
+          "description": "The function a run starts in, as an identifier (letters, digits, `_`): `settleJob`.",
+          "type": "string"
+        },
+        "start": {
+          "$ref": "#/$defs/Start"
+        },
+        "statements": {
+          "description": "Its statements on shared state, in the order a run executes them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Statement"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "path",
+        "line",
+        "end",
+        "start",
+        "concurrent",
+        "statements"
+      ]
+    },
+    "Lock": {
+      "type": "object",
+      "properties": {
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "mode": {
+          "description": "How the code locks, in its own words: `for update`.",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "skipLocked": {
+          "description": "Rows another transaction holds are skipped instead of waited for.",
+          "type": "boolean",
+          "default": false
+        },
+        "symbol": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "path",
+        "line"
+      ]
+    },
+    "Operation": {
+      "type": "string",
+      "enum": [
+        "read",
+        "insert",
+        "update",
+        "delete"
+      ]
+    },
+    "Recheck": {
+      "type": "object",
+      "properties": {
+        "condition": {
+          "description": "The condition, in the code's words.",
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "condition",
+        "path",
+        "line"
+      ]
+    },
+    "Start": {
+      "description": "What starts a process.",
+      "type": "string",
+      "enum": [
+        "request",
+        "job",
+        "event"
+      ]
+    },
+    "Statement": {
+      "description": "One statement on shared state. `path`, `line` and `symbol` (the function it is in) cite it.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "Lines `line` to `end` at head, copied exactly (indentation and blank lines may differ).",
+          "type": "string"
+        },
+        "end": {
+          "description": "Last line, inclusive.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "id": {
+          "description": "`root#k`: the process root and the statement's place in it, from 1.",
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "lock": {
+          "description": "A lock the code takes explicitly, such as `for update`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Lock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "operation": {
+          "$ref": "#/$defs/Operation"
+        },
+        "path": {
+          "type": "string"
+        },
+        "recheck": {
+          "description": "A condition the write checks again, such as `status = 'pending'`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Recheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "symbol": {
+          "type": "string",
+          "default": ""
+        },
+        "table": {
+          "description": "The table, or other shared store, it reads or writes.",
+          "type": "string"
+        },
+        "transaction": {
+          "description": "The id of the transaction it runs in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "path",
+        "line",
+        "end",
+        "code",
+        "table",
+        "operation"
+      ]
+    },
+    "Timestamp": {
+      "type": "object",
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string",
+          "default": ""
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line",
+        "table",
+        "column"
+      ]
+    },
+    "Transaction": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Statements name it in `transaction`. A helper that opens a transaction and runs twice in\none process is two transactions.",
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "lockTimeout": {
+          "description": "Where the code makes a lock wait give up, failing the transaction.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cite"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "path",
+        "line"
+      ]
+    }
+  }
+}

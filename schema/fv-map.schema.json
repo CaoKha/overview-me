@@ -86,14 +86,14 @@
           "type": "string"
         },
         "symbol": {
-          "type": "string"
+          "type": "string",
+          "default": ""
         }
       },
       "additionalProperties": false,
       "required": [
         "path",
-        "line",
-        "symbol"
+        "line"
       ]
     },
     "Plan": {
@@ -117,9 +117,10 @@
           }
         },
         "promises": {
+          "description": "What the model checks. A group with none fails `fv validate`.",
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/PlannedPromise"
           }
         }
       },
@@ -167,6 +168,42 @@
         "steps"
       ]
     },
+    "PlannedPromise": {
+      "description": "A promise the PR must keep, declared by the model; its formula goes in the spec's region of\nthe same name.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/PromiseKind"
+        },
+        "name": {
+          "description": "An identifier: `PaidOnce`.",
+          "type": "string"
+        },
+        "severity": {
+          "description": "`critical` or `low`.",
+          "$ref": "#/$defs/Severity"
+        },
+        "text": {
+          "description": "One sentence in the code's words.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind",
+        "severity",
+        "text"
+      ]
+    },
+    "PromiseKind": {
+      "description": "A safety promise says a bad state never happens; a liveness promise says something good\neventually happens, such as a lock wait ending.",
+      "type": "string",
+      "enum": [
+        "safety",
+        "liveness"
+      ]
+    },
     "Replay": {
       "description": "A test or script that drove the real code through one violation's trace, step by step.",
       "type": "object",
@@ -204,6 +241,15 @@
         "reproduced",
         "test",
         "command"
+      ]
+    },
+    "Severity": {
+      "type": "string",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
       ]
     }
   }

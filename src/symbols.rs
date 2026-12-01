@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
-use tree_sitter::{Language, Node, Parser, Tree};
+use tree_sitter::{Language, Node, Parser};
 
 /// A declaration that can enclose a hunk. Lines are 1-based and inclusive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -15,7 +15,6 @@ pub struct Symbol {
     pub kind: &'static str,
     pub start: usize,
     pub end: usize,
-    pub(crate) bytes: std::ops::Range<usize>,
     pub exported: bool,
 }
 
@@ -238,10 +237,6 @@ pub(crate) fn file_name(path: &str) -> &str {
 /// # Errors
 /// When the grammar cannot be loaded or tree-sitter returns no tree.
 pub fn parse(path: &str, source: &str) -> Result<Option<Parsed>> {
-    Ok(parse_with_tree(path, source)?.map(|(parsed, _)| parsed))
-}
-
-pub(crate) fn parse_with_tree(path: &str, source: &str) -> Result<Option<(Parsed, Tree)>> {
     let Some(lang) = Lang::of(path) else {
         return Ok(None);
     };
@@ -272,7 +267,7 @@ pub(crate) fn parse_with_tree(path: &str, source: &str) -> Result<Option<(Parsed
         });
     }
     collect_comments(lang, tree.root_node(), &mut parsed.comments);
-    Ok(Some((parsed, tree)))
+    Ok(Some(parsed))
 }
 
 fn text(node: Node<'_>, src: &[u8]) -> String {
@@ -536,7 +531,6 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
             kind,
             start,
             end,
-            bytes: child.byte_range(),
             exported,
         });
     }
