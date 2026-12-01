@@ -37,6 +37,11 @@ pub(super) struct Action {
     /// What the step does, in words: "insert ledger, update referees".
     pub what: String,
     pub kind: ActionKind,
+    /// The statements that wait when another process holds their table, by their place in the
+    /// step (0 is `cite`, then `parts`) and table: a `FOR UPDATE` read without SKIP LOCKED, an
+    /// UPDATE or a DELETE.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<(usize, String)>,
 }
 
 /// Which part of a transaction an action is.
@@ -504,6 +509,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         parts: Vec::new(),
                         what: "begins a transaction".to_owned(),
                         kind: ActionKind::Begin,
+                        waits: Vec::new(),
                     });
                     if input.timestamps {
                         body.push_str("  /\\ txStart' = [txStart EXCEPT ![p] = clock]\n");
@@ -554,6 +560,14 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                             .collect::<Vec<_>>()
                             .join(", "),
                         kind: ActionKind::Step,
+                        waits: s
+                            .all()
+                            .enumerate()
+                            .filter(|(_, x)| {
+                                x.lock.as_ref().is_some_and(|l| !l.skip_locked) || locks_rows(x)
+                            })
+                            .map(|(i, x)| (i, x.table.clone()))
+                            .collect(),
                     });
                     let recheck = guards.iter().find(|g| {
                         g.kind == "recheck" && g.name == format!("Recheck_{}", label.name)
@@ -622,6 +636,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                         parts: Vec::new(),
                         what: "commits".to_owned(),
                         kind: ActionKind::Commit,
+                        waits: Vec::new(),
                     });
                     let _ = writeln!(out, "{}_effect(p) ==", label.name);
                     hole(

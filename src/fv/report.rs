@@ -38,6 +38,11 @@ pub(super) fn split_top<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        // Only whole characters: a key such as `comptesÉpargne` has multi-byte ones.
+        if !s.is_char_boundary(i) {
+            i += 1;
+            continue;
+        }
         let rest = &s[i..];
         match bytes[i] {
             b'"' => quoted = !quoted,
@@ -841,7 +846,15 @@ pub(super) fn render(
     out.write_all(md.as_bytes())?;
     // Schedules of traces that no longer exist go, in every group folder, dropped groups
     // included; the current ones replace them.
-    for sub in fs::read_dir(root)?.flatten().filter(|e| e.path().is_dir()) {
+    let group_dir = |e: &fs::DirEntry| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        e.file_type().is_ok_and(|t| t.is_dir())
+            && name
+                .strip_prefix('g')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    for sub in fs::read_dir(root)?.flatten().filter(group_dir) {
         for entry in fs::read_dir(sub.path())?.flatten() {
             if entry
                 .file_name()

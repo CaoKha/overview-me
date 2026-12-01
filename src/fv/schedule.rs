@@ -105,24 +105,6 @@ fn holders_of(state: &Value) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// The statements of an action that take a lock, by their place in the action and their table:
-/// a `FOR UPDATE` read, an UPDATE or a DELETE.
-fn lock_items(a: &super::skeleton::Action) -> Vec<(usize, String)> {
-    a.what
-        .split(", ")
-        .enumerate()
-        .filter_map(|(i, item)| {
-            let words: Vec<&str> = item.split_whitespace().collect();
-            match words.as_slice() {
-                ["select", table, "(lock)"] | ["update" | "delete", table, ..] => {
-                    Some((i, (*table).to_owned()))
-                }
-                _ => None,
-            }
-        })
-        .collect()
-}
-
 /// The first statement of `a` that `key` cannot run because another process holds its table,
 /// with the holders.
 fn blocked_at(
@@ -130,16 +112,16 @@ fn blocked_at(
     key: &str,
     holders: &[(String, Vec<String>)],
 ) -> Option<(usize, Vec<String>)> {
-    lock_items(a).into_iter().find_map(|(i, table)| {
+    a.waits.iter().find_map(|(i, table)| {
         let others: Vec<String> = holders
             .iter()
-            .find(|(t, _)| *t == table)?
+            .find(|(t, _)| t == table)?
             .1
             .iter()
             .filter(|k| *k != key)
             .cloned()
             .collect();
-        (!others.is_empty()).then_some((i, others))
+        (!others.is_empty()).then_some((*i, others))
     })
 }
 
@@ -427,6 +409,15 @@ mod tests {
                 ("users".to_owned(), vec![])
             ]
         );
+        // Keys may hold any character.
+        let unicode = json!({ "holder": "[comptesÉpargne |-> {<<\"job\", 1>>}]" });
+        assert_eq!(
+            holders_of(&unicode),
+            [(
+                "comptesÉpargne".to_owned(),
+                vec!["<<\"job\", 1>>".to_owned()]
+            )]
+        );
         // A table that is no identifier comes as a function.
         let function = json!({ "holder": "(\"$orders\" :> {<<\"job\", 1>>, <<\"job\", 2>>})" });
         assert_eq!(
@@ -451,6 +442,7 @@ mod tests {
             parts: vec![("a.ts".to_owned(), 3, 4)],
             what: "update users, update orders".to_owned(),
             kind: ActionKind::Step,
+            waits: vec![(0, "users".to_owned()), (1, "orders".to_owned())],
         };
         let me = "<<\"job\", 1>>";
         let held = vec![
