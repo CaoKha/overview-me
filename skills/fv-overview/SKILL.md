@@ -1,6 +1,6 @@
 ---
 name: fv-overview
-description: 'Model-check a pushed PR''s concurrency (transactions, locks, retries, jobs) with TLA+ and everystate, and report each race as a trace. Use for "model-check this PR", "can these steps race in this PR", "check this PR for races", or another explicit concurrency check of a PR (deadlocks, lost updates). Not for plain PR reviews, or for designs and code outside a PR.'
+description: 'Model-check the concurrency a pushed PR adds (transactions, locks, retries, jobs) with TLA+ and everystate, and report each race as a trace. Use only when the user names this skill, for example "use fv-overview" or /fv-overview.'
 ---
 
 # PR model check

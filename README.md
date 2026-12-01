@@ -2,7 +2,7 @@
 
 Review a PR with the code and its flow side by side.
 
-overview-me is a set of agent skills for [Claude Code](https://claude.com/claude-code) and [pi](https://pi.dev). Ask your agent about a PR, your uncommitted changes, a feature or a whole codebase, and it writes a one-page overview you can click through.
+overview-me is a set of agent skills for [Claude Code](https://claude.com/claude-code) and [pi](https://pi.dev). Name a skill when you ask your agent about a PR, your uncommitted changes, a feature or a whole codebase, and it writes a one-page overview you can click through.
 
 ![Click a box in the flow to see its files in a folder tree beside the code; click an eye icon to open that code and ring the flow boxes that hold it](docs/images/demo.gif)
 
@@ -37,14 +37,14 @@ The first time a skill runs in pi, it downloads the CLI for your machine.
 
 ## Use
 
-Ask in plain words, or run the command:
+Name the skill in your request, or run its command. A skill runs only when you name it:
 
 | Ask | Claude Code | pi | You get |
 | --- | --- | --- | --- |
-| "PR overview", "explain PR 3389", "overview of my changes" | `/overview-me:pr-overview` | `/skill:pr-overview` | the overview of the PR checked out, or of your uncommitted files, ending with a review of the change pinned on the flow |
-| "explain this codebase" | `/overview-me:codebase-overview` | `/skill:codebase-overview` | a map of the repo; PR overviews use it to place a change |
-| "how does the flow diagram feature work?" | `/overview-me:feature-overview` | `/skill:feature-overview` | one feature traced from its entry points in a single flow |
-| "model-check this PR", "can these steps race?" | `/overview-me:fv-overview` | `/skill:fv-overview` | a TLA+ model of the steps the PR changes, written from the code and checked by everystate, with counterexamples in the code's terms |
+| "use pr-overview", "use pr-overview to explain PR 3389" | `/overview-me:pr-overview` | `/skill:pr-overview` | the overview of the PR checked out, or of your uncommitted files, ending with a review of the change pinned on the flow |
+| "use codebase-overview" | `/overview-me:codebase-overview` | `/skill:codebase-overview` | a map of the repo; PR overviews use it to place a change |
+| "use feature-overview: how does the flow diagram feature work?" | `/overview-me:feature-overview` | `/skill:feature-overview` | one feature traced from its entry points in a single flow |
+| "use fv-overview on this PR" | `/overview-me:fv-overview` | `/skill:fv-overview` | a TLA+ model of the steps the PR changes, written from the code and checked by everystate, with counterexamples in the code's terms |
 
 In Claude Code the overview opens as a private Claude artifact; in pi and other agents it opens as an HTML file in your browser. In SSH sessions, `overview-me page <md> --serve` gives you a tailnet link that expires after 30 minutes.
 

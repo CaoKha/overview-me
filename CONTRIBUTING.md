@@ -10,14 +10,6 @@ OVERVIEW_ME_FROM_SOURCE=1 claude --plugin-dir .
 
 Claude then loads the skills from your clone instead of the installed plugin, and builds the `overview-me` CLI from your code at session start. No push needed.
 
-## Test which skill fires
-
-After changing a skill's `description`, run the trigger tests in `evals/` (see `evals/README.md`):
-
-```sh
-claude plugin eval . --ablation none --tag trigger --model sonnet --no-publish
-```
-
 ## Security checks
 
 The Security workflow runs on every PR, on `main` and weekly:

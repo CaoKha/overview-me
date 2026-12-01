@@ -1,6 +1,6 @@
 ---
 name: pr-overview
-description: 'One-page overview of a PR, a branch diff or uncommitted work: a change map checked against git, the flow before and after, and what to read first. Use for "PR overview", "change map", "map this PR/diff", "explain this PR", "change overview", "map my changes", "what did I change", "overview before I commit", "show the bugs on the flow", "put the review findings on the map". It ends with a review of the change pinned on the flow. Not a code review: skip it for review, bug-hunt or approval requests unless an overview is also asked.'
+description: 'One-page overview of a PR, a branch diff or uncommitted work: a change map checked against git, the flow before and after, and a review of the change pinned on the flow. Use only when the user names this skill, for example "use pr-overview" or /pr-overview.'
 ---
 
 # PR overview
