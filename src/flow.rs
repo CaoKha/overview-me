@@ -8,12 +8,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::thread;
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::facts;
+use crate::facts::{self, Changes};
 use crate::git::Git;
 use crate::map::{ChangeMap, MAX_AT, Node};
 use crate::rules::{LANE_MAX, MAX_LANES, Rules};
@@ -149,8 +151,19 @@ pub fn run(
             bail!("{name} must be the full sha of a commit, got {sha:?}");
         }
     }
-    let mut flow = build(git, rules, &map)?;
-    let out = out.unwrap_or_else(|| map_path.with_file_name(format!("{}.flow.json", map.head)));
+    let changes = facts::changes_in(git, rules, &map.base, &map.head, map.path.as_deref())?;
+    let flow = build(git, rules, &map, &changes)?;
+    let (out, flow) = write(map_path, &map.head, out, flow)?;
+    Ok((out, map, flow))
+}
+
+pub(crate) fn write(
+    map_path: &Path,
+    head: &str,
+    out: Option<PathBuf>,
+    mut flow: FlowFile,
+) -> Result<(PathBuf, FlowFile)> {
+    let out = out.unwrap_or_else(|| map_path.with_file_name(format!("{head}.flow.json")));
     let previous: Option<Value> = std::fs::read_to_string(&out)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok());
@@ -161,7 +174,7 @@ pub fn run(
     if kept > 0 {
         println!("kept {kept} hand edits from the previous flow file");
     }
-    Ok((out, map, flow))
+    Ok((out, flow))
 }
 
 /// Each map node box's label and note, by side.
@@ -344,44 +357,83 @@ fn load_naming<'a>(
     git: &Git,
     rules: &Rules,
     rev: &str,
+    scope: &Scope<'_>,
     names: impl Iterator<Item = &'a str>,
-    files: &mut BTreeMap<String, Parsed>,
+    files: &mut BTreeMap<String, Rc<Parsed>>,
 ) -> Result<()> {
-    let mut names = names.take(MAX_NAMES).peekable();
-    if names.peek().is_none() {
+    let (words, literals): (Vec<_>, Vec<_>) = names.take(MAX_NAMES).partition(|name| {
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    });
+    if words.is_empty() && literals.is_empty() {
         return Ok(());
     }
-    let mut args = vec!["grep", "-l", "-w", "-F"];
-    for name in names {
-        args.extend(["-e", name]);
+    let grep = |mode, patterns: &[&str]| {
+        let mut args = vec!["grep", "-l", "-w", mode];
+        for &pattern in patterns {
+            args.extend(["-e", pattern]);
+        }
+        args.extend(["--end-of-options", rev, "--"]);
+        args.extend(symbols::code_globs());
+        git.run_or_empty(&args)
+    };
+    let mut listed = Vec::new();
+    if !words.is_empty() {
+        listed.push(grep("-E", &[&words.join("|")])?);
     }
-    args.extend(["--end-of-options", rev, "--"]);
-    let listed = git.run_or_empty(&args)?;
+    if !literals.is_empty() {
+        listed.push(grep("-F", &literals)?);
+    }
     let prefix = format!("{rev}:");
     let mut paths: Vec<&str> = listed
-        .lines()
+        .iter()
+        .flat_map(|matches| matches.lines())
         .filter_map(|l| l.strip_prefix(&prefix))
         .filter(|p| symbols::is_code(p) && !rules.is_test(p) && !files.contains_key(*p))
         .collect();
     paths.sort_unstable();
+    paths.dedup();
     paths.truncate(MAX_FILES);
-    for p in paths {
-        if let Some(parsed) = parse_at(git, rev, p)? {
-            files.insert(p.to_owned(), parsed);
+    let sources: Vec<_> = paths
+        .into_iter()
+        .filter_map(|path| Some((path, git.show(rev, path)?)))
+        .collect();
+    let workers = thread::available_parallelism().map_or(1, |n| n.get());
+    let chunk_size = sources.len().div_ceil(workers).max(1);
+    thread::scope(|threads| {
+        let jobs: Vec<_> = sources
+            .chunks(chunk_size)
+            .map(|chunk| {
+                threads.spawn(move || {
+                    let mut parsed = Vec::new();
+                    for (path, text) in chunk {
+                        if let Some(p) = symbols::parse(path, text)? {
+                            parsed.push((*path, p));
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(parsed)
+                })
+            })
+            .collect();
+        for job in jobs {
+            for (path, p) in job.join().expect("joining parse thread")? {
+                let parsed = Rc::new(p);
+                scope.remember_parsed(path, parsed.clone());
+                files.insert(path.to_owned(), parsed);
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 type References<'a> = HashMap<&'a str, Vec<(&'a str, &'a Parsed, &'a Ident)>>;
 
-fn index_references(files: &BTreeMap<String, Parsed>) -> References<'_> {
+fn index_references(files: &BTreeMap<String, Rc<Parsed>>) -> References<'_> {
     let mut refs = References::new();
     for (path, parsed) in files {
         for ident in &parsed.identifiers {
             refs.entry(ident.name.as_str())
                 .or_default()
-                .push((path, parsed, ident));
+                .push((path, parsed.as_ref(), ident));
         }
     }
     refs
@@ -414,7 +466,7 @@ fn side(
     rev: &str,
     scope: &Scope<'_>,
     boxes: &[(String, Code)],
-    files: &mut BTreeMap<String, Parsed>,
+    files: &mut BTreeMap<String, Rc<Parsed>>,
 ) -> Result<Graph> {
     // Names to search: what the boxes are called by, and what they call.
     let mut names: BTreeSet<String> = BTreeSet::new();
@@ -440,7 +492,14 @@ fn side(
             }
         }
     }
-    load_naming(git, rules, rev, names.iter().map(String::as_str), files)?;
+    load_naming(
+        git,
+        rules,
+        rev,
+        scope,
+        names.iter().map(String::as_str),
+        files,
+    )?;
     let files = &*files;
 
     let mut spans: HashMap<&str, Vec<(usize, usize, &str)>> = HashMap::new();
@@ -548,13 +607,13 @@ fn dangling(
     rev: &str,
     scope: &Scope<'_>,
     removed: &[(String, Symbol)],
-    files: &mut BTreeMap<String, Parsed>,
+    files: &mut BTreeMap<String, Rc<Parsed>>,
 ) -> Result<Vec<Link>> {
     if removed.is_empty() {
         return Ok(Vec::new());
     }
     let names: BTreeSet<&str> = removed.iter().map(|(_, s)| s.ident.as_str()).collect();
-    load_naming(git, rules, rev, names.into_iter(), files)?;
+    load_naming(git, rules, rev, scope, names.into_iter(), files)?;
     let declared: HashSet<&str> = files
         .values()
         .flat_map(|p| p.symbols.iter().map(|s| s.ident.as_str()))
@@ -588,8 +647,12 @@ fn dangling(
 ///
 /// # Errors
 /// When git fails.
-pub fn build(git: &Git, rules: &Rules, map: &ChangeMap) -> Result<FlowFile> {
-    let changes = facts::changes_in(git, rules, &map.base, &map.head, map.path.as_deref())?;
+pub(crate) fn build(
+    git: &Git,
+    rules: &Rules,
+    map: &ChangeMap,
+    changes: &Changes,
+) -> Result<FlowFile> {
     let merge_base = changes.merge_base.as_str();
     let old_of: HashMap<String, String> = changes
         .files
@@ -597,10 +660,10 @@ pub fn build(git: &Git, rules: &Rules, map: &ChangeMap) -> Result<FlowFile> {
         .map(|f| (f.path.clone(), f.old_path.clone()))
         .collect();
     let old = |f: &str| old_of.get(f).cloned().unwrap_or_else(|| f.to_owned());
-    let mut head_files: BTreeMap<String, Parsed> = BTreeMap::new();
-    for f in changes.files {
-        if let Some(p) = f.parsed {
-            head_files.insert(f.path, p);
+    let mut head_files = BTreeMap::new();
+    for f in &changes.files {
+        if let Some(p) = &f.parsed {
+            head_files.insert(f.path.clone(), p.clone());
         }
     }
     // Which old paths exist at base, and their parsed code.
@@ -620,13 +683,13 @@ pub fn build(git: &Git, rules: &Rules, map: &ChangeMap) -> Result<FlowFile> {
     } else {
         git.run(&args)?.lines().map(str::to_owned).collect()
     };
-    let mut base_files: BTreeMap<String, Parsed> = BTreeMap::new();
+    let mut base_files = BTreeMap::new();
     for p in &wanted {
         if at_base.contains(p)
             && symbols::is_code(p)
             && let Some(parsed) = parse_at(git, merge_base, p)?
         {
-            base_files.insert(p.clone(), parsed);
+            base_files.insert(p.clone(), Rc::new(parsed));
         }
     }
 
@@ -857,6 +920,11 @@ pub fn build(git: &Git, rules: &Rules, map: &ChangeMap) -> Result<FlowFile> {
     };
     let head_scope = Scope::load(git, &map.head)?;
     let base_scope = Scope::load(git, merge_base)?;
+    for (scope, files) in [(&head_scope, &head_files), (&base_scope, &base_files)] {
+        for (path, parsed) in files {
+            scope.remember_parsed(path, parsed.clone());
+        }
+    }
     let mut head_graph = side(
         git,
         rules,
@@ -1465,12 +1533,7 @@ mod tests {
             node_id(&map, "discount"),
         );
 
-        let flow = build(
-            &Git::new(repo.path()),
-            &Rules::load(None).expect("rules"),
-            &map,
-        )
-        .expect("flow");
+        let flow = flow_of(&repo, &map);
         let after = &flow.after;
         assert_eq!(after["nodes"][&discount]["kind"], "added");
         assert!(
@@ -1546,12 +1609,7 @@ mod tests {
         repo.write("src/services/fee.ts", FEE_HEAD);
         let head = repo.commit("head");
         let map = draft(&repo, &base, &head);
-        let flow = build(
-            &Git::new(repo.path()),
-            &Rules::load(None).expect("rules"),
-            &map,
-        )
-        .expect("flow");
+        let flow = flow_of(&repo, &map);
         assert!(flow.before.is_none());
         assert_eq!(flow.after["nodes"].as_object().map(Map::len), Some(2));
     }
@@ -1566,12 +1624,7 @@ mod tests {
         repo.write("src/services/fee.ts", FEE_HEAD);
         let head = repo.commit("head");
         let map = draft(&repo, &base, &head);
-        let flow = build(
-            &Git::new(repo.path()),
-            &Rules::load(None).expect("rules"),
-            &map,
-        )
-        .expect("flow");
+        let flow = flow_of(&repo, &map);
         let at: Vec<&str> = flow
             .still_referenced
             .iter()
@@ -1802,12 +1855,11 @@ mod tests {
     }
 
     fn flow_of(repo: &TempRepo, map: &ChangeMap) -> FlowFile {
-        build(
-            &Git::new(repo.path()),
-            &Rules::load(None).expect("rules"),
-            map,
-        )
-        .expect("flow")
+        let git = Git::new(repo.path());
+        let rules = Rules::load(None).expect("rules");
+        let changes = facts::changes_in(&git, &rules, &map.base, &map.head, map.path.as_deref())
+            .expect("changes");
+        build(&git, &rules, map, &changes).expect("flow")
     }
 
     /// Moves the sites of the node at `file` into the node `into`, as an agent grouping them would.

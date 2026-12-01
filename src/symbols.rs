@@ -150,17 +150,31 @@ pub(crate) enum Lang {
     Go,
 }
 
+const CODE_GLOBS: &[(&str, Lang)] = &[
+    ("*.ts", Lang::TypeScript),
+    ("*.mts", Lang::TypeScript),
+    ("*.cts", Lang::TypeScript),
+    ("*.js", Lang::TypeScript),
+    ("*.mjs", Lang::TypeScript),
+    ("*.cjs", Lang::TypeScript),
+    ("*.tsx", Lang::Tsx),
+    ("*.jsx", Lang::Tsx),
+    ("*.rs", Lang::Rust),
+    ("*.py", Lang::Python),
+    ("*.pyi", Lang::Python),
+    ("*.go", Lang::Go),
+];
+
+pub(crate) fn code_globs<'a>() -> impl Iterator<Item = &'a str> {
+    CODE_GLOBS.iter().map(|&(glob, _)| glob)
+}
+
 impl Lang {
     pub(crate) fn of(path: &str) -> Option<Self> {
         let ext = path.rsplit_once('.').map(|(_, e)| e)?;
-        match ext {
-            "ts" | "mts" | "cts" | "js" | "mjs" | "cjs" => Some(Self::TypeScript),
-            "tsx" | "jsx" => Some(Self::Tsx),
-            "rs" => Some(Self::Rust),
-            "py" | "pyi" => Some(Self::Python),
-            "go" => Some(Self::Go),
-            _ => None,
-        }
+        CODE_GLOBS
+            .iter()
+            .find_map(|&(glob, lang)| (glob.strip_prefix("*.") == Some(ext)).then_some(lang))
     }
 
     pub(crate) fn language(self) -> Language {

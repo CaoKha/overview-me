@@ -16,13 +16,18 @@ use crate::symbols::{self, Parsed, Role};
 /// # Errors
 /// When the file cannot be read or git fails. Schema and semantic problems are not errors.
 pub fn run(git: &Git, rules: &Rules, path: &Path) -> Result<bool> {
+    Ok(load(git, rules, path)?
+        .is_some_and(|(map, changes)| check_loaded(git, rules, path, &map, &changes)))
+}
+
+pub(crate) fn load(git: &Git, rules: &Rules, path: &Path) -> Result<Option<(ChangeMap, Changes)>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let map: ChangeMap = match serde_json::from_str(&text) {
         Ok(map) => map,
         Err(err) => {
             eprintln!("{}: schema: {err}", path.display());
-            return Ok(false);
+            return Ok(None);
         }
     };
     // base and head reach git: only full shas of real commits may pass, before any other call.
@@ -32,25 +37,28 @@ pub fn run(git: &Git, rules: &Rules, path: &Path) -> Result<bool> {
                 "{}: {name} must be the full sha of a commit, got {sha:?}",
                 path.display()
             );
-            return Ok(false);
+            return Ok(None);
         }
     }
     let changes = facts::changes_in(git, rules, &map.base, &map.head, map.path.as_deref())?;
+    Ok(Some((map, changes)))
+}
+
+pub(crate) fn check_loaded(
+    git: &Git,
+    rules: &Rules,
+    path: &Path,
+    map: &ChangeMap,
+    changes: &Changes,
+) -> bool {
     let exported = changes.exported();
-    let tested = facts::tested_names(git, &map.head, &changes.test_files, &exported)?;
+    let tested = facts::tested_names(git, &map.head, &changes.test_files, &exported);
     let read_spec = |p: &Path| std::fs::read_to_string(p).ok();
     let read_head = |file: &str| git.show(&map.head, file);
     // Inline Rust test modules live in ordinary .rs files.
     let is_test_file = |file: &str| rules.is_test(file) || symbols::holds_inline_tests(file);
-    let problems = check(
-        &map,
-        &changes,
-        &tested,
-        &read_spec,
-        &read_head,
-        &is_test_file,
-    );
-    for w in weak_edges(&map, &read_head) {
+    let problems = check(map, changes, &tested, &read_spec, &read_head, &is_test_file);
+    for w in weak_edges(map, &read_head) {
         eprintln!("warning: {w}");
     }
     if problems.is_empty() {
@@ -61,13 +69,13 @@ pub fn run(git: &Git, rules: &Rules, path: &Path) -> Result<bool> {
             map.criteria.len(),
             changes.units.len()
         );
-        return Ok(true);
+        return true;
     }
     eprintln!("{}: {} problem(s)", path.display(), problems.len());
     for p in &problems {
         eprintln!("  - {p}");
     }
-    Ok(false)
+    false
 }
 
 /// Callouts lose their signal when there are many.

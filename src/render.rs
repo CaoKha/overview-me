@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use crate::facts::{self, Changes, Unit};
+use crate::facts::{Changes, Unit};
 use crate::flow::{self, FlowFile, span_path};
 use crate::git::Git;
 use crate::map::{CalloutTag, ChangeMap, Node, Risk, Status};
 use crate::rules::Rules;
+use crate::validate;
 
 /// Steps under Before: only the parts the change touches.
 const MAX_BEFORE_STEPS: usize = 4;
@@ -57,10 +58,13 @@ pub fn run(
     fresh: bool,
     findings: bool,
 ) -> Result<PathBuf> {
-    if !crate::validate::run(git, rules, map_path)? {
+    let Some((map, changes)) = validate::load(git, rules, map_path)?
+        .filter(|(map, changes)| validate::check_loaded(git, rules, map_path, map, changes))
+    else {
         bail!("the map has problems (listed above): fix them before rendering");
-    }
-    let (_, map, flow) = flow::run(git, rules, map_path, None)?;
+    };
+    let flow = flow::build(git, rules, &map, &changes)?;
+    let (_, flow) = flow::write(map_path, &map.head, None, flow)?;
     let out = out.unwrap_or_else(|| map_path.with_file_name(format!("{}.review.md", map.head)));
     let section = if findings {
         let (_, file) = crate::findings::load(map_path, &map.head)?;
@@ -89,7 +93,6 @@ pub fn run(
         );
         return Ok(out);
     }
-    let changes = facts::changes_in(git, rules, &map.base, &map.head, map.path.as_deref())?;
     let mut md = page(&map, &flow, &changes, kind);
     if let Some(section) = section {
         md = with_section(&md, FINDINGS, &section);
@@ -1057,7 +1060,7 @@ mod tests {
             ("c.webp", "generated or binary"),
             ("vendor/x", "submodule"),
         ] {
-            changes.skipped.push(facts::Skipped {
+            changes.skipped.push(crate::facts::Skipped {
                 file: file.into(),
                 reason,
             });
