@@ -67,7 +67,7 @@ The preview also finds that code in the flow. The boxes that hold those lines ge
 
 If the panel covers the box you are looking for, drag the panel aside or make it narrower.
 
-![The code panel for showCode, opened from the entry points, with the showCode box ringed in yellow in the After flow](images/preview-highlight.png)
+![The code panel for flow.js:399-401, opened from the entry points, with the drawFlow, NS and flows boxes ringed in the After flow](images/preview-highlight.png)
 
 ## 6. Read findings on the flow
 
@@ -94,13 +94,13 @@ The sections after the flow tell you what to trust and where to look:
 - **Watch out** tags what is easy to miss: red for Breaking and Security, yellow for Migration, Race and Perf, orange for Subtle.
 - **Open questions** lists what the code cannot answer, each with the `path:line` it is about.
 
-![Claims and proof with three untested criteria, Read first, Watch out and Open questions](images/claims.png)
+![Claims and proof with eight untested criteria, then Read first and Watch out](images/claims.png)
 
 ## 8. Map a codebase
 
 A codebase overview draws the whole repo as modules and how they call each other. It works like the flow: hover a module to trace it, click it for its folder and entry points. PR overviews use this map to say where a change sits.
 
-![The architecture of overview-me itself in dark mode, with the map module pinned and its panel open: src/ and schema/ in the folder tree, map.rs in the code view](images/architecture.png)
+![The architecture of overview-me itself in dark mode, with the rules and map module pinned and its panel open: rules.json, src/ and schema/ in the folder tree, map.rs in the code view](images/architecture.png)
 
 The **Features** table lists what users can do and the entry points behind each feature. Ask how one of those features works to get a single flow. Each box opens the function, handler or store at that stop.
 
