@@ -1,6 +1,6 @@
 ---
 name: change-overview
-description: 'The pr-overview page for uncommitted work (staged, unstaged, untracked; with the branch''s commits on request). Use for "change overview", "map my changes", "what did I change", "overview before I commit", or a guide to code you just wrote. Not a code review: skip it for review requests unless an overview is also asked. Commits or a PR: pr-overview. Findings on the flow: ocr-overview.'
+description: 'The pr-overview page for uncommitted work (staged, unstaged, untracked; with the branch''s commits on request). Use for "change overview", "map my changes", "what did I change", "overview before I commit", or a guide to uncommitted code you just wrote. Not a code review: skip it for review requests unless an overview is also asked. Commits or a PR: pr-overview. Findings on the flow: ocr-overview.'
 ---
 
 # Change overview
