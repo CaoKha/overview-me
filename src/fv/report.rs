@@ -377,6 +377,7 @@ pub(super) fn render(
     configs: &[Config],
     map: &FvMap,
     fresh: bool,
+    only: &[String],
 ) -> Result<()> {
     let (version, results, _) = results::load(git, root, configs)?;
     let mut findings: Vec<(&Group, Promise, &results::Verdict)> = Vec::new();
@@ -832,7 +833,11 @@ pub(super) fn render(
     let map_path = shell_quote(&fs::canonicalize(root)?.join("fv-map.json"));
     let _ = writeln!(
         md,
-        "OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check {map_path}"
+        "OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check {map_path}{}",
+        // A report of chosen groups reruns those groups only.
+        only.iter()
+            .map(|g| format!(" --group {g}"))
+            .collect::<String>()
     );
     md.push_str("```\n");
     // A group folder must be a real folder: a symlink would send schedules into another run.
