@@ -744,7 +744,7 @@ pub(super) fn render(
     for group in &ignored {
         let _ = writeln!(
             md,
-            "\n**No verdict for {group}'s passes:** no guards-off run broke a promise, so nothing shows its guards matter. The table above gives each guards-off run's result: one that held means the effects ignore the guards; one with no verdict stopped at a limit or failed `TypeOK`."
+            "\n**No verdict for {group}'s passes:** no guards-off run produced a valid violation, so nothing shows its guards matter. The table above gives each guards-off run's result: one that held means the effects ignore the guards; for one without a verdict, see why it has none."
         );
     }
     // Runs stopped at a limit have no verdict yet; the other invalid runs are model errors.

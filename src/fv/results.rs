@@ -361,7 +361,7 @@ pub(super) fn check(git: &Git, root: &Path, configs: &[Config]) -> Result<bool> 
     println!("Wrote {}", file.display());
     for group in guards_ignored(configs, |c| results.get(&c.key()).map(|e| &e.verdict)) {
         println!(
-            "{group}: no guards-off run broke a promise, so its passes have no verdict: the effects must depend on the guards, or a guards-off run stopped at a limit"
+            "{group}: no guards-off run produced a valid violation, so its passes have no verdict; see each guards-off run's result above"
         );
         ok = false;
     }
