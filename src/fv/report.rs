@@ -689,7 +689,7 @@ pub(super) fn render(
     }
 
     // Mutations: guards switched off, and whether a promise caught it.
-    md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail: a safety promise loses the locks and rechecks, `Terminates` loses the lock timeouts. A model whose mutations all pass ignores its guards: a model error.\n\n");
+    md.push_str("\n## Mutations\n\nEach mutation switches a model's guards off to show its checks can fail: a safety promise loses the locks and rechecks, `Terminates` loses the lock timeouts. When a model has mutations and none breaks its promise, nothing shows its guards matter, and its passes have no verdict. A model with no guards has no mutations.\n\n");
     for group in groups {
         // Two steps can share one lock or timeout site: list each site once.
         let mut sites: Vec<(&str, &str, usize)> = group
@@ -744,26 +744,28 @@ pub(super) fn render(
     for group in &ignored {
         let _ = writeln!(
             md,
-            "\n**No verdict for {group}'s passes:** no guards-off run broke a promise. Either the effects ignore the guards (a model error) or a guards-off run stopped at a limit."
+            "\n**No verdict for {group}'s passes:** no guards-off run produced a valid violation, so nothing shows its guards matter. The table above gives each guards-off run's result: one that held means its promise still held with those guards off; for one without a verdict, see why it has none."
         );
     }
     // Runs stopped at a limit have no verdict yet; the other invalid runs are model errors.
     let (stopped, broken): (Vec<_>, Vec<_>) =
         errors.iter().partition(|(_, r)| r.output.status == "limit");
     if !stopped.is_empty() {
-        md.push_str("\n## No verdict\n\nThese runs stopped at a limit before a verdict. Rerun them with a larger `OVERVIEW_ME_FV_SECONDS` when the state count is small, else with a smaller model; never drop the promise.\n\n");
+        md.push_str("\n## No verdict\n\nThese runs stopped at a limit before a verdict. Never drop the promise.\n\n");
         for (c, result) in &stopped {
-            let _ = writeln!(
-                md,
-                "- `{}`: {}.",
-                c.key(),
-                result
-                    .output
-                    .message
-                    .as_deref()
-                    .and_then(|m| m.split(':').next())
-                    .unwrap_or("stopped at a limit")
-            );
+            let reason = result
+                .output
+                .message
+                .as_deref()
+                .and_then(|m| m.split(':').next())
+                .unwrap_or("stopped at a limit");
+            // More memory is not the fix for a memory stop: the same cap stops the rerun.
+            let fix = if reason.contains(" MB") {
+                "make the model smaller"
+            } else {
+                "rerun with a larger `OVERVIEW_ME_FV_SECONDS` if the group's state counts are small, else make the model smaller"
+            };
+            let _ = writeln!(md, "- `{}`: {reason}; {fix}.", c.key());
         }
     }
     if !broken.is_empty() || !refuted.is_empty() {
