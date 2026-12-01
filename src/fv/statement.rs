@@ -86,9 +86,10 @@ pub(super) struct Step {
     /// A scoped transaction helper that joined `transaction` (its lock timeout applies).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
-    /// In a planned process: the number (`root#n`) of the step's first statement.
+    /// In a planned process: which occurrence of its operation on its table the step's first
+    /// statement is (`root#update:charges#2` is 2), so its label survives code added elsewhere.
     #[serde(skip)]
-    pub number: usize,
+    pub occurrence: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -552,7 +553,7 @@ impl ProcessOrder<'_> {
                             statement: *statement,
                             transaction,
                             scope,
-                            number: 0,
+                            occurrence: 0,
                         });
                     }
                     Event::Call(callee, transaction) => {

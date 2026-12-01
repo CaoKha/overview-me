@@ -447,14 +447,27 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
     for (i, group) in groups.iter_mut().enumerate() {
         group.id = format!("g{}", i + 1);
         group.module = format!("G{}", i + 1);
-        // Two roots with the same name (`run` in two files) get distinct names in plans and specs.
-        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        // Two roots with the same name (`run` in two files) get distinct names in plans and specs,
+        // never one another root already has (`run_2`).
+        let mut taken: BTreeSet<String> = group
+            .processes
+            .iter()
+            .chain(&group.omitted)
+            .map(root_of)
+            .collect();
+        let mut seen = BTreeSet::new();
         for p in group.processes.iter_mut().chain(group.omitted.iter_mut()) {
-            let n = seen.entry(root_of(p)).or_default();
-            *n += 1;
-            if *n > 1 {
-                p.source.cite.symbol = format!("{}_{n}", root_of(p));
+            let name = root_of(p);
+            if seen.insert(name.clone()) {
+                continue;
             }
+            let unique = (2..)
+                .map(|n| format!("{name}_{n}"))
+                .find(|n| !taken.contains(n))
+                .unwrap_or_default();
+            taken.insert(unique.clone());
+            seen.insert(unique.clone());
+            p.source.cite.symbol = unique;
         }
         let pool: Vec<statement::Process> = group
             .processes
@@ -787,6 +800,7 @@ fn apply_plan(
             }
             steps.push(ks);
         }
+        let mut dropped_seen = BTreeSet::new();
         for (sid, reason) in &planned.dropped {
             let Some(&k) = index.get(sid) else {
                 errors.push(format!(
@@ -795,7 +809,9 @@ fn apply_plan(
                 ));
                 continue;
             };
-            if !seen.insert(k) {
+            if !dropped_seen.insert(k) {
+                errors.push(format!("{sid} is dropped twice"));
+            } else if !seen.insert(k) {
                 errors.push(format!("{sid} is both planned and dropped"));
             }
             if reason.trim().is_empty() {
@@ -846,7 +862,13 @@ fn apply_plan(
                     statement: merged.len() - 1,
                     transaction: first.transaction.clone(),
                     scope: ks.iter().find_map(|&k| p.steps[k].scope.clone()),
-                    number: ks[0] + 1,
+                    occurrence: {
+                        let key = |k: usize| {
+                            let st = &statements[p.steps[k].statement];
+                            (st.operation.to_lowercase(), st.table.clone())
+                        };
+                        (0..=ks[0]).filter(|&k| key(k) == key(ks[0])).count()
+                    },
                 }
             })
             .collect();
@@ -1009,12 +1031,36 @@ fn extract(
     } else {
         None
     };
+    // A new push keeps the plans of the previous head: each goes to the group that now holds
+    // its processes, and is checked again against the new code.
+    let carried_plans: Vec<Plan> = match (&old, from) {
+        (None, Some(prev)) => {
+            let prev_map = fv_dir(git, &git.rev(prev)?)?.join("fv-map.json");
+            let prev_plans = read_json::<FvMap>(&prev_map)
+                .map(|m| m.plans)
+                .unwrap_or_default();
+            let fresh = build(git, rules, &base, &head, &[])?;
+            prev_plans
+                .into_iter()
+                .filter_map(|mut plan| {
+                    let group = fresh.iter().find(|g| {
+                        plan.processes
+                            .iter()
+                            .all(|p| g.candidates.iter().any(|c| c.root == p.root))
+                    })?;
+                    plan.group = group.id.clone();
+                    Some(plan)
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
     let candidates = build(
         git,
         rules,
         &base,
         &head,
-        old.as_ref().map_or(&[][..], |m| &m.plans),
+        old.as_ref().map_or(&carried_plans[..], |m| &m.plans),
     )?;
     let dir = fv_dir(git, &head)?;
     fs::create_dir_all(&dir)?;

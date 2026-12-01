@@ -669,11 +669,7 @@ pub(super) fn render(
                 md,
                 "\n**{root}**\n\n| Step | Code it stands for |\n| --- | --- |"
             );
-            for a in group
-                .actions
-                .iter()
-                .filter(|a| a.name.starts_with(&format!("{root}_")))
-            {
+            for a in group.actions.iter().filter(|a| a.process == root) {
                 let at = format!("`{}:{}`", a.cite.path, a.cite.line);
                 let (step, code) = match a.kind {
                     ActionKind::Begin => ("begin".to_owned(), at),

@@ -55,7 +55,7 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    `stale`, the pushed head could not be fetched: tell the user and stop.
 2. **Extract.** Run `overview-me fv extract --base <base> --head <head>`. On a new push of a PR you
    checked before, add `--from <previous head>` on the first extract only: fills carry over, and those whose code
-   changed get a `stale:` line. Later extracts of the same head drop `--from`, or they reload the
+   changed get a `stale:` line, and each group keeps its previous plan, checked again against the new code. Later extracts of the same head drop `--from`, or they reload the
    old head's fills over yours. If it reports that everystate is missing, tell the user the skill needs the
    everystate model checker, which installs with `npm install -g everystate` or
    `cargo install everystate`, and ask whether you should install it. If they say yes, run the npm
@@ -65,7 +65,7 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    the user asks for it or a listed group is plainly the PR's main concern.
 3. **Plan the model** before filling anything. `fv-map.json` holds a drafted plan per modelled
    group, and `facts.json` lists each group's candidate processes with every statement id
-   (`root#operation:table`, with `#2` for a repeat; it survives code added elsewhere), its `path:line`, operation, transaction, lock and whether the PR changed it. Read the
+   (`root#operation:table`, with `#2` for a repeat: it survives code added elsewhere, but repeats count in code order, so swapping two updates of one table swaps their ids, and renaming the table binding changes them), its `path:line`, operation, transaction, lock and whether the PR changed it. Read the
    cited code, then edit the plan so the model is as small as the promises allow:
    - `processes`: one to three candidate roots; `copies` 2 for a process that can run twice at
      once (two requests reaching the same handler, a job whose next run or retry can start before

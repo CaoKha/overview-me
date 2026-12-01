@@ -27,6 +27,8 @@ pub(super) struct Guard {
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Action {
     pub name: String,
+    /// The process the action belongs to, by its name in the spec.
+    pub process: String,
     #[serde(flatten)]
     pub cite: Cite,
     /// Last cited line, inclusive.
@@ -149,7 +151,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
         let mut list = Vec::new();
         let mut open: Option<usize> = None;
         let mut runs = 0;
-        for (k, step) in process.steps.iter().enumerate() {
+        for step in &process.steps {
             let tx = step
                 .transaction
                 .as_deref()
@@ -174,14 +176,20 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             open = tx;
             let s = &input.statements[step.statement];
             list.push(Label {
-                // A step that merges statements names its size, so a fill written for another
-                // grouping of the same statements is not carried onto it.
+                // Named by what the first statement does, not its position, so a fill keeps its
+                // statement when code is added elsewhere: `job_updatecharges`, then
+                // `job_updatecharges_2` for the next update of charges. A step that merges
+                // statements names its size, so a fill written for another grouping is not
+                // carried onto it.
                 name: format!(
-                    "{}_{}_{}{}{}",
+                    "{}_{}{}{}{}",
                     names[p],
-                    if step.number > 0 { step.number } else { k + 1 },
                     s.operation,
                     ident(&s.table),
+                    match step.occurrence {
+                        0 | 1 => String::new(),
+                        n => format!("_{n}"),
+                    },
                     match s.parts.len() {
                         0 => String::new(),
                         n => format!("_and{n}"),
@@ -499,6 +507,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     );
                     actions.push(Action {
                         name: label.name.clone(),
+                        process: names[p].clone(),
                         cite: t.source.cite.clone(),
                         end: t.source.cite.line,
                         parts: Vec::new(),
@@ -534,6 +543,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     let _ = writeln!(out, "\\* {} — {}", parts.join(", "), tables.join("; "));
                     actions.push(Action {
                         name: label.name.clone(),
+                        process: names[p].clone(),
                         cite: s.source.cite.clone(),
                         end: s.source.end,
                         parts: s
@@ -617,6 +627,7 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                     );
                     actions.push(Action {
                         name: label.name.clone(),
+                        process: names[p].clone(),
                         cite: t.source.cite.clone(),
                         end: t.source.cite.line,
                         parts: Vec::new(),

@@ -78,13 +78,13 @@ StateInit == /\ status = "none" /\ createdAt = 0 /\ visible = FALSE /\ staged = 
 StateTypeOK == /\ status \in {"none", "pending", "settled"} /\ createdAt \in 0..MaxClock /\ visible \in BOOLEAN
                /\ staged \in [Procs -> BOOLEAN] /\ balance \in 0..3 /\ settles \in 0..3
                /\ cutoff \in [Procs -> 0..MaxClock] /\ picked \in [Procs -> BOOLEAN] /\ finished \subseteq Procs"#),
-        ("createCharge_1_insertcharges", r#"  /\ status' = "pending" /\ createdAt' = txStart[p]
+        ("createCharge_insertcharges", r#"  /\ status' = "pending" /\ createdAt' = txStart[p]
   /\ UNCHANGED <<visible, staged, balance, settles, cutoff, picked, finished>>"#),
         ("createCharge_commit1", r#"  /\ visible' = TRUE
   /\ UNCHANGED <<status, createdAt, staged, balance, settles, cutoff, picked, finished>>"#),
         ("createCharge_undo", r#"  /\ status' = IF visible THEN status ELSE "none"
   /\ UNCHANGED <<createdAt, visible, staged, balance, settles, cutoff, picked, finished>>"#),
-        ("settleJob_1_selectcharges_and2", r#"  /\ cutoff' = [cutoff EXCEPT ![p] = txStart[p]]
+        ("settleJob_selectcharges_and2", r#"  /\ cutoff' = [cutoff EXCEPT ![p] = txStart[p]]
   /\ LET pick == visible /\ status = "pending" /\ createdAt < txStart[p] IN
        /\ picked' = [picked EXCEPT ![p] = pick]
        /\ staged' = [staged EXCEPT ![p] = pick]
@@ -155,14 +155,14 @@ fn builds_the_same_skeleton_from_the_changed_processes() {
         "the seed script is skipped"
     );
     let guards: Vec<_> = g.guards.iter().map(|g| g.name.as_str()).collect();
-    assert_eq!(guards, ["Lock_settleJob_1_selectcharges_and2",]);
+    assert_eq!(guards, ["Lock_settleJob_selectcharges_and2",]);
     let promises: Vec<_> = g.promises.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(
         promises,
         ["SettledAtMostOnce", "BalanceMatchesSettled", "WindowCovers"]
     );
     // The helper-wrapped cutoff counts, and the step order follows the code.
-    assert!(g.skeleton.contains("settleJob_1_selectcharges_and2(p) ==\n  /\\ pc[p] = \"settleJob_1_selectcharges_and2\"\n  /\\ Lock_settleJob_1_selectcharges_and2 => Free(\"charges\", p)"));
+    assert!(g.skeleton.contains("settleJob_selectcharges_and2(p) ==\n  /\\ pc[p] = \"settleJob_selectcharges_and2\"\n  /\\ Lock_settleJob_selectcharges_and2 => Free(\"charges\", p)"));
     assert!(
         g.skeleton.contains("\"settleJob\" :> 1"),
         "the cron retry is a bound"
@@ -220,12 +220,12 @@ fn validate_rejects_skeleton_edits_empty_regions_and_unused_rechecks() {
         split[0]
             .guards
             .iter()
-            .any(|g| g.name == "Recheck_settleJob_2_updatecharges_and1")
+            .any(|g| g.name == "Recheck_settleJob_updatecharges_and1")
     );
     let mut step_fills = fills();
     step_fills.insert(
-        "settleJob_2_updatecharges_and1".into(),
-        "  /\\ UNCHANGED StateVars \\* ignores Recheck_settleJob_2_updatecharges_and1\n".into(),
+        "settleJob_updatecharges_and1".into(),
+        "  /\\ UNCHANGED StateVars \\* ignores Recheck_settleJob_updatecharges_and1\n".into(),
     );
     fs::write(
         root.join(split[0].spec()),
@@ -236,7 +236,7 @@ fn validate_rejects_skeleton_edits_empty_regions_and_unused_rechecks() {
         validate(&git, &root, &split, &map)
             .expect("validate")
             .iter()
-            .any(|p| p.contains("must use Recheck_settleJob_2_updatecharges_and1")),
+            .any(|p| p.contains("must use Recheck_settleJob_updatecharges_and1")),
         "a recheck named only in a comment does not count"
     );
     assert!(
@@ -402,7 +402,7 @@ fn from_marks_only_fills_whose_cited_lines_changed() {
         .filter(|(_, b)| b.contains(skeleton::STALE))
         .map(|(k, _)| k.as_str())
         .collect();
-    assert_eq!(stale, ["createCharge_1_insertcharges"]);
+    assert_eq!(stale, ["createCharge_insertcharges"]);
     assert_eq!(
         carried["settleJob_commit1"],
         fills()["settleJob_commit1"],
@@ -530,5 +530,58 @@ fn plans_keep_their_statements_when_code_is_added_before_them() {
         groups[0].problems,
         ["plan g1: settleJob#select:wallets is neither planned nor dropped"],
         "the planned statements still resolve; only the new one needs a decision"
+    );
+}
+
+#[test]
+fn a_new_push_keeps_the_edited_plan() {
+    let (repo, base, head) = fixture("fv-carry-plan");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
+    let map_path = spec_path(&repo, &head).join("fv-map.json");
+    let mut map: FvMap = read_json(&map_path).expect("map");
+    // The model drops a promise the draft suggested.
+    let kept = map.plans[0].promises.len() - 1;
+    map.plans[0].promises.truncate(kept);
+    let edited = map.plans[0].clone();
+    write_json(&map_path, &map).expect("map");
+    let source = fs::read_to_string(repo.path().join("src/settle.ts")).expect("source");
+    repo.write("src/settle.ts", &format!("{source}\n// a comment\n"));
+    let next = repo.commit("touch settle");
+    extract(&git, &rules, &base, &next, Some(&head), false, &[]).expect("extract --from");
+    let carried: FvMap = read_json(&spec_path(&repo, &next).join("fv-map.json")).expect("map");
+    assert_eq!(
+        carried.plans[0], edited,
+        "the edited plan carries to the new head"
+    );
+}
+
+#[test]
+fn a_statement_dropped_under_both_ids_is_dropped_twice() {
+    let (repo, base, head) = fixture("fv-dropped-twice");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    let mut plan = build(&git, &rules, &base, &head, &[]).expect("build")[0]
+        .plan
+        .clone();
+    let create = plan
+        .processes
+        .iter_mut()
+        .find(|p| p.root == "createCharge")
+        .expect("create charge");
+    create.steps.clear();
+    for id in ["createCharge#insert:charges", "createCharge#1"] {
+        create.dropped.insert(id.into(), "test".into());
+    }
+    let groups = build(&git, &rules, &base, &head, &[plan]).expect("build");
+    assert!(
+        groups[0]
+            .problems
+            .iter()
+            .any(|p| p.contains("createCharge#1 is dropped twice")
+                || p.contains("createCharge#insert:charges is dropped twice")),
+        "{:?}",
+        groups[0].problems
     );
 }
