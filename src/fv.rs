@@ -1511,6 +1511,9 @@ fn remap_plan(plan: &Plan, prev: &PrevGroup, group: &Group) -> Option<Plan> {
 /// An action as an earlier spec had it: its name, its first statement, and every range it cites.
 struct OldAction {
     name: String,
+    /// The process it belonged to, by its name then: two processes calling one helper cite the
+    /// same line, so a fill must stay with its own process.
+    process: String,
     /// begin, step or commit: a transaction's begin and commit cite the same line.
     kind: String,
     path: String,
@@ -1557,22 +1560,58 @@ fn carry_fills(
         stale: BTreeSet::new(),
         lost: Vec::new(),
     };
+    // Each new action takes at most one old fill.
+    let mut taken: BTreeSet<String> = BTreeSet::new();
     for (id, body) in old {
         if let Some(oa) = old_actions.iter().find(|a| a.name == id) {
             // Its first statement, followed through the edits; when that very line changed, the
             // action of the same name, which must then be reviewed.
             let here = carry(&oa.path, oa.line);
-            let by_line = here.as_ref().and_then(|(p, l)| {
-                group
-                    .actions
+            // Within the same process, renamed; a fill never moves to another process's action.
+            // Facts from before actions named their process: the longest process name prefix.
+            let process = if oa.process.is_empty() {
+                old_roots
                     .iter()
-                    .find(|a| &a.cite.path == p && a.cite.line == *l && kind_of(a) == oa.kind)
-            });
-            let Some(action) = by_line.or_else(|| group.actions.iter().find(|a| a.name == id))
-            else {
+                    .filter(|r| oa.name.starts_with(&format!("{r}_")))
+                    .max_by_key(|r| r.len())
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                oa.process.clone()
+            };
+            let Some(owner) = roots.get(&process) else {
                 out.lost.push(id);
                 continue;
             };
+            let mine = |a: &&skeleton::Action| &a.process == owner && !taken.contains(&a.name);
+            let at_line: Vec<&skeleton::Action> = here
+                .as_ref()
+                .map(|(p, l)| {
+                    group
+                        .actions
+                        .iter()
+                        .filter(mine)
+                        .filter(|a| &a.cite.path == p && a.cite.line == *l && kind_of(a) == oa.kind)
+                        .collect()
+                })
+                .unwrap_or_default();
+            // One action starts there, or several (one helper called twice): then the one of
+            // the same name, else it is ambiguous and the fill is lost rather than misplaced.
+            let by_line = match at_line.as_slice() {
+                [one] => Some(*one),
+                [] => None,
+                many => many.iter().copied().find(|a| a.name == id),
+            };
+            let ambiguous = by_line.is_none() && at_line.len() > 1;
+            let Some(action) = by_line.or_else(|| {
+                (!ambiguous)
+                    .then(|| group.actions.iter().filter(mine).find(|a| a.name == id))
+                    .flatten()
+            }) else {
+                out.lost.push(id);
+                continue;
+            };
+            taken.insert(action.name.clone());
             if by_line.is_none() {
                 out.stale.insert(action.name.clone());
             }
@@ -1582,9 +1621,15 @@ fn carry_fills(
                     .collect();
             let then: BTreeSet<Option<(String, usize)>> =
                 oa.ranges.iter().map(|(p, a, _)| carry(p, *a)).collect();
+            // Changed lines in the new ranges, or lines of the old ranges that were removed (a
+            // deletion adds no new line).
             let changed = std::iter::once((&action.cite.path, action.cite.line, action.end))
                 .chain(action.parts.iter().map(|(p, a, b)| (p, *a, *b)))
-                .any(|(path, a, b)| (a..=b).any(|l| changes.changed(path, l)));
+                .any(|(path, a, b)| (a..=b).any(|l| changes.changed(path, l)))
+                || oa
+                    .ranges
+                    .iter()
+                    .any(|(p, a, b)| (*a..=*b).any(|l| carry(p, l).is_none()));
             let members = then.len() == now.len()
                 && then
                     .iter()
@@ -1655,6 +1700,7 @@ fn previous_spec(
                 .collect();
             OldAction {
                 name: text_of(&a["name"]),
+                process: text_of(&a["process"]),
                 kind: text_of(&a["kind"]),
                 path,
                 line,
