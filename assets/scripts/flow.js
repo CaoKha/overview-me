@@ -253,7 +253,7 @@ function drawFlow(arch, spec, before) {
       const show = (f) => {
         const own = files.get(f).map((i) => paths[i]);
         const bar = el('div', 'file-bar');
-        bar.append(el('code', null, f));
+        bar.append(fileName(f));
         const rangeList = el('span', 'ranges');
         if (own.some((p) => p.length > f.length)) bar.append(rangeList);
         const b = iconButton(COPY, 'Copy path');
