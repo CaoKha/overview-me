@@ -56,6 +56,14 @@
     "name": {
       "type": "string"
     },
+    "origins": {
+      "description": "Each planned process's own file and function (`path::function`), by its name in the\nplan: how a later run finds it again.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {}
+    },
     "plan": {
       "description": "Processes, steps (stable statement ids), drops and the generated promises.",
       "$ref": "#/$defs/Plan"

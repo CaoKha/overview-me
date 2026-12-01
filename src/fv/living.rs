@@ -35,6 +35,10 @@ pub(super) struct Model {
     pub group: String,
     /// Processes, steps (stable statement ids), drops and the generated promises.
     pub plan: Plan,
+    /// Each planned process's own file and function (`path::function`), by its name in the
+    /// plan: how a later run finds it again.
+    #[serde(default)]
+    pub origins: BTreeMap<String, String>,
     /// Promises the model wrote itself in the spec's `added` region.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<String>,
@@ -399,6 +403,14 @@ pub(super) fn adopt(
         base: map.base.clone(),
         verified_at: map.head.clone(),
         group: group.id.clone(),
+        origins: plan
+            .processes
+            .iter()
+            .filter_map(|p| {
+                let c = group.candidates.iter().find(|c| c.root == p.root)?;
+                Some((p.root.clone(), c.origin.clone()))
+            })
+            .collect(),
         plan,
         added,
         cites,

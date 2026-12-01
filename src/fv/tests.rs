@@ -757,3 +757,64 @@ fn adopt_keeps_a_checked_group_in_the_repo() {
     );
     assert!(dir.join("model.json").exists() && !aside.exists());
 }
+
+#[test]
+fn ci_rechecks_a_living_model_on_later_commits() {
+    if !checker_present() {
+        return;
+    }
+    let (repo, base, head) = fixture("fv-ci");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
+    let root = spec_path(&repo, &head);
+    let spec = root.join("g1/G1.tla");
+    let filled = skeleton::fill(&fs::read_to_string(&spec).expect("spec"), &fills());
+    fs::write(&spec, filled).expect("fill");
+    let map = root.join("fv-map.json");
+    let check = Command::Check {
+        map: map.clone(),
+        groups: Vec::new(),
+    };
+    assert!(run(&git, &rules, check).expect("check"));
+    let adopt = Command::Adopt {
+        map,
+        group: "g1".into(),
+        name: "charge-settlement".into(),
+        update: false,
+        accept: vec!["WindowCovers=the sweep reruns hourly".into()],
+        retire: Vec::new(),
+    };
+    assert!(run(&git, &rules, adopt).expect("adopt"));
+    repo.commit("keep the model");
+    let ci = |fail_stale: bool| run(&git, &rules, Command::Ci { fail_stale }).expect("ci");
+    // Unchanged code: every promise holds or is accepted.
+    assert!(ci(true), "the adopted model holds");
+    // A changed line in a modelled step: stale, a warning unless --fail-stale.
+    let source = fs::read_to_string(repo.path().join("src/settle.ts")).expect("source");
+    repo.write(
+        "src/settle.ts",
+        &source.replace(
+            "set({ status: 'settled' })",
+            "set({ status: 'settled', note: '' })",
+        ),
+    );
+    repo.commit("touch the settle update");
+    assert!(ci(false), "stale only warns");
+    assert!(!ci(true), "--fail-stale fails on a stale step");
+    // A violation nobody accepts is a regression: the run fails.
+    let model_path = repo.path().join("fv/charge-settlement/model.json");
+    let kept = fs::read_to_string(&model_path).expect("model");
+    let mut model: serde_json::Value = serde_json::from_str(&kept).expect("json");
+    model.as_object_mut().expect("object").remove("accepted");
+    fs::write(&model_path, model.to_string()).expect("model");
+    assert!(!ci(false), "an unaccepted violation fails");
+    fs::write(&model_path, kept).expect("restore");
+    // Dropping the row lock breaks the plan itself: the model is out of date, a warning until
+    // someone refreshes it, and a failure with --fail-stale.
+    let source = fs::read_to_string(repo.path().join("src/settle.ts")).expect("source");
+    repo.write("src/settle.ts", &source.replace(".for('update')", ""));
+    repo.commit("drop the lock");
+    assert!(ci(false));
+    assert!(!ci(true));
+}

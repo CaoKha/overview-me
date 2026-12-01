@@ -153,8 +153,10 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    counts, the verdict of every promise in the plan (and why any has none), the violations with their severity and whether each was reproduced (the replay's path, or why
    not), the assumptions, and what was not modelled. A pass
    covers the model at its bounds, not the running system.
-10. **Offer to keep the models.** A kept model is saved in the repo, `fv/<name>/`, so later runs
-    can check its promises again. List the groups
+10. **Offer to keep the models.** A kept model is saved in the repo, `fv/<name>/`, and
+    `overview-me fv ci` checks its promises again on later commits. When `fv ci` reports a model
+    stale or out of date, refresh it in the same change: run this skill on the PR, then
+    `fv adopt --update`. List the groups
     whose promises all have a verdict and ask which to keep, with a name for each
     (`referral-settlement`). For each one the user picks, run
     `overview-me --repo <the PR's worktree> fv adopt <map> --group gN --name <name>`, so the model

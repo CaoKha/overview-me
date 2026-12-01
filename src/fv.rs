@@ -2,6 +2,7 @@
 //! code (processes, one action per SQL statement, transactions, locks, guards, mutations); the
 //! model fills only the marked regions (state, effects, promise formulas).
 
+mod ci;
 mod detect;
 mod living;
 mod report;
@@ -61,6 +62,13 @@ pub enum Command {
         /// Report only this group (repeatable), so an unfinished group does not block it.
         #[arg(long = "group")]
         groups: Vec<String>,
+    },
+    /// Recheck every living model in `fv/` against the current commit: rebuild it from its plan,
+    /// flag fills whose code changed, and check its promises. Exits 1 on a regression.
+    Ci {
+        /// Also fail when a model is stale or out of date, not only warn.
+        #[arg(long)]
+        fail_stale: bool,
     },
     /// Keep a checked group in the repo as a living model, `fv/<name>/`, to recheck on every
     /// later change.
@@ -1075,6 +1083,7 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
             extract(git, rules, base, head, from.as_deref(), *fresh, groups)?;
             return Ok(true);
         }
+        Command::Ci { fail_stale } => return ci::run(git, rules, *fail_stale),
         Command::Validate { map }
         | Command::Check { map, .. }
         | Command::Render { map, .. }
@@ -1163,7 +1172,7 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
             )?;
             println!("Wrote {}: commit it with this change.", dir.display());
         }
-        Command::Extract { .. } => unreachable!(),
+        Command::Extract { .. } | Command::Ci { .. } => unreachable!(),
     }
     Ok(true)
 }
