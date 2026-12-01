@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.36.0](https://github.com/CaoKha/overview-me/compare/v0.35.0...v0.36.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **fv:** fv extract needs an agent-written facts.json; built-in promise kinds are gone.
+
+### Features
+
+* **fv:** the agent writes the facts and promises; no hardcoded patterns ([#148](https://github.com/CaoKha/overview-me/issues/148)) ([08a4a02](https://github.com/CaoKha/overview-me/commit/08a4a02f26125217bc1941c09e8556e75858fca3))
+* **page:** reference rows show the file name with a copy button ([#147](https://github.com/CaoKha/overview-me/issues/147)) ([5ecc4be](https://github.com/CaoKha/overview-me/commit/5ecc4be1a96734f15e4ecbef8403c480610e629e))
+
 ## [0.35.0](https://github.com/CaoKha/overview-me/compare/v0.34.0...v0.35.0) (2026-12-01)
 
 
