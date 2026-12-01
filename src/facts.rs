@@ -273,6 +273,14 @@ impl HeadChanges {
         })
     }
 
+    /// Where a file the earlier commit had is now, when it moved.
+    pub(crate) fn renamed(&self, path: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|f| f.old_path == path && f.path != path && !f.deleted)
+            .map(|f| f.path.as_str())
+    }
+
     pub(crate) fn carry(&self, path: &mut String, line: &mut usize) -> bool {
         let Some(f) = self.0.iter().find(|f| &f.old_path == path) else {
             return false;

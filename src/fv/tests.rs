@@ -808,8 +808,12 @@ fn ci_rechecks_a_living_model_on_later_commits() {
     let mut model: serde_json::Value = serde_json::from_str(&kept).expect("json");
     model.as_object_mut().expect("object").remove("accepted");
     fs::write(&model_path, model.to_string()).expect("model");
+    // Only what is committed counts.
+    assert!(ci(false), "an uncommitted edit does not change the verdict");
+    repo.commit("withdraw the waiver");
     assert!(!ci(false), "an unaccepted violation fails");
     fs::write(&model_path, kept).expect("restore");
+    repo.commit("restore the waiver");
     // Dropping the row lock breaks the plan itself: the model is out of date, a warning until
     // someone refreshes it, and a failure with --fail-stale.
     let source = fs::read_to_string(repo.path().join("src/settle.ts")).expect("source");

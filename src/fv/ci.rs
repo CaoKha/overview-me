@@ -3,14 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
-use super::living::Model;
+use super::living::{Model, module_name};
 use super::{
-    ConfigKind, FvMap, OldAction, PrevGroup, build, carry_fills, configs, read_json, remap_plan,
-    results, skeleton, validate,
+    ConfigKind, FvMap, OldAction, PrevGroup, build, carry_fills, configs, lock_file, remap_plan,
+    report, results, root_map, skeleton, validate,
 };
 use crate::git::Git;
 use crate::rules::Rules;
@@ -18,41 +17,62 @@ use crate::rules::Rules;
 /// One model's outcome.
 enum Outcome {
     /// Every promise holds, or is violated and accepted.
-    Holds { promises: usize, accepted: usize },
-    /// A promise that held at adoption is violated now.
-    Regression(Vec<String>),
-    /// The checks say nothing about the code: the model is wrong.
-    ModelError(String),
-    /// A promise has no verdict (a limit).
-    NoVerdict(Vec<String>),
-    /// The plan no longer fits the code: a process or statement changed or is gone.
+    Holds { holds: usize, accepted: usize },
+    /// What the checks found: regressions and errors fail the run; promises without a verdict
+    /// only warn.
+    Findings {
+        /// Promises violated now that are not accepted.
+        regressions: Vec<String>,
+        /// Checks that say nothing about the code: the model is wrong.
+        errors: Vec<String>,
+        /// Promises with no verdict: a run stopped at a limit.
+        open: Vec<String>,
+    },
+    /// The plan no longer fits the code: refresh the model.
     OutOfDate(String),
+    /// The model could not be checked at all: broken files, missing history, a checker failure.
+    Broken(String),
+}
+
+impl Outcome {
+    fn fails(&self) -> bool {
+        match self {
+            Self::Findings {
+                regressions,
+                errors,
+                ..
+            } => !regressions.is_empty() || !errors.is_empty(),
+            Self::Broken(_) => true,
+            Self::Holds { .. } | Self::OutOfDate(_) => false,
+        }
+    }
 }
 
 struct Row {
     name: String,
     outcome: Outcome,
-    /// Steps whose cited code changed since the model was verified.
-    stale: Vec<String>,
+    /// Steps whose code changed since the model was verified; `None` when that is unknown.
+    stale: Option<Vec<String>>,
 }
 
 pub(super) fn run(git: &Git, rules: &Rules, fail_stale: bool) -> Result<bool> {
-    let top = PathBuf::from(git.run(&["rev-parse", "--show-toplevel"])?.trim());
     let head = git.rev("HEAD")?;
-    let mut names: Vec<String> = fs::read_dir(top.join("fv"))
-        .map(|d| {
-            d.flatten()
-                .filter(|e| e.path().join("model.json").is_file())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+    // Models as committed at HEAD: an uncommitted waiver or fill does not change the verdict.
+    let mut names: Vec<String> = git
+        .run(&["ls-tree", "-r", "--name-only", &head, "--", "fv"])?
+        .lines()
+        .filter_map(|p| p.strip_prefix("fv/")?.strip_suffix("/model.json"))
+        .filter(|n| !n.contains('/'))
+        .map(str::to_owned)
+        .collect();
     names.sort();
     let mut rows = Vec::new();
     for name in names {
-        let model: Model = read_json(&top.join("fv").join(&name).join("model.json"))?;
-        let (outcome, stale) = check_model(git, rules, &top, &head, &model)
-            .unwrap_or_else(|e| (Outcome::OutOfDate(format!("{e:#}")), Vec::new()));
+        // One model's failure never stops the others or the summary.
+        let (outcome, stale) = match check_model(git, rules, &head, &name) {
+            Ok(done) => done,
+            Err(e) => (Outcome::Broken(format!("{e:#}")), None),
+        };
         rows.push(Row {
             name,
             outcome,
@@ -69,10 +89,11 @@ pub(super) fn run(git: &Git, rules: &Rules, fail_stale: bool) -> Result<bool> {
             .open(path)?;
         f.write_all(md.as_bytes())?;
     }
-    let failed = rows.iter().any(|r| match r.outcome {
-        Outcome::Regression(_) | Outcome::ModelError(_) => true,
-        Outcome::OutOfDate(_) => fail_stale,
-        Outcome::NoVerdict(_) | Outcome::Holds { .. } => fail_stale && !r.stale.is_empty(),
+    let failed = rows.iter().any(|r| {
+        r.outcome.fails()
+            || (fail_stale
+                && (matches!(r.outcome, Outcome::OutOfDate(_))
+                    || r.stale.as_ref().is_none_or(|s| !s.is_empty())))
     });
     Ok(!failed)
 }
@@ -80,28 +101,69 @@ pub(super) fn run(git: &Git, rules: &Rules, fail_stale: bool) -> Result<bool> {
 fn check_model(
     git: &Git,
     rules: &Rules,
-    top: &std::path::Path,
     head: &str,
-    model: &Model,
-) -> Result<(Outcome, Vec<String>)> {
-    // The group that now holds every planned process, found by their own files and functions.
-    // ponytail: extracts base..HEAD, so a long-lived model scans every change since its base;
-    // build from the plan's processes alone if that gets slow.
+    name: &str,
+) -> Result<(Outcome, Option<Vec<String>>)> {
+    let model_text = git
+        .show(head, &format!("fv/{name}/model.json"))
+        .with_context(|| format!("fv/{name}/model.json is not in {head}"))?;
+    let model: Model = serde_json::from_str(&model_text)
+        .with_context(|| format!("reading fv/{name}/model.json"))?;
+    if model.name != name {
+        bail!("fv/{name}/model.json names the model {:?}", model.name);
+    }
+    if model.origins.is_empty() {
+        return Ok((
+            Outcome::OutOfDate(
+                "made before overview-me saved process origins: run `overview-me fv adopt --update` once"
+                    .to_owned(),
+            ),
+            None,
+        ));
+    }
+    for (what, rev) in [("base", &model.base), ("verifiedAt", &model.verified_at)] {
+        if git.rev(rev).is_err() {
+            bail!(
+                "its {what} commit {rev} is not here: check out the full history (fetch-depth: 0); after a squash merge, run `overview-me fv adopt --update` on the merged code"
+            );
+        }
+    }
+    let module = module_name(name);
+    let spec = git
+        .show(head, &format!("fv/{name}/{module}.tla"))
+        .with_context(|| format!("fv/{name}/{module}.tla is not in {head}"))?;
+    let changes = crate::facts::changed_head_lines(git, &model.verified_at, head)?;
+
+    // The group that now holds every planned process, found by their own files and functions,
+    // through any file renames since verifiedAt.
+    let origins: BTreeMap<String, String> = model
+        .origins
+        .iter()
+        .map(|(root, origin)| {
+            let moved = origin
+                .split_once("::")
+                .and_then(|(path, function)| {
+                    Some(format!("{}::{function}", changes.renamed(path)?))
+                })
+                .unwrap_or_else(|| origin.clone());
+            (root.clone(), moved)
+        })
+        .collect();
     let fresh = build(git, rules, &model.base, head, &[])?;
-    let wanted: Vec<&String> = model.origins.values().collect();
-    let Some(group) = fresh.iter().find(|g| {
-        wanted
-            .iter()
-            .all(|o| g.candidates.iter().any(|c| &c.origin == *o))
-    }) else {
-        let missing: Vec<&str> = wanted
-            .iter()
+    let holds_all = |g: &&super::Group| {
+        origins
+            .values()
+            .all(|o| g.candidates.iter().any(|c| &c.origin == o))
+    };
+    let Some(group) = fresh.iter().find(holds_all) else {
+        let missing: Vec<&str> = origins
+            .values()
             .filter(|o| {
                 !fresh
                     .iter()
-                    .any(|g| g.candidates.iter().any(|c| c.origin == ***o))
+                    .any(|g| g.candidates.iter().any(|c| &c.origin == *o))
             })
-            .map(|o| o.as_str())
+            .map(String::as_str)
             .collect();
         return Ok((
             Outcome::OutOfDate(if missing.is_empty() {
@@ -109,13 +171,12 @@ fn check_model(
             } else {
                 format!("{} is gone", missing.join(", "))
             }),
-            Vec::new(),
+            None,
         ));
     };
     let prev = PrevGroup {
         id: model.group.clone(),
-        candidates: model
-            .origins
+        candidates: origins
             .iter()
             .map(|(root, origin)| (root.clone(), origin.clone(), Vec::new()))
             .collect(),
@@ -123,38 +184,28 @@ fn check_model(
     let Some(plan) = remap_plan(&model.plan, &prev, group) else {
         return Ok((
             Outcome::OutOfDate("a planned process is gone".to_owned()),
-            Vec::new(),
+            None,
         ));
     };
-    let roots = super::root_map(&prev, group);
+    let roots = root_map(&prev, group);
     let groups = build(git, rules, &model.base, head, std::slice::from_ref(&plan))?;
     let group = groups
         .into_iter()
         .find(|g| g.id == plan.group)
         .context("the planned group is gone")?;
 
-    // The committed fills, on the skeleton the code makes now, in a workspace kept between runs
-    // so unchanged models reuse their results.
-    let module = super::living::module_name(&model.name);
-    let spec = fs::read_to_string(
-        top.join("fv")
-            .join(&model.name)
-            .join(format!("{module}.tla")),
-    )
-    .with_context(|| format!("fv/{}/{module}.tla", model.name))?;
     // The committed fills follow the code they cite to the actions the code makes now; those
-    // whose code or statements changed since `verifiedAt` are stale.
-    let changes = crate::facts::changed_head_lines(git, &model.verified_at, head)?;
+    // whose code or statements changed since verifiedAt are stale.
     let old_actions: Vec<OldAction> = model
         .cites
         .iter()
-        .filter_map(|(name, ranges)| {
+        .filter_map(|(action, ranges)| {
             let ranges: Vec<(String, usize, usize)> =
                 ranges.iter().filter_map(|r| parse_range(r)).collect();
             let (path, line, _) = ranges.first()?.clone();
             Some(OldAction {
-                name: name.clone(),
-                kind: action_kind(name).to_owned(),
+                name: action.clone(),
+                kind: action_kind(action).to_owned(),
                 path,
                 line,
                 ranges,
@@ -170,12 +221,6 @@ fn check_model(
         &group,
         &changes,
     );
-    let ws = git.store()?.join("ci").join(&model.name);
-    fs::create_dir_all(ws.join(&group.id))?;
-    fs::write(
-        ws.join(group.spec()),
-        skeleton::fill(&group.skeleton, &carried.fills),
-    )?;
     let stale: Vec<String> = group
         .actions
         .iter()
@@ -188,118 +233,129 @@ fn check_model(
                 "fills with no place in the rebuilt model: {}",
                 carried.lost.join(", ")
             )),
-            stale,
+            Some(stale),
         ));
     }
 
+    // One run per model at a time, across worktrees that share this store: from writing the
+    // spec to reading its verdicts.
+    let ci = git.store()?.join("ci");
+    fs::create_dir_all(&ci)?;
+    let _lock = lock_file(&ci.join(format!("{name}.lock")), true)?;
+    let ws = ci.join(name);
+    fs::create_dir_all(ws.join(&group.id))?;
+    fs::write(
+        ws.join(group.spec()),
+        skeleton::fill(&group.skeleton, &carried.fills),
+    )?;
     let map = FvMap {
         base: model.base.clone(),
         head: head.to_owned(),
         assumptions: model.assumptions.clone(),
         also: Vec::new(),
-        plans: vec![plan],
+        plans: vec![plan.clone()],
         replays: Vec::new(),
     };
     let problems = validate(git, &ws, std::slice::from_ref(&group), &map)?;
     if !problems.is_empty() {
-        return Ok((Outcome::OutOfDate(problems.join("; ")), stale));
+        return Ok((Outcome::OutOfDate(problems.join("; ")), Some(stale)));
     }
     let configs = configs(&ws, std::slice::from_ref(&group))?;
-    results::check(git, &ws, &configs, false)?;
-    let (_, verdicts, _) = results::load(git, &ws, &configs)?;
-    if configs
+
+    // Every promise the model was adopted with is checked: none may silently drop out.
+    let checked: BTreeSet<&str> = configs
         .iter()
-        .any(|c| matches!(c.kind, ConfigKind::Mutation { .. }))
-        && !results::guards_ignored(&configs, |c| verdicts.get(&c.key())).is_empty()
-    {
+        .filter_map(|c| match &c.kind {
+            ConfigKind::Main { promise } => Some(promise.as_str()),
+            ConfigKind::Mutation { .. } => None,
+        })
+        .collect();
+    let missing: Vec<&str> = model
+        .plan
+        .promises
+        .iter()
+        .chain(&model.added)
+        .map(String::as_str)
+        .filter(|p| !checked.contains(p))
+        .collect();
+    if !missing.is_empty() {
         return Ok((
-            Outcome::ModelError("no guards-off run broke a promise".to_owned()),
-            stale,
+            Outcome::Findings {
+                regressions: Vec::new(),
+                errors: vec![format!("no longer checked: {}", missing.join(", "))],
+                open: Vec::new(),
+            },
+            Some(stale),
         ));
     }
-    let (mut broken, mut open, mut errors, mut promises, mut accepted) =
-        (Vec::new(), Vec::new(), Vec::new(), 0, 0);
+
+    results::check(git, &ws, &configs, false)?;
+    let (_, verdicts, _) = results::load(git, &ws, &configs)?;
+    let (mut regressions, mut errors, mut open) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut holds, mut accepted) = (0, 0);
     for c in &configs {
         let ConfigKind::Main { promise } = &c.kind else {
             continue;
         };
-        promises += 1;
         let v = &verdicts[&c.key()];
         if v.output.status == "limit" {
             open.push(promise.clone());
         } else if !v.valid_for(c) {
-            errors.push(promise.clone());
-        } else if v.exit != 0 {
-            if model.accepted.contains_key(promise) {
+            errors.push(format!("{promise}: the check gave no valid result"));
+        } else if v.exit == 0 {
+            holds += 1;
+        } else {
+            // A trace the real code already failed to follow is the model's error, waiver or not.
+            let trace = report::trace_id(git, v)?;
+            let refuted = model
+                .replays
+                .iter()
+                .any(|r| &r.promise == promise && r.trace == trace && !r.reproduced);
+            if refuted {
+                errors.push(format!(
+                    "{promise}: a replay showed the real code does not follow this trace"
+                ));
+            } else if model.accepted.contains_key(promise) {
                 accepted += 1;
             } else {
-                broken.push(promise.clone());
+                regressions.push(promise.clone());
             }
         }
     }
-    let outcome = if !errors.is_empty() {
-        Outcome::ModelError(format!("no valid result for {}", errors.join(", ")))
-    } else if !broken.is_empty() {
-        Outcome::Regression(broken)
-    } else if !open.is_empty() {
-        Outcome::NoVerdict(open)
-    } else {
-        Outcome::Holds { promises, accepted }
-    };
-    Ok((outcome, stale))
-}
-
-fn summary(rows: &[Row], head: &str) -> String {
-    let mut md = format!("## Living models at {}\n\n", &head[..10.min(head.len())]);
-    if rows.is_empty() {
-        md.push_str("No models in `fv/`. Keep one with `overview-me fv adopt`.\n");
-        return md;
-    }
-    md.push_str("| Model | Result | Stale steps |\n| --- | --- | --- |\n");
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for r in rows {
-        let (key, result) = match &r.outcome {
-            Outcome::Holds { promises, accepted } => (
-                "holds",
-                if *accepted > 0 {
-                    format!(
-                        "✓ {} hold, {accepted} accepted {}",
-                        promises - accepted,
-                        if *accepted == 1 {
-                            "violation"
-                        } else {
-                            "violations"
-                        }
-                    )
-                } else {
-                    format!("✓ {promises} hold")
-                },
-            ),
-            Outcome::Regression(p) => ("regression", format!("✗ regression: {}", p.join(", "))),
-            Outcome::ModelError(why) => ("model error", format!("✗ model error: {why}")),
-            Outcome::NoVerdict(p) => ("no verdict", format!("⚠ no verdict: {}", p.join(", "))),
-            Outcome::OutOfDate(why) => ("out of date", format!("⚠ out of date: {why}")),
-        };
-        *counts.entry(key).or_default() += 1;
-        let stale = if r.stale.is_empty() {
-            "none".to_owned()
-        } else {
-            r.stale
-                .iter()
-                .map(|s| format!("`{s}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let _ = writeln!(md, "| `{}` | {result} | {stale} |", r.name);
-    }
-    md.push('\n');
-    if rows
+    // The guards-off runs: a model none of whose finished mutations breaks a promise ignores its
+    // guards; a mutation stopped at a limit or without a valid result says so on its own.
+    let (mut broke, mut held) = (false, false);
+    for c in configs
         .iter()
-        .any(|r| !r.stale.is_empty() || matches!(r.outcome, Outcome::OutOfDate(_)))
+        .filter(|c| matches!(c.kind, ConfigKind::Mutation { .. }))
     {
-        md.push_str("A stale or out-of-date model needs its fills refreshed in this change: run the fv-overview skill on it, then `overview-me fv adopt --update`.\n");
+        let v = &verdicts[&c.key()];
+        if v.output.status == "limit" {
+            open.push(format!("{} (guards off)", c.key()));
+        } else if !v.valid_for(c) {
+            errors.push(format!(
+                "{}: the guards-off check gave no valid result",
+                c.key()
+            ));
+        } else if v.exit != 0 {
+            broke = true;
+        } else {
+            held = true;
+        }
     }
-    md
+    if held && !broke && open.is_empty() {
+        errors.push("no guards-off run broke a promise: the effects ignore the guards".to_owned());
+    }
+    let outcome = if regressions.is_empty() && errors.is_empty() && open.is_empty() {
+        Outcome::Holds { holds, accepted }
+    } else {
+        Outcome::Findings {
+            regressions,
+            errors,
+            open,
+        }
+    };
+    Ok((outcome, Some(stale)))
 }
 
 /// `path:12` or `path:12-20` as (path, first line, last line).
@@ -323,4 +379,68 @@ fn action_kind(name: &str) -> &'static str {
     } else {
         "step"
     }
+}
+
+/// Text for a table cell: no pipes or line breaks to break the row.
+fn cell(text: &str) -> String {
+    text.replace('|', "\\|").replace(['\n', '\r'], " ")
+}
+
+fn summary(rows: &[Row], head: &str) -> String {
+    let mut md = format!("## Living models at {}\n\n", &head[..10.min(head.len())]);
+    if rows.is_empty() {
+        md.push_str("No models in `fv/`. Keep one with `overview-me fv adopt`.\n");
+        return md;
+    }
+    md.push_str("| Model | Result | Stale steps |\n| --- | --- | --- |\n");
+    for r in rows {
+        let result = match &r.outcome {
+            Outcome::Holds { holds, accepted } if *accepted > 0 => format!(
+                "✓ {holds} hold, {accepted} accepted {}",
+                if *accepted == 1 {
+                    "violation"
+                } else {
+                    "violations"
+                }
+            ),
+            Outcome::Holds { holds, .. } => format!("✓ {holds} hold"),
+            Outcome::Findings {
+                regressions,
+                errors,
+                open,
+            } => {
+                let mut parts = Vec::new();
+                if !regressions.is_empty() {
+                    parts.push(format!("✗ regression: {}", regressions.join(", ")));
+                }
+                if !errors.is_empty() {
+                    parts.push(format!("✗ model error: {}", errors.join("; ")));
+                }
+                if !open.is_empty() {
+                    parts.push(format!("⚠ no verdict: {}", open.join(", ")));
+                }
+                parts.join("; ")
+            }
+            Outcome::OutOfDate(why) => format!("⚠ out of date: {why}"),
+            Outcome::Broken(why) => format!("✗ not checked: {why}"),
+        };
+        let stale = match &r.stale {
+            None => "unknown".to_owned(),
+            Some(s) if s.is_empty() => "none".to_owned(),
+            Some(s) => s
+                .iter()
+                .map(|s| format!("`{}`", cell(s)))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        let _ = writeln!(md, "| `{}` | {} | {stale} |", cell(&r.name), cell(&result));
+    }
+    md.push('\n');
+    if rows.iter().any(|r| {
+        r.stale.as_ref().is_some_and(|s| !s.is_empty())
+            || matches!(r.outcome, Outcome::OutOfDate(_))
+    }) {
+        md.push_str("A stale or out-of-date model needs its fills refreshed in this change: run the fv-overview skill on it, then `overview-me fv adopt --update`.\n");
+    }
+    md
 }

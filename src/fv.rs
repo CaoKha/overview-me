@@ -1204,7 +1204,17 @@ fn extract(
             let changes = crate::facts::changed_head_lines(git, &prev, &head)?;
             let facts: serde_json::Value = read_json(&fv_dir(git, &prev)?.join("facts.json"))?;
             let prev_map = read_json::<FvMap>(&fv_dir(git, &prev)?.join("fv-map.json")).ok();
-            let prev_groups = prev_groups(&facts);
+            // Origins follow the files git saw renamed since the previous head.
+            let mut prev_groups = prev_groups(&facts);
+            for g in &mut prev_groups {
+                for c in &mut g.candidates {
+                    if let Some((path, function)) = c.1.split_once("::")
+                        && let Some(moved) = changes.renamed(path)
+                    {
+                        c.1 = format!("{moved}::{function}");
+                    }
+                }
+            }
             let fresh = build(git, rules, &base, &head, &[])?;
             let matches = match_previous(&prev_groups, &fresh);
             Ok((prev, changes, facts, prev_map, matches, prev_groups, fresh))
