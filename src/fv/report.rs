@@ -464,7 +464,8 @@ pub(super) fn render(
     }
     // The line under the title becomes the page's fact pills (see assets/scripts/header.js).
     let mut md = format!(
-        "# PR model check\n\n{}...{} · sha {} · checker: {} · {} · {} · {} · {}\n",
+        "# {} · model check\n\n{}...{} · sha {} · checker: {} · {} · {} · {} · {}\n",
+        slot("PR title, or the branch name when there is no PR"),
         map.base,
         map.head,
         map.head,

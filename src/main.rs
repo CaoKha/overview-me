@@ -102,12 +102,12 @@ enum Command {
         #[arg(long)]
         findings: bool,
     },
-    /// Check code-review findings (OpenCodeReview JSON or SARIF 2.1.0) at the map's head, place
+    /// Check code-review findings (review JSON or SARIF 2.1.0) at the map's head, place
     /// each on the node whose sites hold it, and write <store>/<head>.findings.json.
     Findings {
         map: PathBuf,
-        /// The review: `ocr review --format json` output, the same comments written by a host
-        /// agent, or a SARIF file.
+        /// The review: review JSON (`comments`, as written by the agent or OpenCodeReview) or a
+        /// SARIF file.
         review: PathBuf,
         /// The commit the review read, when the file does not name it; must be the map's head.
         #[arg(long)]

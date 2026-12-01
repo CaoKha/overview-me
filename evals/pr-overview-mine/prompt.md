@@ -1,5 +1,5 @@
 ---
-name: change-overview-mine
+name: pr-overview-mine
 tags: [trigger]
 runs: 3
 max_turns: 3

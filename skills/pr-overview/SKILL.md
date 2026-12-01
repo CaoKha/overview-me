@@ -1,6 +1,6 @@
 ---
 name: pr-overview
-description: 'One-page overview of a PR or branch diff: a change map checked against git, the flow before and after, and what to read first. Use for "PR overview", "change map", "map this PR/diff", "explain this PR". Not a code review: skip it for review, bug-hunt or approval requests unless an overview is also asked. Uncommitted work: change-overview. Findings on the flow: ocr-overview.'
+description: 'One-page overview of a PR, a branch diff or uncommitted work: a change map checked against git, the flow before and after, and what to read first. Use for "PR overview", "change map", "map this PR/diff", "explain this PR", "change overview", "map my changes", "what did I change", "overview before I commit". Not a code review: skip it for review, bug-hunt or approval requests unless an overview is also asked. Findings on the flow: ocr-overview.'
 ---
 
 # PR overview
@@ -25,9 +25,8 @@ The CLI does the mechanical work. It finds the base, drafts the map, draws the B
 ## Steps
 
 1. **Find the change.** Run `overview-me base [<PR number or link>]`. Pass a PR only when the user names one. It prints `base`, `head`, `mode` and, for a PR, `pr`. A PR that is not checked out is fetched, never checked out.
-   - If `base` prints `local`, tell the user the map uses the pushed PR head because their local HEAD differs, or pass `--base <local-base> --head <local>` to `extract` if they asked to map local commits.
-   - If `base` prints `stale <sha>`, tell the user the fetch of pushed PR head `<sha>` failed and the command used local HEAD.
-   - `mode uncommitted`: the work is not committed. Tell the user, and follow `<root>/skills/change-overview/SKILL.md` instead.
+   - If `base` prints `local` or `stale <sha>`, do as `<root>/references/cli.md` says under "When `base` prints `local` or `stale`".
+   - `mode uncommitted`, or the user asks about work they have not committed: tell the user, and follow [Uncommitted work](#uncommitted-work) instead.
    - If it fails, or the user names another base (for example the PR below a stacked PR), use the base the user gives, or ask.
 2. **Draft the map.** Run `overview-me extract --base <base> --head <head> [--spec <spec file>]`. It writes the draft map to `<store>/<head>.json` and prints:
    - the codebase overview, if one exists. Read it, and use its module names and terms;
@@ -57,6 +56,24 @@ The CLI does the mechanical work. It finds the base, drafts the map, draws the B
    Fix a box in `<store>/<head>.flow.json`. Remove a wrong arrow as step 5 says.
 8. **Show the page** as `<root>/references/show-page.md` says, for `<store>/<head>.review.md`.
 9. **Hand off.** Give the artifact link (or the HTML path), the markdown and map paths, the stop count, the one-paragraph summary, the Watch out callouts, and the gaps (missing, partial or untested criteria, and open questions). Tell the user that clicking a box in a flow diagram lists its files to copy into their editor.
+
+## Uncommitted work
+
+The steps above for work that is not committed yet. The change is `<base>...<head>`, where `<base>` is HEAD and `<head>` is a snapshot of the files `git status` shows: staged, unstaged and untracked (not ignored). Commits are not part of it unless the user asks for them.
+
+1. **Find the base.** This replaces step 1.
+   - By default the base is `git rev-parse HEAD`, so the page shows only uncommitted work. If there is no commit yet, say so and stop.
+   - If the user asks to include the branch's commits too ("everything on this branch", "my commits and my changes"), take the `base` that `overview-me base` prints instead.
+   - If `base` prints `local`, tell the user the pushed PR head differs, and use `local-base` as the base: the snapshot holds the local HEAD. If they asked for local commits alone, follow the steps above from step 2 with `extract --base <local-base> --head <local>`. If it prints `stale <sha>`, do as `<root>/references/cli.md` says.
+   - Run `git status --porcelain --untracked-files=all`. If it is empty, nothing is uncommitted: say so, offer an overview of the branch's commits, and stop.
+2. **Snapshot the working tree.** Run `overview-me snapshot`. It prints `<head>`, a commit that holds HEAD plus every uncommitted and untracked file. It does not touch the branch, the index or the files. The same files always give the same sha, so a second run with no new edits reuses the map.
+3. **Do steps 2 to 9**, with these changes:
+   - **Large changes.** Follow step 2's >300-node branch: give the time estimate and offer a scoped area or modules-only page.
+   - **No PR.** Skip `gh pr view`. Uncommitted work has no message: take the criteria from a spec if the user names one, from what the user said they are working on, and from the diff.
+   - **Render.** Run `overview-me render <map> --change --scope "<scope>"`, where `<scope>` is `uncommitted files`, or `branch and uncommitted files` when the base is the merge-base.
+   - **Code.** Read files at `<head>` with `git show <head>:<path>`; it equals the working tree. This includes step 7: check the diagrams on every run, also when the snapshot sha reused a map or page.
+   - **Page.** Run `overview-me page <store>/<head>.review.md --unpushed`. The snapshot is not on the remote, so only `path:line` under Before link to the forge (at HEAD). If `git branch -r --contains HEAD` prints nothing, HEAD is not pushed either and those links will not resolve: say so at hand-off. Clicking a box still lists its files to copy.
+   - **Hand off.** Also say how many files were included, and that the snapshot is not a commit on the branch: nothing was committed, staged or changed. If the base is HEAD and the branch has commits that are not on the default branch, say they were left out, and that asking to include the branch's commits puts them on the same page.
 
 ## Writing rules
 

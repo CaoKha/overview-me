@@ -52,7 +52,7 @@ and `<root>/references/fv-promises.md` for the promise kinds.
 ## Steps
 
 1. **Find the pushed change.** Run `overview-me base [<PR number or link>]`. If it prints `local`,
-   tell the user the model uses the pushed PR head because their local HEAD differs. If it prints
+   do as `<root>/references/cli.md` says under "When `base` prints `local` or `stale`". If it prints
    `stale`, the pushed head could not be fetched: tell the user and stop.
 2. **Extract.** Run `overview-me fv extract --base <base> --head <head>`. On a new push of a PR you
    checked before, add `--from <previous head>` on the first extract only: fills carry over, and those whose code
@@ -166,7 +166,8 @@ and `<root>/references/fv-promises.md` for the promise kinds.
      go back to step 5.
    - If the code cannot run here (no database, no test setup), record nothing. The finding stays
      **model only**; say why in the hand-off.
-8. **Fill the report.** For each finding, fill the story slot with one
+8. **Fill the report.** Fill the title slot with the PR's title (`gh pr view <pr> --json title`),
+   or the branch name when there is no PR. For each finding, fill the story slot with one
    paragraph in the code's words that cites `path:line`, the outcome slot with the worst realistic
    outcome in this codebase, and the fix slot with a fix to consider (or why none is needed); read
    the code before proposing one, and never apply it. A slot never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite, and `"group": "gN"` when it concerns one group only)

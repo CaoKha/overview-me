@@ -41,18 +41,17 @@ Ask in plain words, or run the command:
 
 | Ask | Claude Code | pi | You get |
 | --- | --- | --- | --- |
-| "PR overview", "explain PR 3389" | `/overview-me:pr-overview` | `/skill:pr-overview` | the overview of the PR checked out |
-| "overview of my changes" | `/overview-me:change-overview` | `/skill:change-overview` | the same, for your uncommitted files |
+| "PR overview", "explain PR 3389", "overview of my changes" | `/overview-me:pr-overview` | `/skill:pr-overview` | the overview of the PR checked out, or of your uncommitted files |
 | "explain this codebase" | `/overview-me:codebase-overview` | `/skill:codebase-overview` | a map of the repo; PR overviews use it to place a change |
 | "how does the flow diagram feature work?" | `/overview-me:feature-overview` | `/skill:feature-overview` | one feature traced from its entry points in a single flow |
-| "show the bugs in this PR on the flow" | `/overview-me:ocr-overview` | `/skill:ocr-overview` | the PR overview with [OpenCodeReview](https://github.com/alibaba/open-code-review) findings on the flow boxes |
+| "show the bugs in this PR on the flow" | `/overview-me:ocr-overview` | `/skill:ocr-overview` | the PR overview with code-review findings on the flow boxes; [OpenCodeReview](https://github.com/alibaba/open-code-review) is optional |
 | "model-check this PR", "can these steps race?" | `/overview-me:fv-overview` | `/skill:fv-overview` | a TLA+ model of the steps the PR changes, written from the code and checked by everystate, with counterexamples in the code's terms |
 
 In Claude Code the overview opens as a private Claude artifact; in pi and other agents it opens as an HTML file in your browser. In SSH sessions, `overview-me page <md> --serve` gives you a tailnet link that expires after 30 minutes.
 
 The page follows your light or dark mode. A picker in its header switches the color palette: Catppuccin (Mocha, Macchiato, Frappé), Gruvbox, Rosé Pine (Main, Moon) and Solarized, each with a light variant. To add your own, see [palettes](DESIGN.md#palettes).
 
-The findings skill needs the `ocr` CLI. See [how to read findings on the flow](docs/tutorial.md#6-read-findings-on-the-flow).
+The findings skill reviews the change with your agent's own model. The `ocr` CLI is optional. See [how to read findings on the flow](docs/tutorial.md#6-read-findings-on-the-flow).
 
 Install the `everystate` CLI with `npm install -g everystate` or `cargo install everystate`. See the [promise kinds](references/fv-promises.md) it checks.
 
@@ -77,5 +76,5 @@ Working on overview-me itself? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 
-- `ocr-overview` uses [OpenCodeReview](https://github.com/alibaba/open-code-review).
+- `ocr-overview` can use [OpenCodeReview](https://github.com/alibaba/open-code-review).
 - `fv-overview` uses [everystate](https://github.com/mattzcarey/everystate) (MIT).
