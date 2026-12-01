@@ -424,7 +424,11 @@ fn plans_merge_atomic_steps_and_reject_what_could_hide_a_race() {
         .expect("settle job");
     assert_eq!(
         settle.steps,
-        [["settleJob#1", "settleJob#2", "settleJob#3"]],
+        [[
+            "settleJob#select:charges",
+            "settleJob#update:charges",
+            "settleJob#update:wallets"
+        ]],
         "lock, settle and credit are one step"
     );
     assert!(groups[0].problems.is_empty());
@@ -500,5 +504,31 @@ fn an_unnamed_liveness_violation_belongs_to_the_configs_property() {
     assert!(
         verdict.valid_for(&config),
         "everystate names no property for a liveness violation"
+    );
+}
+
+#[test]
+fn plans_keep_their_statements_when_code_is_added_before_them() {
+    let (repo, base, head) = fixture("fv-stable-ids");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    let plan = build(&git, &rules, &base, &head, &[]).expect("build")[0]
+        .plan
+        .clone();
+    // A new read at the top of the settle transaction shifts every position after it.
+    let source = fs::read_to_string(repo.path().join("src/settle.ts")).expect("source");
+    repo.write(
+        "src/settle.ts",
+        &source.replace(
+            "    const rows = await tx.select()",
+            "    const cap = await tx.select().from(wallets)\n    const rows = await tx.select()",
+        ),
+    );
+    let next = repo.commit("read the wallets first");
+    let groups = build(&git, &rules, &base, &next, &[plan]).expect("build");
+    assert_eq!(
+        groups[0].problems,
+        ["plan g1: settleJob#select:wallets is neither planned nor dropped"],
+        "the planned statements still resolve; only the new one needs a decision"
     );
 }

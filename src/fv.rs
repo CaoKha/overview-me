@@ -140,7 +140,8 @@ struct PlannedProcess {
     /// A candidate process root, as `facts.json` lists it.
     root: String,
     copies: u32,
-    /// Statement ids (`root#k`) per step, in code order. One step is one atomic action.
+    /// Statement ids (`root#operation:table`, `#2` for a repeat) per step, in code order. One step
+    /// is one atomic action. Positional ids (`root#3`) from older maps are still read.
     steps: Vec<Vec<String>>,
     /// Statement ids left out of the model, with why they cannot affect the promises.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -469,11 +470,11 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
                 statements: p
                     .steps
                     .iter()
-                    .enumerate()
-                    .map(|(k, step)| {
+                    .zip(statement_ids(p, &statements))
+                    .map(|(step, id)| {
                         let st = &statements[step.statement];
                         CandidateStatement {
-                            id: format!("{}#{}", root_of(p), k + 1),
+                            id,
                             cite: st.source.cite.clone(),
                             operation: st
                                 .all()
@@ -647,6 +648,27 @@ fn default_steps(p: &statement::Process, statements: &[statement::Statement]) ->
     steps
 }
 
+/// Each statement's id in plans: `root#operation:table`, with `#2`, `#3` for later statements of
+/// the same operation on the same table. Unlike a position, it survives statements added or
+/// removed elsewhere in the process, so a plan outlives the edits around it.
+fn statement_ids(p: &statement::Process, statements: &[statement::Statement]) -> Vec<String> {
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    p.steps
+        .iter()
+        .map(|step| {
+            let st = &statements[step.statement];
+            let key = format!("{}:{}", st.operation.to_lowercase(), st.table);
+            let n = seen.entry(key.clone()).or_default();
+            *n += 1;
+            if *n == 1 {
+                format!("{}#{key}", root_of(p))
+            } else {
+                format!("{}#{key}#{n}", root_of(p))
+            }
+        })
+        .collect()
+}
+
 /// The plan `fv extract` drafts: the selected processes, the largest atomic steps, no drops.
 fn draft_plan(group: &Group, statements: &[statement::Statement]) -> Plan {
     Plan {
@@ -657,14 +679,13 @@ fn draft_plan(group: &Group, statements: &[statement::Statement]) -> Plan {
             .map(|p| PlannedProcess {
                 root: root_of(p),
                 copies: p.copies,
-                steps: default_steps(p, statements)
-                    .into_iter()
-                    .map(|step| {
-                        step.into_iter()
-                            .map(|k| format!("{}#{}", root_of(p), k + 1))
-                            .collect()
-                    })
-                    .collect(),
+                steps: {
+                    let ids = statement_ids(p, statements);
+                    default_steps(p, statements)
+                        .into_iter()
+                        .map(|step| step.into_iter().map(|k| ids[k].clone()).collect())
+                        .collect()
+                },
                 dropped: BTreeMap::new(),
             })
             .collect(),
@@ -680,18 +701,26 @@ fn apply_plan(
     statements: &[statement::Statement],
 ) -> std::result::Result<(Vec<statement::Statement>, Vec<statement::Process>), Vec<String>> {
     let mut errors = Vec::new();
+    // A statement's ids: its stable id, and its position (`root#3`) from maps written before
+    // stable ids.
+    let ids_of = |p: &statement::Process| -> Vec<[String; 2]> {
+        statement_ids(p, statements)
+            .into_iter()
+            .enumerate()
+            .map(|(k, id)| [id, format!("{}#{}", root_of(p), k + 1)])
+            .collect()
+    };
+    let is_dropped = |planned: &PlannedProcess, ids: &[String; 2]| {
+        ids.iter().any(|id| planned.dropped.contains_key(id))
+    };
     // Tables each planned process uses through the statements it keeps.
     let kept_tables = |planned: &PlannedProcess| -> BTreeSet<String> {
         pool.iter()
             .find(|p| root_of(p) == planned.root)
             .into_iter()
-            .flat_map(|p| p.steps.iter().enumerate())
-            .filter(|(k, _)| {
-                !planned
-                    .dropped
-                    .contains_key(&format!("{}#{}", planned.root, k + 1))
-            })
-            .flat_map(|(_, s)| statements[s.statement].all())
+            .flat_map(|p| p.steps.iter().zip(ids_of(p)))
+            .filter(|(_, ids)| !is_dropped(planned, ids))
+            .flat_map(|(s, _)| statements[s.statement].all())
             .map(|s| s.table.clone())
             .collect()
     };
@@ -708,13 +737,9 @@ fn apply_plan(
         .flat_map(|(planned, p)| {
             p.steps
                 .iter()
-                .enumerate()
-                .filter(move |(k, _)| {
-                    !planned
-                        .dropped
-                        .contains_key(&format!("{}#{}", planned.root, k + 1))
-                })
-                .flat_map(|(_, s)| statements[s.statement].all())
+                .zip(ids_of(p))
+                .filter(move |(_, ids)| !is_dropped(planned, ids))
+                .flat_map(|(s, _)| statements[s.statement].all())
         })
         .filter(|s| s.kind == "write")
         .map(|s| s.table.clone())
@@ -735,8 +760,13 @@ fn apply_plan(
                 planned.root, p.copies
             ));
         }
-        let id = |k: usize| format!("{}#{}", planned.root, k + 1);
-        let index: BTreeMap<String, usize> = (0..p.steps.len()).map(|k| (id(k), k)).collect();
+        let ids = ids_of(p);
+        let id = |k: usize| ids[k][0].clone();
+        let index: BTreeMap<String, usize> = ids
+            .iter()
+            .enumerate()
+            .flat_map(|(k, both)| both.iter().map(move |i| (i.clone(), k)))
+            .collect();
         let mut seen = BTreeSet::new();
         let mut steps = Vec::new();
         for step in &planned.steps {

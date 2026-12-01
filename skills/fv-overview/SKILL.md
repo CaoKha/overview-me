@@ -65,7 +65,7 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    the user asks for it or a listed group is plainly the PR's main concern.
 3. **Plan the model** before filling anything. `fv-map.json` holds a drafted plan per modelled
    group, and `facts.json` lists each group's candidate processes with every statement id
-   (`root#k`), its `path:line`, operation, transaction, lock and whether the PR changed it. Read the
+   (`root#operation:table`, with `#2` for a repeat; it survives code added elsewhere), its `path:line`, operation, transaction, lock and whether the PR changed it. Read the
    cited code, then edit the plan so the model is as small as the promises allow:
    - `processes`: one to three candidate roots; `copies` 2 for a process that can run twice at
      once (two requests reaching the same handler, a job whose next run or retry can start before
@@ -76,7 +76,7 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    - `steps`: statement ids per step, one step per atomic action. The draft already merges what
      the code makes atomic; merge less only if a promise depends on an interleaving inside it.
    - `dropped`: a map from statement id to a one-line reason, for statements that cannot affect
-     the promises: `"dropped": {"job#3": "reads a config row no modelled process writes"}`.
+     the promises: `"dropped": {"job#select:config": "reads a config row no modelled process writes"}`.
    - `promises`: the suggested ones that matter for this PR. This is the only step that chooses
      them, and each one you keep must end with a verdict.
 

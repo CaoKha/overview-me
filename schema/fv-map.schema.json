@@ -136,7 +136,7 @@
           "type": "string"
         },
         "steps": {
-          "description": "Statement ids (`root#k`) per step, in code order. One step is one atomic action.",
+          "description": "Statement ids (`root#operation:table`, `#2` for a repeat) per step, in code order. One step\nis one atomic action. Positional ids (`root#3`) from older maps are still read.",
           "type": "array",
           "items": {
             "type": "array",
