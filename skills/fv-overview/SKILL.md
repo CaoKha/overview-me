@@ -156,7 +156,7 @@ and `<root>/references/fv-promises.md` for the promise kinds.
 8. **Fill the report.** For each finding, fill the story slot with one
    paragraph in the code's words that cites `path:line`, the outcome slot with the worst realistic
    outcome in this codebase, and the fix slot with a fix to consider (or why none is needed); read
-   the code before proposing one, and never apply it. A slot never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite)
+   the code before proposing one, and never apply it. A slot never changes a verdict or a severity. Add an assumption to the map's `assumptions` (with a cite, and `"group": "gN"` when it concerns one group only)
    for anything your fills assume that the code does not show.
 9. **Show and hand off.** Run the printed `overview-me page` command as
    `<root>/references/show-page.md` describes. Give the page, what was checked, the bounds and state

@@ -419,13 +419,20 @@ pub(super) fn render(
             schedules.insert((g.id.clone(), p.name.clone()), (path, s));
         }
     }
+    // The reported groups' replays only: another group's are its own business.
+    let replays: Vec<&super::Replay> = map
+        .replays
+        .iter()
+        .filter(|r| groups.iter().any(|g| g.id == r.group))
+        .collect();
     let replay = |group: &str, promise: &str| {
         let id = trace_of(group, promise)?;
-        map.replays
+        replays
             .iter()
+            .copied()
             .find(|r| r.group == group && r.promise == promise && &r.trace == id)
     };
-    for (i, r) in map.replays.iter().enumerate() {
+    for (i, r) in replays.iter().enumerate() {
         // A replay from before trace ids matches nothing.
         if r.trace.is_empty() {
             println!(
@@ -437,7 +444,7 @@ pub(super) fn render(
         let same =
             |o: &&super::Replay| o.group == r.group && o.promise == r.promise && o.trace == r.trace;
         ensure!(
-            !map.replays[..i].iter().any(|o| same(&o)),
+            !replays[..i].iter().any(same),
             "two replays of {} in {} (trace {}): keep one",
             r.promise,
             r.group,
@@ -813,7 +820,7 @@ pub(super) fn render(
     }
 
     md.push_str("\n## Assumptions and not checked\n\n### The model trusts\n\n- Locks are per table: a lock on one row is modelled as blocking every row of that table. An UPDATE or DELETE locks its table until commit, and a step takes all its locks when it starts.\n- A failure rolls back the open transaction; a job with retries restarts from its first step.\n- Postgres resolves lock cycles itself, so only a holder that never commits keeps a waiter waiting.\n");
-    for a in &map.assumptions {
+    for a in map.assumptions.iter().filter(|a| a.applies_to(groups)) {
         let _ = writeln!(md, "- {} {}", a.text, citations([&a.cite]));
     }
     md.push_str("\n### Not checked\n\n- Interleavings beyond the bounds above: a pass covers the model at those bounds, not the running system.\n- Processes in files the PR did not change: a writer there that races with the changed code is not a candidate.\n- A lock timeout inside a savepoint rolls back the whole transaction in the model; in the code only the savepoint rolls back.\n");
@@ -861,7 +868,7 @@ pub(super) fn render(
         .with_context(|| format!("opening {} (use --fresh to overwrite)", report.display()))?;
     out.write_all(md.as_bytes())?;
     // Schedules of traces that no longer exist go, in every group folder, dropped groups
-    // included; the current ones replace them.
+    // included (only the reported ones with --group); the current ones replace them.
     let group_dir = |e: &fs::DirEntry| {
         let name = e.file_name();
         let name = name.to_string_lossy();
@@ -870,7 +877,13 @@ pub(super) fn render(
                 .strip_prefix('g')
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     };
-    for sub in fs::read_dir(root)?.flatten().filter(group_dir) {
+    let reported =
+        |e: &fs::DirEntry| only.is_empty() || only.iter().any(|g| e.file_name() == g.as_str());
+    for sub in fs::read_dir(root)?
+        .flatten()
+        .filter(group_dir)
+        .filter(reported)
+    {
         for entry in fs::read_dir(sub.path())?.flatten() {
             if entry
                 .file_name()

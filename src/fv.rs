@@ -161,8 +161,21 @@ struct PlannedProcess {
 struct Assumption {
     text: String,
     cite: Cite,
+    /// The group it is about, such as `g1`; none for an assumption every group shares. A
+    /// group's assumption does not block or appear in a check or report of other groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     stale: bool,
+}
+
+impl Assumption {
+    /// Whether it concerns one of `groups`: a shared assumption concerns all of them.
+    fn applies_to(&self, groups: &[Group]) -> bool {
+        self.group
+            .as_ref()
+            .is_none_or(|id| groups.iter().any(|g| &g.id == id))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
@@ -1292,7 +1305,7 @@ fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec
             }
         }
     }
-    for a in &map.assumptions {
+    for a in map.assumptions.iter().filter(|a| a.applies_to(groups)) {
         if a.stale {
             problems.push(format!(
                 "assumption \"{}\" cites changed code; check it and clear `stale`",
