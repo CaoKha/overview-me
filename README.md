@@ -78,7 +78,9 @@ jobs:
         #   fail-stale: "true" # once the models are trusted: also fail when one is stale
 ```
 
-The job fails when a promise that held is violated now. A model whose code changed (stale) or whose plan no longer fits the code (out of date) is a warning, and it fails only with `fail-stale: "true"`. The job summary lists each model with its result. Refresh a stale model in the same change: run `fv-overview` on the PR, then `overview-me fv adopt --update`.
+The job fails when a promise that held is violated now, when a model's checks say nothing about the code (a model error), or when a model cannot be checked at all (a broken file, or missing history). A model whose code changed (stale) or whose plan no longer fits the code (out of date) is a warning, and it fails only with `fail-stale: "true"`. The job summary lists each model with its result. Refresh a stale model in the same change: run `fv-overview` on the PR, then `overview-me fv adopt --update`.
+
+`fv ci` compares each model with the commit it was verified at, so it needs that commit. A squash merge drops it: after squash-merging a PR that adopted or updated a model, run `overview-me fv adopt --update` on the merged code once.
 
 ## Update
 
