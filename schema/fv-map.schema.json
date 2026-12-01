@@ -103,6 +103,13 @@
         "group": {
           "type": "string"
         },
+        "oversize": {
+          "description": "Why this model needs more than 40 regions to fill.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "processes": {
           "type": "array",
           "items": {

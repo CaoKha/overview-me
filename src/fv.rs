@@ -76,6 +76,7 @@ struct Kind {
 }
 
 const FACTS: &[&str] = &["status-credit", "read-update", "cutoff"];
+const MAX_HOLES: usize = 40;
 
 fn kinds() -> Result<Vec<Kind>> {
     let kinds: Vec<Kind> = serde_json::from_str(include_str!("../fv-promises.json"))
@@ -141,6 +142,9 @@ struct Plan {
     group: String,
     processes: Vec<PlannedProcess>,
     promises: Vec<String>,
+    /// Why this model needs more than 40 regions to fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oversize: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -210,6 +214,8 @@ struct Group {
     promises: Vec<skeleton::Promise>,
     #[serde(skip)]
     skeleton: String,
+    #[serde(skip)]
+    holes: usize,
     /// Critical promises, all promises, changed statements: the order groups are modelled in.
     #[serde(skip)]
     rank: (usize, usize, usize),
@@ -240,6 +246,11 @@ struct CandidateStatement {
 impl Group {
     fn spec(&self) -> String {
         format!("{}/{}.tla", self.id, self.module)
+    }
+
+    fn too_big(&self) -> bool {
+        let reason = self.plan.oversize.as_deref().unwrap_or_default();
+        self.holes > MAX_HOLES && reason.trim().is_empty()
     }
 }
 
@@ -450,12 +461,14 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
                 group: String::new(),
                 processes: Vec::new(),
                 promises: Vec::new(),
+                oversize: None,
             },
             problems: Vec::new(),
             actions: Vec::new(),
             guards: Vec::new(),
             promises: Vec::new(),
             skeleton: String::new(),
+            holes: 0,
             rank,
         });
     }
@@ -557,6 +570,13 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
         if plan.promises.is_empty() {
             problems.push(format!("plan {}: no promise to check", group.id));
         }
+        if plan
+            .oversize
+            .as_deref()
+            .is_some_and(|r| r.trim().is_empty())
+        {
+            problems.push(format!("plan {}: oversize needs a reason", group.id));
+        }
         let chosen: Vec<Kind> = kinds
             .iter()
             .filter(|k| plan.promises.contains(&k.name))
@@ -582,6 +602,18 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
         group.guards = generated.guards;
         group.promises = generated.promises;
         group.skeleton = generated.text;
+        let holes = group
+            .skeleton
+            .lines()
+            .filter(|line| line.trim_start().starts_with(skeleton::FILL))
+            .count();
+        group.holes = holes;
+        if group.too_big() {
+            group.problems.push(format!(
+                "plan {}: {holes} regions to fill, over the cap of {MAX_HOLES}: drop statements the promises do not read or merge steps the code makes atomic, then rerun fv extract; or set \"oversize\": \"<reason>\" in the plan",
+                group.id
+            ));
+        }
     }
     Ok(groups)
 }
@@ -691,6 +723,7 @@ fn draft_plan(group: &Group, statements: &[statement::Statement]) -> Plan {
             })
             .collect(),
         promises: Vec::new(),
+        oversize: None,
     }
 }
 
@@ -1192,7 +1225,16 @@ fn extract(
         for problem in &group.problems {
             println!("  {problem}");
         }
-        println!("  spec {}", dir.join(group.spec()).display());
+        println!("  regions {} (cap {MAX_HOLES})", group.holes);
+        let spec = dir.join(group.spec());
+        if group.too_big() {
+            println!(
+                "  too big: shrink the plan before filling {}",
+                spec.display()
+            );
+        } else {
+            println!("  spec {}", spec.display());
+        }
     }
     for (id, promises, roots) in &rest {
         println!("not modelled: {id} ({promises} promises; {roots}); add it with --group {id}");
@@ -1260,6 +1302,10 @@ fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec
     let mut problems = Vec::new();
     for group in groups {
         problems.extend(group.problems.iter().cloned());
+        if group.too_big() {
+            // Report the cap before asking the user to fill any regions.
+            continue;
+        }
         let spec = group.spec();
         let Ok(text) = fs::read_to_string(root.join(&spec)) else {
             problems.push(format!("{spec}: missing; run fv extract"));

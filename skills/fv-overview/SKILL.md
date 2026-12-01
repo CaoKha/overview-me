@@ -80,12 +80,19 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    - `promises`: the suggested ones that matter for this PR. This is the only step that chooses
      them, and each one you keep must end with a verdict.
 
+   Extract caps each group at 40 regions to fill. Over the cap, it says so: shrink the plan
+   (drop statements the promises do not read, merge steps the code makes atomic) and rerun extract
+   before filling. If the promises need the larger model, set `"oversize"` in the plan to a one-line
+   reason; the report shows it. Never drop a promise to fit.
+
    Rerun `fv extract` (without `--from`): it validates the plan, prints any problem, and writes the
    skeleton from it. `fv validate` rejects a step that is not atomic in the code (statements not
    consecutive, spanning a commit, a lock after its first statement, or a read without a lock
    before its end), a dropped lock or a dropped write another modelled process can see, and a
    promise whose facts the plan dropped.
 4. **Fill each spec** printed by extract. Read the cited code first. Never edit outside a region.
+   When you can start sub-agents, fill each group in its own, giving it this step and the group's
+   spec path, or fill groups one at a time if you cannot start sub-agents.
    - `state`: `VARIABLES` for the rows and values the statements read and write, named after the
      code's tables and columns, then `StateVars`, `StateInit` and `StateTypeOK`. Keep domains small
      and finite (one or two rows, values up to 3).

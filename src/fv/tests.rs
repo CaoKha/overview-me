@@ -111,6 +111,75 @@ fn spec_path(repo: &TempRepo, head: &str) -> PathBuf {
         .join(format!("{head}.fv"))
 }
 
+/// Add 30 steps to the fixture's 11 regions.
+fn large_fixture(tag: &str) -> (TempRepo, String, String) {
+    let (repo, base, _) = fixture(tag);
+    let reads = "    await tx.select().from(charges)\n".repeat(30);
+    let settle = fs::read_to_string(repo.path().join("src/settle.ts")).expect("settle");
+    let settle = settle.replace("    const rows", &format!("{reads}    const rows"));
+    repo.write("src/settle.ts", &settle);
+    let head = repo.commit("add reads");
+    (repo, base, head)
+}
+
+#[test]
+fn extract_writes_spec_for_an_oversize_plan_without_a_reason() {
+    if !checker_present() {
+        return;
+    }
+    let (repo, base, head) = large_fixture("fv-too-big");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
+    let root = spec_path(&repo, &head);
+    assert!(root.join("g1/G1.tla").is_file());
+    let map_path = root.join("fv-map.json");
+    let map: FvMap = read_json(&map_path).expect("map");
+    let groups = build(&git, &rules, &base, &head, &map.plans).expect("build");
+    assert_eq!(
+        validate(&git, &root, &groups, &map).expect("validate"),
+        [
+            r#"plan g1: 41 regions to fill, over the cap of 40: drop statements the promises do not read or merge steps the code makes atomic, then rerun fv extract; or set "oversize": "<reason>" in the plan"#
+        ],
+    );
+    for command in [
+        Command::Validate {
+            map: map_path.clone(),
+        },
+        Command::Check {
+            map: map_path.clone(),
+        },
+        Command::Render {
+            map: map_path.clone(),
+            fresh: false,
+        },
+    ] {
+        assert!(!run(&git, &rules, command).expect("reject the plan"));
+    }
+}
+
+#[test]
+fn extract_writes_an_oversize_group_with_a_reason() {
+    if !checker_present() {
+        return;
+    }
+    let (repo, base, head) = large_fixture("fv-allow-oversize");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    let extract = || extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
+    extract();
+    let root = spec_path(&repo, &head);
+    let map_path = root.join("fv-map.json");
+    let mut map: FvMap = read_json(&map_path).expect("map");
+    map.plans[0].oversize = Some("The charge reads need separate steps.".into());
+    write_json(&map_path, &map).expect("map");
+    extract();
+    let spec = fs::read_to_string(root.join("g1/G1.tla")).expect("spec");
+    assert_eq!(skeleton::regions(&spec).1.len(), MAX_HOLES + 1);
+    let groups = build(&git, &rules, &base, &head, &map.plans).expect("build");
+    assert!(groups[0].problems.is_empty(), "{:?}", groups[0].problems);
+}
+
 #[test]
 fn schema_and_promise_reference_are_up_to_date() {
     check_schema::<FvMap>("schema/fv-map.schema.json");

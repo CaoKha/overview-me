@@ -675,6 +675,14 @@ pub(super) fn render(
             .map(|p| super::short_symbol(&p.source.cite.symbol).to_owned())
             .collect();
         let _ = writeln!(md, "\n## Model {}: {}\n", group.id, roots.join(" and "));
+        if let Some(reason) = &group.plan.oversize {
+            let _ = writeln!(
+                md,
+                "**Large model ({} regions to fill).** {}\n",
+                group.holes,
+                reason.trim()
+            );
+        }
         let promises: Vec<String> = group
             .promises
             .iter()
