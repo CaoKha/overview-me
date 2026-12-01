@@ -4,7 +4,7 @@ This tutorial walks through one real page: the PR overview of overview-me's own 
 
 ## 1. Make an overview
 
-In Claude Code, on the branch you want to understand, ask in plain words or run the command:
+In Claude Code, on the branch you want to understand, name the skill ("use pr-overview") or run its command:
 
 ```
 /overview-me:pr-overview
@@ -96,7 +96,7 @@ A codebase overview draws the whole repo as modules and how they call each other
 
 ![The architecture of overview-me itself in dark mode, with the rules and map module pinned and its panel open: rules.json, src/ and schema/ in the folder tree, map.rs in the code view](images/architecture.png)
 
-The **Features** table lists what users can do and the entry points behind each feature. Ask how one of those features works to get a single flow. Each box opens the function, handler or store at that stop.
+The **Features** table lists what users can do and the entry points behind each feature. Ask feature-overview how one of those features works to get a single flow. Each box opens the function, handler or store at that stop.
 
 ## 9. Light, dark and phone
 

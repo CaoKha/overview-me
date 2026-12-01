@@ -1,6 +1,6 @@
 ---
 name: codebase-overview
-description: 'Map of the whole codebase at the default branch: what the system is, its modules, entry points, main flows, conventions and where things live. Use for "codebase overview", "architecture overview", "map the repo", "explain this codebase".'
+description: 'Map of the whole codebase at the default branch: modules, entry points, features, main flows and conventions. Use only when the user names this skill, for example "use codebase-overview" or /codebase-overview.'
 ---
 
 # Codebase overview
