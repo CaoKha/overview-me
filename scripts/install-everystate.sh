@@ -14,7 +14,9 @@ esac
 mkdir -p "$dir"
 tgz="$(mktemp "${TMPDIR:-/tmp}/everystate.XXXXXX")"
 trap 'rm -f "$tgz"' EXIT
-curl -fsSL -o "$tgz" "https://github.com/mattzcarey/everystate/releases/download/v$version/everystate-$asset.tar.gz"
+# GitHub's release downloads fail now and then: retry before giving up.
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$tgz" \
+  "https://github.com/mattzcarey/everystate/releases/download/v$version/everystate-$asset.tar.gz"
 if command -v sha256sum >/dev/null 2>&1; then
   got="$(sha256sum "$tgz" | cut -d ' ' -f 1)"
 else
