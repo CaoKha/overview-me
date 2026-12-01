@@ -327,6 +327,34 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
         .and_then(|rest| rest.get(..12))
         .expect("trace id")
         .to_owned();
+    // The replay schedule: every step in order, each wait point on a step of another process.
+    let schedule: serde_json::Value =
+        read_json(&root.join("g1/WindowCovers.schedule.json")).expect("schedule");
+    assert_eq!(schedule["trace"], trace.as_str());
+    let steps = schedule["steps"].as_array().expect("steps");
+    assert!(
+        !steps.is_empty()
+            && !schedule["processes"]
+                .as_array()
+                .expect("processes")
+                .is_empty()
+    );
+    assert_eq!(schedule["breaksAt"].as_u64(), Some(steps.len() as u64));
+    for step in steps {
+        let n = step["n"].as_u64().expect("n");
+        if let Some(w) = step["waitFor"].as_u64() {
+            assert!(w < n, "{step}");
+            assert_ne!(steps[w as usize - 1]["process"], step["process"], "{step}");
+        }
+        if step["kind"] == "statement" {
+            assert!(
+                step["code"][0]
+                    .as_str()
+                    .is_some_and(|c| c.starts_with("src/")),
+                "{step}"
+            );
+        }
+    }
     // A replay counts for the trace it followed; one of another trace is ignored.
     let replayed = |entries: serde_json::Value| {
         let mut map: serde_json::Value = read_json(&map_path).expect("map");

@@ -124,15 +124,18 @@ and `<root>/references/fv-promises.md` for the promise kinds.
    `OVERVIEW_ME_FV_MEMORY_MB=3000 overview-me fv check <map>`; `fv check` stops a run past that cap.
    Run everystate only through `fv check`, never directly.
 6. **Render.** Run the printed `fv render`. It prints each violation that has no replay yet, with
-   its trace id.
+   its trace id and its replay schedule, `<group>/<promise>.schedule.json`.
 7. **Replay each violation** in the real code before you fill anything. A model can be wrong, so a
    violation is only a model's claim until the code breaks the same way.
    - Work in a scratch worktree of the head (`git worktree add <dir> <head>`), never in the user's
      checkout. Commit nothing, and keep the worktree for the user.
-   - Write a test or script with the repo's own test setup that follows the finding's numbered
-     trace: each process copy on its own connection, one step at a time, with a pause point
-     (a barrier, a second connection that waits, an advisory lock) wherever the trace switches
-     process. Then check the promise.
+   - Write a test or script with the repo's own test setup that follows the schedule. It lists
+     each process copy, the starting values, and every step in order with its `kind` (begin,
+     statement, commit, fail, timeout, tick), the `code` it runs and the values it changes. Run
+     each process copy on its own connection. A step with `waitFor` starts only after that step
+     finished: put a pause point there (a barrier, a second connection that waits, an advisory
+     lock). Make a `fail` step's transaction error, a `timeout` step's lock wait give up, and a
+     `tick` move the clock. After step `breaksAt`, check the promise.
    - Record each run in the map's `replays` with the trace id `fv render` printed, one entry per
      trace, then rerun `fv render --fresh`. A replay of an older trace is ignored.
      `{"group": "g1", "promise": "WindowCovers", "trace": "3f9c2a7b1d04", "reproduced": true, "test": "test/cutoff.test.ts:12", "command": "npm test -- cutoff"}`

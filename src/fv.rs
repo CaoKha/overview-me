@@ -5,6 +5,7 @@
 mod detect;
 mod report;
 mod results;
+mod schedule;
 mod skeleton;
 mod statement;
 #[cfg(test)]

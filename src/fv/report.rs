@@ -67,7 +67,7 @@ fn split_top<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
 }
 
 /// The entries of a TLA+ function value `(k1 :> v1 @@ k2 :> v2)`, if `text` is one.
-fn entries(text: &str) -> Option<Vec<(&str, &str)>> {
+pub(super) fn entries(text: &str) -> Option<Vec<(&str, &str)>> {
     let inner = text.strip_prefix('(')?.strip_suffix(')')?;
     split_top(inner, " @@ ")
         .into_iter()
@@ -401,6 +401,18 @@ pub(super) fn render(
         traces.insert((g.id.clone(), p.name.clone()), id);
     }
     let trace_of = |group: &str, promise: &str| traces.get(&(group.to_owned(), promise.to_owned()));
+    // Each violation's replay schedule, beside its spec: the steps a test drives the code through.
+    let mut schedules = std::collections::HashMap::new();
+    for (g, p, result) in &findings {
+        let (Some(trace), Some(id)) = (&result.output.trace, trace_of(&g.id, &p.name)) else {
+            continue;
+        };
+        if let Some(s) = super::schedule::build(g, &p.name, id, trace, result.output.loop_to) {
+            let path = root.join(&g.id).join(format!("{}.schedule.json", p.name));
+            super::write_json(&path, &s)?;
+            schedules.insert((g.id.clone(), p.name.clone()), path);
+        }
+    }
     let replay = |group: &str, promise: &str| {
         let id = trace_of(group, promise)?;
         map.replays
@@ -842,10 +854,13 @@ pub(super) fn render(
             .filter(|(g, p, _)| replay(&g.id, &p.name).is_none())
         {
             println!(
-                "  {} in {}: trace {}",
+                "  {} in {}: trace {}, schedule {}",
                 p.name,
                 g.id,
-                trace_of(&g.id, &p.name).map_or("", String::as_str)
+                trace_of(&g.id, &p.name).map_or("", String::as_str),
+                schedules
+                    .get(&(g.id.clone(), p.name.clone()))
+                    .map_or_else(String::new, |path| path.display().to_string())
             );
         }
     }
