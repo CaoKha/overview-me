@@ -1,6 +1,6 @@
 ---
 name: feature-overview
-description: 'One-page overview of one feature at the default branch, tracing its entry points through the code in one flow. Use for "feature overview", "how does the X feature work", "map the X feature". A PR or diff: pr-overview. The whole repo: codebase-overview.'
+description: 'One-page overview of one feature at the default branch, tracing its entry points through the code in one flow. Use for "feature overview", "how does the X feature work", "map the X feature". Not a code review. A PR or branch diff: pr-overview. The whole repo: codebase-overview.'
 ---
 
 # Feature overview
