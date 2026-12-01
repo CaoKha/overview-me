@@ -46,7 +46,12 @@ pub enum Command {
     /// Check that the specs keep their skeleton, every region is filled and citations hold.
     Validate { map: PathBuf },
     /// Check every configuration with everystate, reusing unchanged results.
-    Check { map: PathBuf },
+    Check {
+        map: PathBuf,
+        /// Check only this group (repeatable); the other groups keep their results.
+        #[arg(long = "group")]
+        groups: Vec<String>,
+    },
     /// Write the standalone report with prose slots.
     Render {
         map: PathBuf,
@@ -1041,7 +1046,7 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
             return Ok(true);
         }
         Command::Validate { map }
-        | Command::Check { map }
+        | Command::Check { map, .. }
         | Command::Render { map, .. }
         | Command::Adopt { map, .. } => map,
     };
@@ -1061,10 +1066,21 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
         build(git, rules, &map.base, &map.head, &map.plans)?,
         &map.also,
     );
-    // Adopting one group checks that group alone: another unfinished group must not block it.
-    if let Command::Adopt { group, .. } = &command {
-        groups.retain(|g| &g.id == group);
-        ensure!(!groups.is_empty(), "no modelled group {group}");
+    // Adopting a group, or checking chosen groups, looks at those alone: another unfinished
+    // group must not block them.
+    let only: Vec<&String> = match &command {
+        Command::Adopt { group, .. } => vec![group],
+        Command::Check { groups: only, .. } => only.iter().collect(),
+        _ => Vec::new(),
+    };
+    if !only.is_empty() {
+        groups.retain(|g| only.contains(&&g.id));
+        for id in &only {
+            ensure!(
+                groups.iter().any(|g| &&g.id == id),
+                "no modelled group {id}"
+            );
+        }
     }
     let problems = validate(git, root, &groups, &map)?;
     if !problems.is_empty() {
@@ -1075,7 +1091,9 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
     }
     match &command {
         Command::Validate { .. } => println!("ok"),
-        Command::Check { .. } => return results::check(git, root, &configs(root, &groups)?),
+        Command::Check { groups: only, .. } => {
+            return results::check(git, root, &configs(root, &groups)?, !only.is_empty());
+        }
         Command::Render { fresh, .. } => {
             report::render(git, root, &groups, &configs(root, &groups)?, &map, *fresh)?;
         }

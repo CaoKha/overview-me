@@ -281,6 +281,7 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
             &rules,
             Command::Check {
                 map: map_path.clone(),
+                groups: Vec::new(),
             },
         )
         .expect("check")
@@ -644,7 +645,17 @@ fn adopt_keeps_a_checked_group_in_the_repo() {
     let filled = skeleton::fill(&fs::read_to_string(&spec).expect("spec"), &fills());
     fs::write(&spec, filled).expect("fill");
     let map = root.join("fv-map.json");
-    assert!(run(&git, &rules, Command::Check { map: map.clone() }).expect("check"));
+    assert!(
+        run(
+            &git,
+            &rules,
+            Command::Check {
+                map: map.clone(),
+                groups: Vec::new()
+            }
+        )
+        .expect("check")
+    );
     let adopt = |update: bool, accept: &[&str], retire: &[&str]| {
         run(
             &git,
@@ -659,6 +670,13 @@ fn adopt_keeps_a_checked_group_in_the_repo() {
             },
         )
     };
+    // A first adoption never replaces a spec that is already there.
+    let taken = repo.path().join("fv/charge-settlement");
+    fs::create_dir_all(&taken).expect("dir");
+    fs::write(taken.join("ChargeSettlement.tla"), "mine").expect("spec");
+    let err = adopt(false, &["WindowCovers=why"], &[]).expect_err("spec in the way");
+    assert!(err.to_string().contains("is not part of a model"), "{err}");
+    fs::remove_file(taken.join("ChargeSettlement.tla")).expect("remove");
     // WindowCovers is violated in this fixture: it needs an accepted reason.
     let err = adopt(false, &[], &[]).expect_err("unaccepted violation");
     assert!(
@@ -694,7 +712,17 @@ fn adopt_keeps_a_checked_group_in_the_repo() {
     promises.retain(|p| p != "BalanceMatchesSettled");
     fs::write(&map, m.to_string()).expect("map");
     extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
-    assert!(run(&git, &rules, Command::Check { map: map.clone() }).expect("check"));
+    assert!(
+        run(
+            &git,
+            &rules,
+            Command::Check {
+                map: map.clone(),
+                groups: Vec::new()
+            }
+        )
+        .expect("check")
+    );
     let err = adopt(true, &[], &[]).expect_err("dropped promise");
     assert!(
         err.to_string().contains("--retire BalanceMatchesSettled"),

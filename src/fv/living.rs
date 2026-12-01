@@ -106,11 +106,57 @@ fn reasons(flag: &str, pairs: &[String]) -> Result<BTreeMap<String, String>> {
         .collect()
 }
 
-/// Writes `path` through a temporary file beside it, so a failed write leaves the old file.
-fn replace(path: &Path, contents: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, contents).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+/// Writes `contents` to a new, uniquely named temporary file beside `path`, never over an
+/// existing file. The caller renames it into place once every file of the model is staged.
+fn stage(path: &Path, contents: &[u8]) -> Result<PathBuf> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for n in 0.. {
+        let tmp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(mut f) => {
+                f.write_all(contents)?;
+                f.sync_all()?;
+                return Ok(tmp);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("writing {}", tmp.display())),
+        }
+    }
+    unreachable!()
+}
+
+/// Held while a model is written, so two adopts of one model never interleave.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn take(dir: &Path) -> Result<Self> {
+        let path = dir.join(".adopt.lock");
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .with_context(|| {
+                format!(
+                    "{} exists: another fv adopt is writing this model, or one was interrupted (then delete the file)",
+                    path.display()
+                )
+            })?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 pub(super) struct Adopt<'a> {
@@ -337,17 +383,29 @@ pub(super) fn adopt(
             .collect(),
     };
     fs::create_dir_all(&dir)?;
-    // Only the model's own files are written; anything else in the folder is left alone.
+    let _lock = Lock::take(&dir)?;
+    // Only the model's own files are written; anything else in the folder is left alone, and a
+    // first adoption never replaces a spec that is already there.
+    let spec_path = dir.join(format!("{module}.tla"));
+    ensure!(
+        old.is_some() || !spec_path.exists(),
+        "{} exists but is not part of a model: move it, or pick another name",
+        spec_path.display()
+    );
     let spec = spec.replacen(
         &format!("MODULE {}", group.module),
         &format!("MODULE {module}"),
         1,
     );
-    replace(&dir.join(format!("{module}.tla")), spec.as_bytes())?;
-    replace(
+    // Both files are staged first, then put in place with the model last, so an interrupted
+    // write never pairs a new model with an old spec.
+    let staged_spec = stage(&spec_path, spec.as_bytes())?;
+    let staged_model = stage(
         &model_path,
         (serde_json::to_string_pretty(&model)? + "\n").as_bytes(),
     )?;
+    fs::rename(&staged_spec, &spec_path)?;
+    fs::rename(&staged_model, &model_path)?;
     Ok(dir)
 }
 

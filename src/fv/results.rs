@@ -1,6 +1,6 @@
 //! Run everystate and store its last-line JSON, keyed by the exact checker inputs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::Path;
@@ -295,7 +295,8 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
     ))
 }
 
-pub(super) fn check(git: &Git, root: &Path, configs: &[Config]) -> Result<bool> {
+/// With `partial`, only some groups' configs are given: the others keep their recorded results.
+pub(super) fn check(git: &Git, root: &Path, configs: &[Config], partial: bool) -> Result<bool> {
     let version = version()?;
     let file = root.join("results.json");
     let timing_file = root.join("timings.json");
@@ -319,6 +320,28 @@ pub(super) fn check(git: &Git, root: &Path, configs: &[Config]) -> Result<bool> 
     }
     let mut results = Results::new();
     let mut timings = Timings::new();
+    if partial {
+        let given: BTreeSet<String> = configs.iter().map(Config::key).collect();
+        results.extend(
+            old.iter()
+                .filter(|(k, _)| !given.contains(*k))
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        Entry {
+                            key: v.key.clone(),
+                            verdict: v.verdict.clone(),
+                        },
+                    )
+                }),
+        );
+        timings.extend(
+            old_timings
+                .iter()
+                .filter(|(k, _)| !given.contains(*k))
+                .map(|(k, v)| (k.clone(), *v)),
+        );
+    }
     let mut ok = true;
     for config in configs {
         let path = config.key();
