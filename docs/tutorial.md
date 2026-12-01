@@ -71,13 +71,7 @@ If the panel covers the box you are looking for, drag the panel aside or make it
 
 ## 6. Read findings on the flow
 
-To add a code review to the overview, ask "show the bugs in this PR on the flow", or run:
-
-```
-/overview-me:ocr-overview
-```
-
-In pi, use `/skill:ocr-overview`. Your agent reviews the same base and head as the overview with its own model, and the skill places the findings on the page. To use [OpenCodeReview](https://github.com/alibaba/open-code-review), install its `ocr` CLI and name it in your request: OCR then picks the files and review rules in delegate mode, and makes no LLM calls.
+Every PR overview ends with a code review. Nothing to install: your agent reviews the same base and head as the overview with its own model, and the skill places the findings on the page.
 
 - In the After flow, a badge on a box counts its findings. Red counts critical and high findings, yellow counts medium, and grey counts low. Hover the badge for the severity counts.
 - Click a box to read its findings in the panel, above its files. Each finding shows its severity, category, file and lines, and review text. The first finding's code opens with those lines highlighted; use the eye buttons to show or hide the code. Expand **Suggested code** when a finding includes a fix.

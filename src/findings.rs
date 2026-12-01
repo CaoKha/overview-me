@@ -1,8 +1,8 @@
 //! `overview-me findings`: code-review findings checked against the map's head and placed on the
 //! map's nodes, without an LLM.
 //!
-//! Reads review JSON (`comments`, as written by the agent or OpenCodeReview) or SARIF 2.1.0
-//! (OCR, Semgrep, CodeQL, clippy-sarif and others).
+//! Reads review JSON (`comments`, as pr-overview writes it) or SARIF 2.1.0 (Semgrep, CodeQL,
+//! clippy-sarif and others).
 //! A finding whose line is inside a node's sites goes on that node; one outside every site is
 //! kept as "outside this change"; one whose file or lines are not there at head, or whose quoted
 //! code is not at its lines, is rejected. A file reviewed at another commit is refused whole.
@@ -45,7 +45,7 @@ impl Severity {
         }
     }
 
-    /// OCR's words; anything else is low, as OCR does.
+    /// The usual severity words; anything else is low.
     fn parse(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
             "critical" | "blocker" => Self::Critical,
@@ -74,7 +74,7 @@ pub struct FindingsFile {
     pub base: String,
     /// The commit every finding was checked against: the map's head.
     pub head: String,
-    /// Who wrote the findings, such as `Code review` or `OpenCodeReview (delegate)`.
+    /// Who wrote the findings, such as `code-review-and-quality` or `Semgrep`.
     pub source: String,
     /// Most severe first; on a stop before outside the change.
     pub findings: Vec<Finding>,
@@ -720,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_comments_are_placed_on_nodes_outside_or_rejected() {
+    fn review_comments_are_placed_on_nodes_outside_or_rejected() {
         let review = json!({
             "status": "success",
             "comments": [

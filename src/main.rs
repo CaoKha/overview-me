@@ -106,8 +106,7 @@ enum Command {
     /// each on the node whose sites hold it, and write <store>/<head>.findings.json.
     Findings {
         map: PathBuf,
-        /// The review: review JSON (`comments`, as written by the agent or OpenCodeReview) or a
-        /// SARIF file.
+        /// The review: review JSON (`comments`, as pr-overview writes it) or a SARIF file.
         review: PathBuf,
         /// The commit the review read, when the file does not name it; must be the map's head.
         #[arg(long)]

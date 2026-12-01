@@ -906,7 +906,7 @@ mod tests {
             version: 1,
             base: BASE.into(),
             head: HEAD.into(),
-            source: "OpenCodeReview".into(),
+            source: "code-review-and-quality".into(),
             findings: vec![
                 finding(
                     "F1",
@@ -945,7 +945,7 @@ mod tests {
             md,
             format!(
                 "## Findings\n\
-                 OpenCodeReview at 89abcdef01 · 3 findings · 1 critical or high · 2 on 1 stop · 1 outside this change · 1 rejected\n\n\
+                 code-review-and-quality at 89abcdef01 · 3 findings · 1 critical or high · 2 on 1 stop · 1 outside this change · 1 rejected\n\n\
                  ### On the stops\n\
                  - **High** bug · N2 · `src/services/d.ts:5-6` — Negative fee. More detail.\n\
                  - **Low** bug · N2 · `src/services/d.ts:6-7` — See `x.ts:999` &lt;b&gt;now&lt;/b&gt; — N99\n\n\
