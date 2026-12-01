@@ -231,16 +231,6 @@ pub(super) fn generate(input: &Input) -> Skeleton {
     .iter()
     .map(|s| (*s).to_owned())
     .collect();
-    for (p, list) in labels.iter().enumerate() {
-        used.insert(format!("{}_undo", names[p]));
-        used.insert(format!("{}_fail", names[p]));
-        for label in list
-            .iter()
-            .filter(|l| !matches!(l.kind, LabelKind::Statement(_)))
-        {
-            used.insert(label.name.clone());
-        }
-    }
     let derived = |name: &str| {
         [
             name.to_owned(),
@@ -251,6 +241,17 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             format!("Timeout_{name}"),
         ]
     };
+    for (p, list) in labels.iter().enumerate() {
+        used.insert(format!("{}_undo", names[p]));
+        used.insert(format!("{}_fail", names[p]));
+        for label in list
+            .iter()
+            .filter(|l| !matches!(l.kind, LabelKind::Statement(_)))
+        {
+            // A begin or commit has an effect and a timeout too: reserve all of its names.
+            used.extend(derived(&label.name));
+        }
+    }
     for list in &mut labels {
         for label in list
             .iter_mut()

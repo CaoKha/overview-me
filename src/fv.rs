@@ -453,16 +453,12 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
         group.module = format!("G{}", i + 1);
         // Two roots with the same name (`run` in two files) get distinct names in plans and specs,
         // never one another root already has (`run_2`).
-        let origin: BTreeMap<(String, usize), String> = group
+        // Each process's own file and function, taken before any alias, in pool order.
+        let origins: Vec<String> = group
             .processes
             .iter()
             .chain(&group.omitted)
-            .map(|p| {
-                (
-                    (p.source.cite.path.clone(), p.source.cite.line),
-                    format!("{}::{}", p.source.cite.path, p.source.cite.symbol),
-                )
-            })
+            .map(|p| format!("{}::{}", p.source.cite.path, p.source.cite.symbol))
             .collect();
         let mut taken: BTreeSet<String> = group
             .processes
@@ -492,12 +488,10 @@ fn build(git: &Git, rules: &Rules, base: &str, head: &str, plans: &[Plan]) -> Re
             .collect();
         group.candidates = pool
             .iter()
-            .map(|p| Candidate {
+            .zip(origins)
+            .map(|(p, origin)| Candidate {
                 root: root_of(p),
-                origin: origin
-                    .get(&(p.source.cite.path.clone(), p.source.cite.line))
-                    .cloned()
-                    .unwrap_or_default(),
+                origin,
                 cite: p.source.cite.clone(),
                 statements: p
                     .steps
@@ -1184,25 +1178,42 @@ fn extract(
             let pg = matches
                 .get(&group.id)
                 .and_then(|id| prev_groups.iter().find(|g| &g.id == id));
-            let mut fills = carried(git, prev, facts, pg, group)?;
-            for action in &group.actions {
-                let changed = std::iter::once((&action.cite.path, action.cite.line, action.end))
-                    .chain(action.parts.iter().map(|(p, a, b)| (p, *a, *b)))
-                    .any(|(path, a, b)| (a..=b).any(|l| changes.changed(path, l)));
-                if let Some(body) = fills.get_mut(&action.name)
-                    && changed
-                    && skeleton::filled(body)
-                {
-                    body.insert_str(
-                        0,
-                        &format!(
-                            "  {} {}:{} changed since {prev}\n",
-                            skeleton::STALE,
-                            action.cite.path,
-                            action.cite.line
-                        ),
+            let mut fills = BTreeMap::new();
+            if let Some(pg) = pg {
+                let (old, old_actions, old_roots) = previous_spec(git, prev, facts, pg)?;
+                let carried = carry_fills(
+                    old,
+                    &old_actions,
+                    &old_roots,
+                    &root_map(pg, group),
+                    group,
+                    changes,
+                );
+                for name in &carried.stale {
+                    if let Some(body) = carried.fills.get(name).filter(|b| skeleton::filled(b)) {
+                        let mut body = body.clone();
+                        body.insert_str(
+                            0,
+                            &format!(
+                                "  {} its code or statements changed since {prev}\n",
+                                skeleton::STALE
+                            ),
+                        );
+                        fills.insert(name.clone(), body);
+                        stale_total += 1;
+                    }
+                }
+                for (k, v) in carried.fills {
+                    fills.entry(k).or_insert(v);
+                }
+                if !carried.lost.is_empty() {
+                    println!(
+                        "{}: fills with no place in the new spec (in {}'s {}): {}",
+                        group.spec(),
+                        &prev[..10.min(prev.len())],
+                        pg.id,
+                        carried.lost.join(", ")
                     );
-                    stale_total += 1;
                 }
             }
             skeleton::fill(&group.skeleton, &fills)
@@ -1497,49 +1508,162 @@ fn remap_plan(plan: &Plan, prev: &PrevGroup, group: &Group) -> Option<Plan> {
     Some(plan)
 }
 
-fn carried(
+/// An action as an earlier spec had it: its name, its first statement, and every range it cites.
+struct OldAction {
+    name: String,
+    /// begin, step or commit: a transaction's begin and commit cite the same line.
+    kind: String,
+    path: String,
+    line: usize,
+    ranges: Vec<(String, usize, usize)>,
+}
+
+/// The fills an earlier spec carries onto `group`.
+struct Carried {
+    fills: BTreeMap<String, String>,
+    /// New actions whose fill came over but whose code or statements changed: review them.
+    stale: BTreeSet<String>,
+    /// Old fills with no place in the new spec.
+    lost: Vec<String>,
+}
+
+/// An action's kind as facts.json writes it.
+fn kind_of(a: &skeleton::Action) -> String {
+    serde_json::to_value(a.kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Carries fills from an earlier spec onto `group`. An action's fill follows the code it cites:
+/// its first statement, followed through the edits, finds the new action that starts there,
+/// whatever either is called. It is stale when that code changed or the step now holds other
+/// statements. A process region (`run_undo`) follows its process through `roots` and is lost
+/// with it; the other regions keep their names.
+fn carry_fills(
+    old: BTreeMap<String, String>,
+    old_actions: &[OldAction],
+    old_roots: &BTreeSet<String>,
+    roots: &BTreeMap<String, String>,
+    group: &Group,
+    changes: &crate::facts::HeadChanges,
+) -> Carried {
+    let carry = |path: &str, line: usize| {
+        let (mut p, mut l) = (path.to_owned(), line);
+        (!changes.carry(&mut p, &mut l)).then_some((p, l))
+    };
+    let mut out = Carried {
+        fills: BTreeMap::new(),
+        stale: BTreeSet::new(),
+        lost: Vec::new(),
+    };
+    for (id, body) in old {
+        if let Some(oa) = old_actions.iter().find(|a| a.name == id) {
+            // Its first statement, followed through the edits; when that very line changed, the
+            // action of the same name, which must then be reviewed.
+            let here = carry(&oa.path, oa.line);
+            let by_line = here.as_ref().and_then(|(p, l)| {
+                group
+                    .actions
+                    .iter()
+                    .find(|a| &a.cite.path == p && a.cite.line == *l && kind_of(a) == oa.kind)
+            });
+            let Some(action) = by_line.or_else(|| group.actions.iter().find(|a| a.name == id))
+            else {
+                out.lost.push(id);
+                continue;
+            };
+            if by_line.is_none() {
+                out.stale.insert(action.name.clone());
+            }
+            let now: BTreeSet<(String, usize)> =
+                std::iter::once((action.cite.path.clone(), action.cite.line))
+                    .chain(action.parts.iter().map(|(p, a, _)| (p.clone(), *a)))
+                    .collect();
+            let then: BTreeSet<Option<(String, usize)>> =
+                oa.ranges.iter().map(|(p, a, _)| carry(p, *a)).collect();
+            let changed = std::iter::once((&action.cite.path, action.cite.line, action.end))
+                .chain(action.parts.iter().map(|(p, a, b)| (p, *a, *b)))
+                .any(|(path, a, b)| (a..=b).any(|l| changes.changed(path, l)));
+            let members = then.len() == now.len()
+                && then
+                    .iter()
+                    .all(|t| t.as_ref().is_some_and(|t| now.contains(t)));
+            if changed || !members {
+                out.stale.insert(action.name.clone());
+            }
+            out.fills.insert(action.name.clone(), body);
+        } else if let Some(owner) = old_roots
+            .iter()
+            .filter(|r| id.starts_with(&format!("{r}_")))
+            .max_by_key(|r| r.len())
+        {
+            match roots.get(owner) {
+                Some(new) => {
+                    out.fills
+                        .insert(format!("{new}{}", &id[owner.len()..]), body);
+                }
+                None => out.lost.push(id),
+            }
+        } else {
+            out.fills.insert(id, body);
+        }
+    }
+    out
+}
+
+/// The previous head's fills, actions and process names for one group.
+type PreviousSpec = (BTreeMap<String, String>, Vec<OldAction>, BTreeSet<String>);
+
+/// The previous head's fills, actions and process names for `prev_group`.
+fn previous_spec(
     git: &Git,
     prev: &str,
     facts: &serde_json::Value,
-    prev_group: Option<&PrevGroup>,
-    group: &Group,
-) -> Result<BTreeMap<String, String>> {
-    let best = prev_group.and_then(|pg| {
-        facts["groups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|g| g["id"].as_str() == Some(pg.id.as_str()))
-    });
-    let (Some(best), Some(pg)) = (best, prev_group) else {
-        return Ok(BTreeMap::new());
+    prev_group: &PrevGroup,
+) -> Result<PreviousSpec> {
+    let Some(best) = facts["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|g| g["id"].as_str() == Some(prev_group.id.as_str()))
+    else {
+        return Ok(Default::default());
     };
-    let roots = root_map(pg, group);
     let spec = format!(
         "{}/{}.tla",
         best["id"].as_str().unwrap_or_default(),
         best["module"].as_str().unwrap_or_default()
     );
     let text = fs::read_to_string(fv_dir(git, prev)?.join(spec)).unwrap_or_default();
-    let (_, fills) = skeleton::regions(&text);
-    // Region names start with their process's name: follow a renamed process (the longest old
-    // name that fits, so `run_2` is not read as `run`).
-    let mut fills: BTreeMap<String, String> = fills
+    let text_of = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+    let num = |v: &serde_json::Value| v.as_u64().unwrap_or_default() as usize;
+    let actions = best["actions"]
+        .as_array()
         .into_iter()
-        .map(|(id, body)| {
-            let renamed = roots
-                .iter()
-                .filter(|(old, _)| id.starts_with(&format!("{old}_")))
-                .max_by_key(|(old, _)| old.len())
-                .map(|(old, new)| format!("{new}{}", &id[old.len()..]));
-            (renamed.unwrap_or(id), body)
+        .flatten()
+        .map(|a| {
+            let (path, line) = (text_of(&a["path"]), num(&a["line"]));
+            let ranges = std::iter::once((path.clone(), line, num(&a["end"])))
+                .chain(
+                    a["parts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|p| (text_of(&p[0]), num(&p[1]), num(&p[2]))),
+                )
+                .collect();
+            OldAction {
+                name: text_of(&a["name"]),
+                kind: text_of(&a["kind"]),
+                path,
+                line,
+                ranges,
+            }
         })
         .collect();
-    // Actions that no longer exist lose their fills; every other region carries over.
-    fills.retain(|id, _| {
-        !id.contains('_') || group.actions.iter().any(|a| &a.name == id) || id.ends_with("_undo")
-    });
-    Ok(fills)
+    let roots = prev_group.candidates.iter().map(|c| c.0.clone()).collect();
+    Ok((skeleton::regions(&text).1, actions, roots))
 }
 
 fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec<String>> {
