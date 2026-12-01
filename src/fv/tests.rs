@@ -276,6 +276,7 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
             &rules,
             Command::Check {
                 map: map_path.clone(),
+                groups: Vec::new(),
             },
         )
         .expect("check")
@@ -308,7 +309,8 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
             &rules,
             Command::Render {
                 map: map_path.clone(),
-                fresh: false
+                fresh: false,
+                groups: Vec::new(),
             }
         )
         .expect("render")
@@ -375,6 +377,7 @@ fn end_to_end_finds_the_cutoff_race_and_reuses_results() {
             Command::Render {
                 map: map_path.clone(),
                 fresh: true,
+                groups: Vec::new(),
             },
         )
         .map(|_| fs::read_to_string(root.join("report.md")).expect("report"))
@@ -541,5 +544,48 @@ fn an_unnamed_liveness_violation_belongs_to_the_configs_property() {
     assert!(
         verdict.valid_for(&config),
         "everystate names no property for a liveness violation"
+    );
+}
+
+#[test]
+fn checking_one_group_keeps_the_others_results() {
+    if !checker_present() {
+        return;
+    }
+    let (repo, base, head) = fixture("fv-group");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    extract(&git, &rules, &base, &head, None, false, &[]).expect("extract");
+    let root = spec_path(&repo, &head);
+    let spec = root.join("g1/G1.tla");
+    let filled = skeleton::fill(&fs::read_to_string(&spec).expect("spec"), &fills());
+    fs::write(&spec, filled).expect("fill");
+    let map = root.join("fv-map.json");
+    let check = |groups: Vec<String>| {
+        run(
+            &git,
+            &rules,
+            Command::Check {
+                map: map.clone(),
+                groups,
+            },
+        )
+    };
+    assert!(check(Vec::new()).expect("check"));
+    // Another group's recorded result stays when only g1 is checked.
+    let file = root.join("results.json");
+    let mut results: serde_json::Value = read_json(&file).expect("results");
+    let kept = results["g1/G1.SettledAtMostOnce.cfg"].clone();
+    results["g9/G9.Other.cfg"] = kept;
+    fs::write(&file, results.to_string()).expect("results");
+    assert!(check(vec!["g1".into()]).expect("check g1"));
+    let after: serde_json::Value = read_json(&file).expect("results");
+    assert!(
+        after.get("g9/G9.Other.cfg").is_some(),
+        "the other group's result is kept"
+    );
+    assert!(
+        check(vec!["g7".into()]).is_err(),
+        "an unknown group is an error"
     );
 }

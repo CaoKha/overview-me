@@ -45,13 +45,21 @@ pub enum Command {
     /// Check that the specs keep their skeleton, every region is filled and citations hold.
     Validate { map: PathBuf },
     /// Check every configuration with everystate, reusing unchanged results.
-    Check { map: PathBuf },
+    Check {
+        map: PathBuf,
+        /// Check only this group (repeatable); the other groups keep their results.
+        #[arg(long = "group")]
+        groups: Vec<String>,
+    },
     /// Write the standalone report with prose slots.
     Render {
         map: PathBuf,
         /// Replace the report, discarding filled slots.
         #[arg(long)]
         fresh: bool,
+        /// Report only this group (repeatable), so an unfinished group does not block it.
+        #[arg(long = "group")]
+        groups: Vec<String>,
     },
 }
 
@@ -153,8 +161,21 @@ struct PlannedProcess {
 struct Assumption {
     text: String,
     cite: Cite,
+    /// The group it is about, such as `g1`; none for an assumption every group shares. A
+    /// group's assumption does not block or appear in a check or report of other groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     stale: bool,
+}
+
+impl Assumption {
+    /// Whether it concerns one of `groups`: a shared assumption concerns all of them.
+    fn applies_to(&self, groups: &[Group]) -> bool {
+        self.group
+            .as_ref()
+            .is_none_or(|id| groups.iter().any(|g| &g.id == id))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
@@ -899,10 +920,18 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&data).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// Writes JSON through a temporary file and a rename, so a reader never sees half a file and an
+/// interrupted write leaves the old one.
 fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(&serde_json::to_value(data)?)?;
     bytes.push(b'\n');
-    fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
 }
 
 fn shell_quote(path: &Path) -> String {
@@ -925,7 +954,7 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
             extract(git, rules, base, head, from.as_deref(), *fresh, groups)?;
             return Ok(true);
         }
-        Command::Validate { map } | Command::Check { map } | Command::Render { map, .. } => map,
+        Command::Validate { map } | Command::Check { map, .. } | Command::Render { map, .. } => map,
     };
     let map: FvMap = read_json(path)?;
     let root = path
@@ -939,10 +968,22 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
             && git.rev(&map.head)? == map.head,
         "FV map needs full base and head commit IDs"
     );
-    let groups = modelled(
+    let mut groups = modelled(
         build(git, rules, &map.base, &map.head, &map.plans)?,
         &map.also,
     );
+    // Checking or reporting chosen groups looks at those alone: another group still being
+    // filled must not block them.
+    let only: Vec<String> = match &command {
+        Command::Check { groups: only, .. } | Command::Render { groups: only, .. } => only.clone(),
+        _ => Vec::new(),
+    };
+    if !only.is_empty() {
+        for id in &only {
+            ensure!(groups.iter().any(|g| &g.id == id), "no modelled group {id}");
+        }
+        groups.retain(|g| only.contains(&g.id));
+    }
     let problems = validate(git, root, &groups, &map)?;
     if !problems.is_empty() {
         for problem in problems {
@@ -952,9 +993,19 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
     }
     match command {
         Command::Validate { .. } => println!("ok"),
-        Command::Check { .. } => return results::check(git, root, &configs(root, &groups)?),
+        Command::Check { .. } => {
+            return results::check(git, root, &configs(root, &groups)?, !only.is_empty());
+        }
         Command::Render { fresh, .. } => {
-            report::render(git, root, &groups, &configs(root, &groups)?, &map, fresh)?;
+            report::render(
+                git,
+                root,
+                &groups,
+                &configs(root, &groups)?,
+                &map,
+                fresh,
+                &only,
+            )?;
         }
         Command::Extract { .. } => unreachable!(),
     }
@@ -1087,6 +1138,9 @@ fn extract(
     {
         for mut a in old.assumptions {
             a.stale = changes.carry(&mut a.cite.path, &mut a.cite.line);
+            // Group ids are ranks of this head, not names: a carried assumption is shared until
+            // someone scopes it again.
+            a.group = None;
             map.assumptions.push(a);
         }
     }
@@ -1254,7 +1308,7 @@ fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec
             }
         }
     }
-    for a in &map.assumptions {
+    for a in map.assumptions.iter().filter(|a| a.applies_to(groups)) {
         if a.stale {
             problems.push(format!(
                 "assumption \"{}\" cites changed code; check it and clear `stale`",

@@ -38,7 +38,7 @@ jobs:
             macOS-ARM64) asset=darwin-arm64; sum=c006d0732ae9929e4253eaa4447bf23700da78c82ff3cf6ab8d6aca48a8b727f ;;
             *) echo "no pinned everystate for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
           esac
-          curl -fsSL -o "$RUNNER_TEMP/everystate.tgz" "https://github.com/mattzcarey/everystate/releases/download/v0.4.4/everystate-$asset.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$RUNNER_TEMP/everystate.tgz" "https://github.com/mattzcarey/everystate/releases/download/v0.4.4/everystate-$asset.tar.gz"
           echo "$sum  $RUNNER_TEMP/everystate.tgz" | shasum -a 256 -c
           mkdir -p "$RUNNER_TEMP/everystate"
           tar xzf "$RUNNER_TEMP/everystate.tgz" -C "$RUNNER_TEMP/everystate"

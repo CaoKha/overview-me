@@ -54,6 +54,13 @@
         "cite": {
           "$ref": "#/$defs/Cite"
         },
+        "group": {
+          "description": "The group it is about, such as `g1`; none for an assumption every group shares. A\ngroup's assumption does not block or appear in a check or report of other groups.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "stale": {
           "type": "boolean"
         },

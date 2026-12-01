@@ -295,7 +295,17 @@ pub(super) fn evaluate(dir: &Path, config: &Config) -> Result<(Verdict, f64)> {
     ))
 }
 
-pub(super) fn check(git: &Git, root: &Path, configs: &[Config]) -> Result<bool> {
+/// With `partial`, only some groups' configs are given: the others keep their recorded results.
+pub(super) fn check(git: &Git, root: &Path, configs: &[Config], partial: bool) -> Result<bool> {
+    // One check of a model at a time, from writing its configs to merging its results: two
+    // checks that share a group would otherwise share its config and output files. The lock is
+    // the operating system's, released when the process ends.
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join(".results.lock"))?;
+    lock.lock()?;
     let version = version()?;
     let file = root.join("results.json");
     let timing_file = root.join("timings.json");
@@ -356,8 +366,33 @@ pub(super) fn check(git: &Git, root: &Path, configs: &[Config]) -> Result<bool> 
         timings.insert(path.clone(), seconds);
         results.insert(path, Entry { key, verdict });
     }
+    // Keep the other groups' results from the latest files, replacing only this run's configs.
+    // Only a missing file is an empty cache; an unreadable one is an error.
+    if partial {
+        let given: std::collections::BTreeSet<String> = configs.iter().map(Config::key).collect();
+        let latest: Results = if file.exists() {
+            read_json(&file)?
+        } else {
+            Results::new()
+        };
+        let latest_timings: Timings = if timing_file.exists() {
+            read_json(&timing_file)?
+        } else {
+            Timings::new()
+        };
+        for (k, v) in latest.into_iter().filter(|(k, _)| !given.contains(k)) {
+            results.entry(k).or_insert(v);
+        }
+        for (k, v) in latest_timings
+            .into_iter()
+            .filter(|(k, _)| !given.contains(k))
+        {
+            timings.entry(k).or_insert(v);
+        }
+    }
     write_json(&timing_file, &timings)?;
     write_json(&file, &results)?;
+    drop(lock);
     println!("Wrote {}", file.display());
     for group in guards_ignored(configs, |c| results.get(&c.key()).map(|e| &e.verdict)) {
         println!(
