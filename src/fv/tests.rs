@@ -674,6 +674,17 @@ fn adopt_keeps_a_checked_group_in_the_repo() {
     assert_eq!(model["plan"]["group"], "charge-settlement");
     let tla = fs::read_to_string(dir.join("ChargeSettlement.tla")).expect("spec");
     assert!(tla.contains("MODULE ChargeSettlement"));
+    assert_eq!(model["base"], base.as_str());
+    assert_eq!(model["group"], "g1");
+    assert!(model["cites"].as_object().is_some_and(|c| !c.is_empty()));
+    assert!(
+        model["plan"]["processes"].to_string().contains("#update:"),
+        "steps are saved with stable ids"
+    );
+    // A passing promise cannot be accepted, and other files in the folder are left alone.
+    let err = adopt(true, &["SettledAtMostOnce=why"], &[]).expect_err("not violated");
+    assert!(err.to_string().contains("not violated"), "{err}");
+    fs::write(dir.join("Notes.tla"), "notes").expect("other file");
     // A second adopt replaces only with --update.
     assert!(adopt(false, &[], &[]).is_err());
     assert!(adopt(true, &[], &[]).expect("update keeps the accepted reason"));
@@ -701,5 +712,9 @@ fn adopt_keeps_a_checked_group_in_the_repo() {
     assert_eq!(
         model["retired"]["BalanceMatchesSettled"],
         "covered by the ledger model"
+    );
+    assert!(
+        dir.join("Notes.tla").exists(),
+        "adopt writes only its own files"
     );
 }

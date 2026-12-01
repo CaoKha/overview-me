@@ -154,6 +154,7 @@ and `<root>/references/fv-promises.md` for the promise kinds.
 10. **Offer to keep the models.** A kept model is rechecked on every later change. List the groups
     whose promises all have a verdict and ask which to keep, with a name for each
     (`referral-settlement`). For each one the user picks, run
-    `overview-me fv adopt <map> --group gN --name <name>`. A violated promise needs the user's
+    `overview-me --repo <the PR's worktree> fv adopt <map> --group gN --name <name>`, so the model
+    lands in the checkout of the PR you modelled. A violated promise needs the user's
     reason: pass `--accept <Promise>=<why>` only with it. Tell the user to commit `fv/<name>/` with
     the PR. Never adopt without the user's pick.

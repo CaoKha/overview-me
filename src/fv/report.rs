@@ -395,10 +395,7 @@ pub(super) fn render(
     // Each violation's trace id: a replay counts only for the trace it followed.
     let mut traces = std::collections::HashMap::new();
     for (g, p, result) in &findings {
-        // The loop target is part of a liveness counterexample.
-        let trace = serde_json::to_vec(&(&result.output.trace, result.output.loop_to))?;
-        let id = git.hash_object(&trace)?[..12].to_owned();
-        traces.insert((g.id.clone(), p.name.clone()), id);
+        traces.insert((g.id.clone(), p.name.clone()), trace_id(git, result)?);
     }
     let trace_of = |group: &str, promise: &str| traces.get(&(group.to_owned(), promise.to_owned()));
     let replay = |group: &str, promise: &str| {
@@ -851,6 +848,13 @@ pub(super) fn render(
     );
     println!("overview-me page {}", shell_quote(&report));
     Ok(())
+}
+
+/// A violation's trace id: a replay counts only for the trace it followed. The loop target is
+/// part of a liveness counterexample.
+pub(super) fn trace_id(git: &Git, result: &Verdict) -> Result<String> {
+    let trace = serde_json::to_vec(&(&result.output.trace, result.output.loop_to))?;
+    Ok(git.hash_object(&trace)?[..12].to_owned())
 }
 
 /// The result chip of a run that says nothing about the code.

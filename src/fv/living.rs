@@ -1,7 +1,7 @@
 //! Living models: a group's plan and filled spec kept in the repo under `fv/<name>/`, so its
 //! promises are checked again on every later change, not only on the PR that found them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -10,8 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Assumption, Config, ConfigKind, FvMap, Group, Plan, Replay, read_json, results, skeleton,
-    write_json,
+    Assumption, Config, ConfigKind, FvMap, Group, Plan, Replay, read_json, report, results,
+    skeleton,
 };
 use crate::git::Git;
 
@@ -24,14 +24,27 @@ pub(super) struct Model {
     pub generator: String,
     /// The everystate version that checked it.
     pub checker: String,
-    /// The commit the fills were last checked at: a fill whose cited code changed since is stale.
+    /// The commits the model was extracted from and checked at. A fill whose cited code changed
+    /// since `verifiedAt` is stale.
+    #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
+    pub base: String,
     #[serde(rename = "verifiedAt")]
     #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
     pub verified_at: String,
+    /// The group the model came from in that run, such as `g1`.
+    pub group: String,
+    /// Processes, steps (stable statement ids), drops and the generated promises.
     pub plan: Plan,
+    /// Promises the model wrote itself in the spec's `added` region.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    /// The code each action stands for, by action name, as `path:start-end`: what a later run
+    /// compares to find stale fills.
+    #[serde(default)]
+    pub cites: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub assumptions: Vec<Assumption>,
-    /// Violated promises the team accepts, with why. A check does not fail on them.
+    /// Promises violated at `verifiedAt` that the team accepts, with why.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accepted: BTreeMap<String, String>,
     /// Promises no longer checked, with why. A promise leaves a model only this way.
@@ -41,9 +54,25 @@ pub(super) struct Model {
     pub replays: Vec<Replay>,
 }
 
-/// A model name: lowercase words joined by dashes, such as `referral-settlement`.
+/// Modules a spec may extend: a model must not take one of their names.
+const STANDARD_MODULES: &[&str] = &[
+    "Bags",
+    "FiniteSets",
+    "Integers",
+    "Json",
+    "Naturals",
+    "Randomization",
+    "Reals",
+    "RealTime",
+    "Sequences",
+    "TLC",
+    "TLCExt",
+    "Toolbox",
+];
+
+/// A model name: lowercase words joined by dashes, starting with a letter.
 fn valid_name(name: &str) -> bool {
-    !name.is_empty()
+    name.starts_with(|c: char| c.is_ascii_lowercase())
         && name.split('-').all(|w| {
             !w.is_empty()
                 && w.bytes()
@@ -77,8 +106,14 @@ fn reasons(flag: &str, pairs: &[String]) -> Result<BTreeMap<String, String>> {
         .collect()
 }
 
+/// Writes `path` through a temporary file beside it, so a failed write leaves the old file.
+fn replace(path: &Path, contents: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, contents).with_context(|| format!("writing {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
 pub(super) struct Adopt<'a> {
-    pub group: &'a str,
     pub name: &'a str,
     pub update: bool,
     pub accept: &'a [String],
@@ -86,57 +121,78 @@ pub(super) struct Adopt<'a> {
 }
 
 /// Writes `fv/<name>/` in the repo from a checked group. Refuses a model with a promise that
-/// has no verdict, one whose guards-off runs show nothing, or a violation nobody accepted.
+/// has no verdict, one whose guards-off runs show nothing, a violation the real code did not
+/// reproduce, or a violation nobody accepted.
 pub(super) fn adopt(
     git: &Git,
     root: &Path,
-    groups: &[Group],
+    group: &Group,
     configs: &[Config],
     map: &FvMap,
     args: &Adopt<'_>,
 ) -> Result<PathBuf> {
     ensure!(
         valid_name(args.name),
-        "model name {:?}: use lowercase words joined by dashes, such as referral-settlement",
+        "model name {:?}: use lowercase words joined by dashes, starting with a letter, such as referral-settlement",
         args.name
     );
-    let group = groups
-        .iter()
-        .find(|g| g.id == args.group)
-        .with_context(|| format!("no modelled group {}", args.group))?;
+    let module = module_name(args.name);
+    let spec = fs::read_to_string(root.join(group.spec()))?;
+    let extends: Vec<&str> = spec
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("EXTENDS "))
+        .map(|list| list.split(',').map(str::trim).collect())
+        .unwrap_or_default();
+    ensure!(
+        !STANDARD_MODULES.contains(&module.as_str()) && !extends.contains(&module.as_str()),
+        "model name {}: its module {module} is a standard TLA+ module; pick another name",
+        args.name
+    );
     let plan = map
         .plans
         .iter()
         .find(|p| p.group == group.id)
         .with_context(|| format!("the map has no plan for {}", group.id))?;
-    let spec = fs::read_to_string(root.join(group.spec()))?;
-    let added = skeleton::added_promises(&skeleton::regions(&spec).1);
+    let added: Vec<String> = skeleton::added_promises(&skeleton::regions(&spec).1)
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
     let promises: Vec<String> = group
         .promises
         .iter()
-        .chain(&added)
         .map(|p| p.name.clone())
+        .chain(added.iter().cloned())
         .collect();
 
     // Every promise needs a verdict, and the guards must matter.
     let (checker, verdicts, _) = results::load(git, root, configs)?;
-    let own: Vec<&Config> = configs.iter().filter(|c| c.group == group.id).collect();
-    let mut violated = Vec::new();
-    for c in &own {
-        let v = &verdicts[&c.key()];
+    let mut violated = BTreeSet::new();
+    for c in configs {
         let ConfigKind::Main { promise } = &c.kind else {
             continue;
         };
+        let v = &verdicts[&c.key()];
         ensure!(
             v.valid_for(c),
             "{promise} in {} has no verdict: run fv check until every promise has one",
             group.id
         );
-        if v.exit != 0 {
-            violated.push(promise.clone());
+        if v.exit == 0 {
+            continue;
         }
+        // A violation the real code did not follow is a model error, as fv render reports it.
+        let trace = report::trace_id(git, v)?;
+        let refuted = map.replays.iter().any(|r| {
+            r.group == group.id && &r.promise == promise && r.trace == trace && !r.reproduced
+        });
+        ensure!(
+            !refuted,
+            "{promise} in {}: the real code did not follow its trace, so the model is wrong; fix its fills first",
+            group.id
+        );
+        violated.insert(promise.clone());
     }
-    if own
+    if configs
         .iter()
         .any(|c| matches!(c.kind, ConfigKind::Mutation { .. }))
     {
@@ -162,56 +218,111 @@ pub(super) fn adopt(
     } else {
         ensure!(
             !args.update,
-            "{} does not exist: adopt it without --update first",
+            "{} has no model.json: adopt it without --update first",
             dir.display()
         );
         None
     };
 
-    let mut accepted = old.as_ref().map(|m| m.accepted.clone()).unwrap_or_default();
-    accepted.extend(reasons("accept", args.accept)?);
-    let mut retired = old.as_ref().map(|m| m.retired.clone()).unwrap_or_default();
-    let retiring = reasons("retire", args.retire)?;
-    // A promise leaves only by being retired, with a reason.
-    if let Some(old) = &old {
-        for gone in old.plan.promises.iter().filter(|p| !promises.contains(p)) {
-            if !retiring.contains_key(gone) && !retired.contains_key(gone) {
-                bail!("{gone} is no longer in the model: pass --retire {gone}=<why> to drop it");
-            }
-        }
-    }
-    for promise in retiring.keys() {
+    // Acceptances hold only for promises violated now: a fixed promise loses its waiver.
+    let accepting = reasons("accept", args.accept)?;
+    for promise in accepting.keys() {
         ensure!(
-            !promises.contains(promise),
-            "--retire {promise}: it is still in the plan; remove it from the plan's promises first"
+            violated.contains(promise),
+            "--accept {promise}: it is not violated in {}",
+            group.id
         );
     }
-    retired.extend(retiring);
-    accepted.retain(|p, _| promises.contains(p));
-    let unaccepted: Vec<&String> = violated
+    let mut accepted: BTreeMap<String, String> =
+        old.as_ref().map(|m| m.accepted.clone()).unwrap_or_default();
+    accepted.extend(accepting);
+    accepted.retain(|p, _| violated.contains(p));
+    let unaccepted: Vec<&str> = violated
         .iter()
         .filter(|p| !accepted.contains_key(*p))
+        .map(String::as_str)
         .collect();
     if !unaccepted.is_empty() {
         bail!(
             "violated, not accepted: {}. Fix the code, or pass --accept <promise>=<why> for each one the team accepts",
-            unaccepted
-                .iter()
-                .map(|p| p.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+            unaccepted.join(", ")
         );
     }
 
+    // A promise leaves only by being retired in the update that removes it.
+    let retiring = reasons("retire", args.retire)?;
+    let before: BTreeSet<String> = old
+        .as_ref()
+        .map(|m| m.plan.promises.iter().chain(&m.added).cloned().collect())
+        .unwrap_or_default();
+    for promise in retiring.keys() {
+        ensure!(
+            before.contains(promise) && !promises.contains(promise),
+            "--retire {promise}: retire only a promise this update removes from the model"
+        );
+    }
+    for gone in before.iter().filter(|p| !promises.contains(p)) {
+        ensure!(
+            retiring.contains_key(gone),
+            "{gone} is no longer in the model: pass --retire {gone}=<why> to drop it"
+        );
+    }
+    let mut retired = old.as_ref().map(|m| m.retired.clone()).unwrap_or_default();
+    retired.extend(retiring);
+    // A promise that comes back is checked again.
+    retired.retain(|p, _| !promises.contains(p));
+
+    // Saved with stable statement ids, whatever form the map used.
     let mut plan = plan.clone();
+    let stable: BTreeMap<String, String> = group
+        .candidates
+        .iter()
+        .flat_map(|c| {
+            c.statements
+                .iter()
+                .enumerate()
+                .map(move |(k, s)| (format!("{}#{}", c.root, k + 1), s.id.clone()))
+        })
+        .collect();
+    let normal = |id: &String| stable.get(id).cloned().unwrap_or_else(|| id.clone());
+    for p in &mut plan.processes {
+        for step in &mut p.steps {
+            *step = step.iter().map(normal).collect();
+        }
+        p.dropped = p
+            .dropped
+            .iter()
+            .map(|(id, why)| (normal(id), why.clone()))
+            .collect();
+    }
     plan.group = args.name.to_owned();
-    plan.promises = promises;
+    let cites = group
+        .actions
+        .iter()
+        .map(|a| {
+            let range = |path: &str, from: usize, to: usize| {
+                if to > from {
+                    format!("{path}:{from}-{to}")
+                } else {
+                    format!("{path}:{from}")
+                }
+            };
+            let all = std::iter::once(range(&a.cite.path, a.cite.line, a.end))
+                .chain(a.parts.iter().map(|(p, f, t)| range(p, *f, *t)))
+                .collect();
+            (a.name.clone(), all)
+        })
+        .collect();
     let model = Model {
         name: args.name.to_owned(),
         generator: env!("CARGO_PKG_VERSION").to_owned(),
         checker: checker.trim().to_owned(),
+        base: map.base.clone(),
         verified_at: map.head.clone(),
+        group: group.id.clone(),
         plan,
+        added,
+        cites,
         assumptions: map.assumptions.clone(),
         accepted,
         retired,
@@ -219,24 +330,24 @@ pub(super) fn adopt(
             .replays
             .iter()
             .filter(|r| r.group == group.id)
-            .cloned()
+            .map(|r| Replay {
+                group: args.name.to_owned(),
+                ..r.clone()
+            })
             .collect(),
     };
     fs::create_dir_all(&dir)?;
-    // The spec under the model's own module name; its stale specs go.
-    let module = module_name(args.name);
-    for entry in fs::read_dir(&dir)?.flatten() {
-        if entry.path().extension().is_some_and(|e| e == "tla") {
-            fs::remove_file(entry.path())?;
-        }
-    }
+    // Only the model's own files are written; anything else in the folder is left alone.
     let spec = spec.replacen(
         &format!("MODULE {}", group.module),
         &format!("MODULE {module}"),
         1,
     );
-    fs::write(dir.join(format!("{module}.tla")), spec)?;
-    write_json(&model_path, &model)?;
+    replace(&dir.join(format!("{module}.tla")), spec.as_bytes())?;
+    replace(
+        &model_path,
+        (serde_json::to_string_pretty(&model)? + "\n").as_bytes(),
+    )?;
     Ok(dir)
 }
 
@@ -246,7 +357,7 @@ mod tests {
     fn names_are_kebab_case_and_modules_pascal_case() {
         assert!(super::valid_name("referral-settlement"));
         assert!(super::valid_name("job2"));
-        for bad in ["", "Referral", "a--b", "-a", "a_b", "a b"] {
+        for bad in ["", "Referral", "a--b", "-a", "a_b", "a b", "2fa"] {
             assert!(!super::valid_name(bad), "{bad}");
         }
         assert_eq!(

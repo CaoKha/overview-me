@@ -5,9 +5,16 @@
   "type": "object",
   "properties": {
     "accepted": {
-      "description": "Violated promises the team accepts, with why. A check does not fail on them.",
+      "description": "Promises violated at `verifiedAt` that the team accepts, with why.",
       "type": "object",
       "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "added": {
+      "description": "Promises the model wrote itself in the spec's `added` region.",
+      "type": "array",
+      "items": {
         "type": "string"
       }
     },
@@ -18,18 +25,39 @@
         "$ref": "#/$defs/Assumption"
       }
     },
+    "base": {
+      "description": "The commits the model was extracted from and checked at. A fill whose cited code changed\nsince `verifiedAt` is stale.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
     "checker": {
       "description": "The everystate version that checked it.",
       "type": "string"
     },
+    "cites": {
+      "description": "The code each action stands for, by action name, as `path:start-end`: what a later run\ncompares to find stale fills.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "default": {}
+    },
     "generator": {
       "description": "The overview-me version that generated the skeleton.",
+      "type": "string"
+    },
+    "group": {
+      "description": "The group the model came from in that run, such as `g1`.",
       "type": "string"
     },
     "name": {
       "type": "string"
     },
     "plan": {
+      "description": "Processes, steps (stable statement ids), drops and the generated promises.",
       "$ref": "#/$defs/Plan"
     },
     "replays": {
@@ -46,7 +74,6 @@
       }
     },
     "verifiedAt": {
-      "description": "The commit the fills were last checked at: a fill whose cited code changed since is stale.",
       "type": "string",
       "pattern": "^[0-9a-f]{40}$"
     }
@@ -56,7 +83,9 @@
     "name",
     "generator",
     "checker",
+    "base",
     "verifiedAt",
+    "group",
     "plan"
   ],
   "$defs": {

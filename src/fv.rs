@@ -1057,10 +1057,15 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
             && git.rev(&map.head)? == map.head,
         "FV map needs full base and head commit IDs"
     );
-    let groups = modelled(
+    let mut groups = modelled(
         build(git, rules, &map.base, &map.head, &map.plans)?,
         &map.also,
     );
+    // Adopting one group checks that group alone: another unfinished group must not block it.
+    if let Command::Adopt { group, .. } = &command {
+        groups.retain(|g| &g.id == group);
+        ensure!(!groups.is_empty(), "no modelled group {group}");
+    }
     let problems = validate(git, root, &groups, &map)?;
     if !problems.is_empty() {
         for problem in problems {
@@ -1075,7 +1080,6 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
             report::render(git, root, &groups, &configs(root, &groups)?, &map, *fresh)?;
         }
         Command::Adopt {
-            group,
             name,
             update,
             accept,
@@ -1085,11 +1089,10 @@ pub fn run(git: &Git, rules: &Rules, command: Command) -> Result<bool> {
             let dir = living::adopt(
                 git,
                 root,
-                &groups,
+                &groups[0],
                 &configs(root, &groups)?,
                 &map,
                 &living::Adopt {
-                    group,
                     name,
                     update: *update,
                     accept,
