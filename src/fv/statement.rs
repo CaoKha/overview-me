@@ -86,10 +86,12 @@ pub(super) struct Step {
     /// A scoped transaction helper that joined `transaction` (its lock timeout applies).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
-    /// In a planned process: which occurrence of its operation on its table the step's first
-    /// statement is (`root#update:charges#2` is 2), so its label survives code added elsewhere.
+    /// In a planned process: the step's statements by operation, table and occurrence, in
+    /// order (`updatecharges_updatewallets__2`). Its label is built from it, so a fill stays
+    /// with its statements when code is added elsewhere, and a step whose statements change
+    /// gets a new label instead of an old fill.
     #[serde(skip)]
-    pub occurrence: usize,
+    pub key: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -553,7 +555,7 @@ impl ProcessOrder<'_> {
                             statement: *statement,
                             transaction,
                             scope,
-                            occurrence: 0,
+                            key: String::new(),
                         });
                     }
                     Event::Call(callee, transaction) => {

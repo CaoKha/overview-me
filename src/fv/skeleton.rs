@@ -176,25 +176,14 @@ pub(super) fn generate(input: &Input) -> Skeleton {
             open = tx;
             let s = &input.statements[step.statement];
             list.push(Label {
-                // Named by what the first statement does, not its position, so a fill keeps its
-                // statement when code is added elsewhere: `job_updatecharges`, then
-                // `job_updatecharges_2` for the next update of charges. A step that merges
-                // statements names its size, so a fill written for another grouping is not
-                // carried onto it.
-                name: format!(
-                    "{}_{}{}{}{}",
-                    names[p],
-                    s.operation,
-                    ident(&s.table),
-                    match step.occurrence {
-                        0 | 1 => String::new(),
-                        n => format!("_{n}"),
-                    },
-                    match s.parts.len() {
-                        0 => String::new(),
-                        n => format!("_and{n}"),
-                    }
-                ),
+                // Named by the step's statements, not their positions, so a fill keeps its
+                // statements when code is added elsewhere, and a step whose statements change
+                // gets a new name instead of an old fill.
+                name: if step.key.is_empty() {
+                    format!("{}_{}{}", names[p], s.operation, ident(&s.table))
+                } else {
+                    format!("{}_{}", names[p], step.key)
+                },
                 kind: LabelKind::Statement(step.statement),
                 tx,
                 scoped_timeout: step.scope.as_deref().is_some_and(|id| {
@@ -213,6 +202,16 @@ pub(super) fn generate(input: &Input) -> Skeleton {
                 tx: open,
                 scoped_timeout: false,
             });
+        }
+        // Names are TLA+ definitions and fill keys: never two alike, whatever the tables are called.
+        let mut seen = BTreeSet::new();
+        for label in &mut list {
+            let mut n = 1;
+            let base = label.name.clone();
+            while !seen.insert(label.name.clone()) {
+                n += 1;
+                label.name = format!("{base}_x{n}");
+            }
         }
         labels.push(list);
     }

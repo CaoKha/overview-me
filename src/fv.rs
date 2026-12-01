@@ -862,12 +862,24 @@ fn apply_plan(
                     statement: merged.len() - 1,
                     transaction: first.transaction.clone(),
                     scope: ks.iter().find_map(|&k| p.steps[k].scope.clone()),
-                    occurrence: {
+                    key: {
                         let key = |k: usize| {
                             let st = &statements[p.steps[k].statement];
                             (st.operation.to_lowercase(), st.table.clone())
                         };
-                        (0..=ks[0]).filter(|&k| key(k) == key(ks[0])).count()
+                        ks.iter()
+                            .map(|&k| {
+                                let (op, table) = key(k);
+                                let n = (0..=k).filter(|&j| key(j) == key(k)).count();
+                                let table = skeleton::ident(&table);
+                                if n > 1 {
+                                    format!("{op}{table}__{n}")
+                                } else {
+                                    format!("{op}{table}")
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("_")
                     },
                 }
             })
@@ -1031,29 +1043,40 @@ fn extract(
     } else {
         None
     };
-    // A new push keeps the plans of the previous head: each goes to the group that now holds
-    // its processes, and is checked again against the new code.
-    let carried_plans: Vec<Plan> = match (&old, from) {
-        (None, Some(prev)) => {
-            let prev_map = fv_dir(git, &git.rev(prev)?)?.join("fv-map.json");
-            let prev_plans = read_json::<FvMap>(&prev_map)
-                .map(|m| m.plans)
-                .unwrap_or_default();
-            let fresh = build(git, rules, &base, &head, &[])?;
-            prev_plans
-                .into_iter()
-                .filter_map(|mut plan| {
-                    let group = fresh.iter().find(|g| {
-                        plan.processes
-                            .iter()
-                            .all(|p| g.candidates.iter().any(|c| c.root == p.root))
-                    })?;
-                    plan.group = group.id.clone();
-                    Some(plan)
-                })
-                .collect()
+    // A new push keeps the previous head's plans and extra groups. Old and new groups are matched
+    // once, by their processes, for plans, extra groups and fills alike.
+    let previous = from
+        .map(|prev| -> Result<_> {
+            let prev = git.rev(prev)?;
+            let changes = crate::facts::changed_head_lines(git, &prev, &head)?;
+            let facts: serde_json::Value = read_json(&fv_dir(git, &prev)?.join("facts.json"))?;
+            let prev_map = read_json::<FvMap>(&fv_dir(git, &prev)?.join("fv-map.json")).ok();
+            let matches = match_previous(&facts, &build(git, rules, &base, &head, &[])?);
+            Ok((prev, changes, facts, prev_map, matches))
+        })
+        .transpose()?;
+    let (carried_plans, carried_also): (Vec<Plan>, Vec<String>) = match (&old, &previous) {
+        (None, Some((_, _, _, Some(prev_map), matches))) => {
+            let new_of = |prev_id: &str| {
+                matches
+                    .iter()
+                    .find(|(_, p)| p.as_str() == prev_id)
+                    .map(|(n, _)| n.clone())
+            };
+            (
+                prev_map
+                    .plans
+                    .iter()
+                    .filter_map(|plan| {
+                        let mut plan = plan.clone();
+                        plan.group = new_of(&plan.group)?;
+                        Some(plan)
+                    })
+                    .collect(),
+                prev_map.also.iter().filter_map(|id| new_of(id)).collect(),
+            )
         }
-        _ => Vec::new(),
+        _ => (Vec::new(), Vec::new()),
     };
     let candidates = build(
         git,
@@ -1089,6 +1112,7 @@ fn extract(
         replays: Vec::new(),
     });
     map.also.extend(add.iter().cloned());
+    map.also.extend(carried_also);
     map.also.sort_unstable();
     map.also.dedup();
     let rest: Vec<(String, usize, String)> = candidates
@@ -1112,20 +1136,12 @@ fn extract(
     map.plans = groups.iter().map(|g| g.plan.clone()).collect();
 
     // Fills carried from a previous head: by group file overlap, then by region id.
-    let previous = from
-        .map(|prev| -> Result<_> {
-            let prev = git.rev(prev)?;
-            let changes = crate::facts::changed_head_lines(git, &prev, &head)?;
-            let facts: serde_json::Value = read_json(&fv_dir(git, &prev)?.join("facts.json"))?;
-            Ok((prev, changes, facts))
-        })
-        .transpose()?;
     let mut stale_total = 0;
     for group in &groups {
         let path = dir.join(group.spec());
         fs::create_dir_all(path.parent().context("spec has no folder")?)?;
-        let text = if let Some((prev, changes, facts)) = &previous {
-            let mut fills = carried(git, prev, facts, group)?;
+        let text = if let Some((prev, changes, facts, _, matches)) = &previous {
+            let mut fills = carried(git, prev, facts, matches.get(&group.id), group)?;
             for action in &group.actions {
                 let changed = std::iter::once((&action.cite.path, action.cite.line, action.end))
                     .chain(action.parts.iter().map(|(p, a, b)| (p, *a, *b)))
@@ -1148,15 +1164,37 @@ fn extract(
             }
             skeleton::fill(&group.skeleton, &fills)
         } else if !fresh && path.exists() {
-            // Regenerate from the (possibly edited) plan and keep the fills by region id.
-            let (_, fills) = skeleton::regions(&fs::read_to_string(&path)?);
+            // Regenerate from the (possibly edited) plan and keep the fills by region id. Fills
+            // whose region is gone (a changed plan, or a spec from before stable names) are kept
+            // in a backup, never silently dropped.
+            let before = fs::read_to_string(&path)?;
+            let (_, fills) = skeleton::regions(&before);
+            let (_, regions) = skeleton::regions(&group.skeleton);
+            let lost: Vec<&String> = fills
+                .iter()
+                .filter(|(id, body)| !regions.contains_key(*id) && skeleton::filled(body))
+                .map(|(id, _)| id)
+                .collect();
+            if !lost.is_empty() {
+                let backup = path.with_extension("tla.bak");
+                fs::write(&backup, &before)?;
+                println!(
+                    "{}: regions {} are gone; their fills are in {}: move them by hand",
+                    group.spec(),
+                    lost.iter()
+                        .map(|id| id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    backup.display()
+                );
+            }
             skeleton::fill(&group.skeleton, &fills)
         } else {
             group.skeleton.clone()
         };
         fs::write(&path, text)?;
     }
-    if let Some((prev, changes, _)) = &previous
+    if let Some((prev, changes, ..)) = &previous
         && map.assumptions.is_empty()
         && let Ok(old) = read_json::<FvMap>(&fv_dir(git, prev)?.join("fv-map.json"))
     {
@@ -1234,32 +1272,69 @@ fn extract(
 }
 
 /// Fills of the previous head's group that shares the most files with `group`.
+/// Each new group's group at the previous head: the one with the same processes (file and
+/// function), else the one sharing the most when no other shares as many. A group with no
+/// clear match starts afresh, rather than taking another group's plan and fills.
+fn match_previous(facts: &serde_json::Value, groups: &[Group]) -> BTreeMap<String, String> {
+    let prev: Vec<(String, BTreeSet<(String, String)>)> = facts["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|g| {
+            let procs = g["processes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| {
+                    (
+                        p["path"].as_str().unwrap_or_default().to_owned(),
+                        p["symbol"].as_str().unwrap_or_default().to_owned(),
+                    )
+                })
+                .collect();
+            (g["id"].as_str().unwrap_or_default().to_owned(), procs)
+        })
+        .collect();
+    let mut out = BTreeMap::new();
+    for group in groups {
+        let mine: BTreeSet<(String, String)> = group
+            .processes
+            .iter()
+            .map(|p| (p.source.cite.path.clone(), p.source.cite.symbol.clone()))
+            .collect();
+        let score = |other: &BTreeSet<(String, String)>| mine.intersection(other).count();
+        let best = prev.iter().map(|(_, k)| score(k)).max().unwrap_or(0);
+        let exact: Vec<&String> = prev
+            .iter()
+            .filter(|(_, k)| *k == mine)
+            .map(|(id, _)| id)
+            .collect();
+        let top: Vec<&String> = prev
+            .iter()
+            .filter(|(_, k)| best > 0 && score(k) == best)
+            .map(|(id, _)| id)
+            .collect();
+        if let ([one], _) | ([], [one]) = (exact.as_slice(), top.as_slice()) {
+            out.insert(group.id.clone(), (*one).clone());
+        }
+    }
+    out
+}
+
 fn carried(
     git: &Git,
     prev: &str,
     facts: &serde_json::Value,
+    prev_group: Option<&String>,
     group: &Group,
 ) -> Result<BTreeMap<String, String>> {
-    let best = facts["groups"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .max_by_key(|g| {
-            let files: BTreeSet<&str> = g["files"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|f| f.as_str())
-                .collect();
-            (
-                group
-                    .files
-                    .iter()
-                    .filter(|f| files.contains(f.as_str()))
-                    .count(),
-                std::cmp::Reverse(g["id"].as_str().unwrap_or_default().to_owned()),
-            )
-        });
+    let best = prev_group.and_then(|id| {
+        facts["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|g| g["id"].as_str() == Some(id.as_str()))
+    });
     let Some(best) = best else {
         return Ok(BTreeMap::new());
     };

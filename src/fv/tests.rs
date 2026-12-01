@@ -84,7 +84,7 @@ StateTypeOK == /\ status \in {"none", "pending", "settled"} /\ createdAt \in 0..
   /\ UNCHANGED <<status, createdAt, staged, balance, settles, cutoff, picked, finished>>"#),
         ("createCharge_undo", r#"  /\ status' = IF visible THEN status ELSE "none"
   /\ UNCHANGED <<createdAt, visible, staged, balance, settles, cutoff, picked, finished>>"#),
-        ("settleJob_selectcharges_and2", r#"  /\ cutoff' = [cutoff EXCEPT ![p] = txStart[p]]
+        ("settleJob_selectcharges_updatecharges_updatewallets", r#"  /\ cutoff' = [cutoff EXCEPT ![p] = txStart[p]]
   /\ LET pick == visible /\ status = "pending" /\ createdAt < txStart[p] IN
        /\ picked' = [picked EXCEPT ![p] = pick]
        /\ staged' = [staged EXCEPT ![p] = pick]
@@ -155,14 +155,17 @@ fn builds_the_same_skeleton_from_the_changed_processes() {
         "the seed script is skipped"
     );
     let guards: Vec<_> = g.guards.iter().map(|g| g.name.as_str()).collect();
-    assert_eq!(guards, ["Lock_settleJob_selectcharges_and2",]);
+    assert_eq!(
+        guards,
+        ["Lock_settleJob_selectcharges_updatecharges_updatewallets",]
+    );
     let promises: Vec<_> = g.promises.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(
         promises,
         ["SettledAtMostOnce", "BalanceMatchesSettled", "WindowCovers"]
     );
     // The helper-wrapped cutoff counts, and the step order follows the code.
-    assert!(g.skeleton.contains("settleJob_selectcharges_and2(p) ==\n  /\\ pc[p] = \"settleJob_selectcharges_and2\"\n  /\\ Lock_settleJob_selectcharges_and2 => Free(\"charges\", p)"));
+    assert!(g.skeleton.contains("settleJob_selectcharges_updatecharges_updatewallets(p) ==\n  /\\ pc[p] = \"settleJob_selectcharges_updatecharges_updatewallets\"\n  /\\ Lock_settleJob_selectcharges_updatecharges_updatewallets => Free(\"charges\", p)"));
     assert!(
         g.skeleton.contains("\"settleJob\" :> 1"),
         "the cron retry is a bound"
@@ -220,12 +223,13 @@ fn validate_rejects_skeleton_edits_empty_regions_and_unused_rechecks() {
         split[0]
             .guards
             .iter()
-            .any(|g| g.name == "Recheck_settleJob_updatecharges_and1")
+            .any(|g| g.name == "Recheck_settleJob_updatecharges_updatewallets")
     );
     let mut step_fills = fills();
     step_fills.insert(
-        "settleJob_updatecharges_and1".into(),
-        "  /\\ UNCHANGED StateVars \\* ignores Recheck_settleJob_updatecharges_and1\n".into(),
+        "settleJob_updatecharges_updatewallets".into(),
+        "  /\\ UNCHANGED StateVars \\* ignores Recheck_settleJob_updatecharges_updatewallets\n"
+            .into(),
     );
     fs::write(
         root.join(split[0].spec()),
@@ -236,7 +240,7 @@ fn validate_rejects_skeleton_edits_empty_regions_and_unused_rechecks() {
         validate(&git, &root, &split, &map)
             .expect("validate")
             .iter()
-            .any(|p| p.contains("must use Recheck_settleJob_updatecharges_and1")),
+            .any(|p| p.contains("must use Recheck_settleJob_updatecharges_updatewallets")),
         "a recheck named only in a comment does not count"
     );
     assert!(
@@ -535,6 +539,9 @@ fn plans_keep_their_statements_when_code_is_added_before_them() {
 
 #[test]
 fn a_new_push_keeps_the_edited_plan() {
+    if !checker_present() {
+        return;
+    }
     let (repo, base, head) = fixture("fv-carry-plan");
     let git = Git::new(repo.path());
     let rules = Rules::load(None).expect("rules");
