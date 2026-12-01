@@ -85,6 +85,8 @@ fn check_model(
     model: &Model,
 ) -> Result<(Outcome, Vec<String>)> {
     // The group that now holds every planned process, found by their own files and functions.
+    // ponytail: extracts base..HEAD, so a long-lived model scans every change since its base;
+    // build from the plan's processes alone if that gets slow.
     let fresh = build(git, rules, &model.base, head, &[])?;
     let wanted: Vec<&String> = model.origins.values().collect();
     let Some(group) = fresh.iter().find(|g| {
