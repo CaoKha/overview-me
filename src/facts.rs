@@ -501,15 +501,28 @@ pub(crate) fn changes_in_with(
     path: Option<&str>,
     mut observe: impl FnMut(&str, &str, &Parsed, &tree_sitter::Tree) -> Result<()>,
 ) -> Result<Changes> {
+    // A tree as the base (the empty tree: everything at head is new) is compared directly; a
+    // commit through the merge base, as git's three-dot diff does.
+    let tree_base = git
+        .run(&["cat-file", "-t", base])
+        .is_ok_and(|t| t.trim() == "tree");
     let range = format!("{base}...{head}");
     let mut args = DIFF_FLAGS.to_vec();
-    args.extend(["--end-of-options", &range, "--"]);
+    if tree_base {
+        args.extend(["--end-of-options", base, head, "--"]);
+    } else {
+        args.extend(["--end-of-options", &range, "--"]);
+    }
     let literal = path.map(|p| format!(":(literal){p}"));
     if let Some(p) = &literal {
         args.push(p);
     }
     let diff = git.run_bytes(&args)?;
-    let merge_base = git.merge_base(base, head)?;
+    let merge_base = if tree_base {
+        base.to_owned()
+    } else {
+        git.merge_base(base, head)?
+    };
     let files = parse_diff(&diff);
     // Files marked `-diff` in .gitattributes are generated: one check-attr for all of them.
     let paths: Vec<&str> = files

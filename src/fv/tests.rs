@@ -759,6 +759,23 @@ fn adopt_keeps_a_checked_group_in_the_repo() {
 }
 
 #[test]
+fn a_whole_tree_build_finds_every_process() {
+    // fv ci's fallback when the changes since a model's base no longer reach its processes.
+    let (repo, _, head) = fixture("fv-empty-base");
+    let git = Git::new(repo.path());
+    let rules = Rules::load(None).expect("rules");
+    let empty = git
+        .run(&["hash-object", "-t", "tree", "/dev/null"])
+        .expect("empty tree");
+    let groups = build(&git, &rules, empty.trim(), &head, &[]).expect("build");
+    assert!(groups.iter().any(|g| {
+        g.candidates
+            .iter()
+            .any(|c| c.origin.ends_with("::settleJob"))
+    }));
+}
+
+#[test]
 fn ci_rechecks_a_living_model_on_later_commits() {
     if !checker_present() {
         return;
@@ -790,6 +807,23 @@ fn ci_rechecks_a_living_model_on_later_commits() {
     let ci = |fail_stale: bool| run(&git, &rules, Command::Ci { fail_stale }).expect("ci");
     // Unchanged code: every promise holds or is accepted.
     assert!(ci(true), "the adopted model holds");
+    // A committed spec that lost a fill is broken, not out of date: the run fails.
+    let spec_path = repo
+        .path()
+        .join("fv/charge-settlement/ChargeSettlement.tla");
+    let spec = fs::read_to_string(&spec_path).expect("spec");
+    let (_, regions) = skeleton::regions(&spec);
+    let mut emptied = regions.clone();
+    emptied.insert("state".into(), String::new());
+    fs::write(
+        &spec_path,
+        skeleton::fill(&skeleton::regions(&spec).0, &emptied),
+    )
+    .expect("empty");
+    repo.commit("lose the state fill");
+    assert!(!ci(false), "a broken committed spec fails");
+    fs::write(&spec_path, &spec).expect("restore");
+    repo.commit("restore the spec");
     // A changed line in a modelled step: stale, a warning unless --fail-stale.
     let source = fs::read_to_string(repo.path().join("src/settle.ts")).expect("source");
     repo.write(

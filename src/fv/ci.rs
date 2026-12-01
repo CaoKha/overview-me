@@ -132,6 +132,24 @@ fn check_model(
     let spec = git
         .show(head, &format!("fv/{name}/{module}.tla"))
         .with_context(|| format!("fv/{name}/{module}.tla is not in {head}"))?;
+    // The spec as adopted must hold a fill for every action and the state: a truncated or
+    // edited file is broken, not out of date.
+    let (_, committed) = skeleton::regions(&spec);
+    let empty: Vec<&str> = model
+        .cites
+        .keys()
+        .map(String::as_str)
+        // A transaction's begin is written by the CLI and has no fill.
+        .filter(|a| action_kind(a) != "begin")
+        .chain(["state"])
+        .filter(|r| !committed.get(*r).is_some_and(|b| skeleton::filled(b)))
+        .collect();
+    if !empty.is_empty() {
+        bail!(
+            "fv/{name}/{module}.tla lacks fills it was adopted with: {}",
+            empty.join(", ")
+        );
+    }
     let changes = crate::facts::changed_head_lines(git, &model.verified_at, head)?;
 
     // The group that now holds every planned process, found by their own files and functions,
@@ -149,12 +167,22 @@ fn check_model(
             (root.clone(), moved)
         })
         .collect();
-    let fresh = build(git, rules, &model.base, head, &[])?;
     let holds_all = |g: &&super::Group| {
         origins
             .values()
             .all(|o| g.candidates.iter().any(|c| &c.origin == o))
     };
+    // The changes since the model's base seed its processes; when they no longer reach them (a
+    // revert of the original edit), look at the whole tree instead.
+    let mut base = model.base.clone();
+    let mut fresh = build(git, rules, &base, head, &[])?;
+    if !fresh.iter().any(|g| holds_all(&g)) {
+        base = git
+            .run(&["hash-object", "-t", "tree", "/dev/null"])?
+            .trim()
+            .to_owned();
+        fresh = build(git, rules, &base, head, &[])?;
+    }
     let Some(group) = fresh.iter().find(holds_all) else {
         let missing: Vec<&str> = origins
             .values()
@@ -188,7 +216,7 @@ fn check_model(
         ));
     };
     let roots = root_map(&prev, group);
-    let groups = build(git, rules, &model.base, head, std::slice::from_ref(&plan))?;
+    let groups = build(git, rules, &base, head, std::slice::from_ref(&plan))?;
     let group = groups
         .into_iter()
         .find(|g| g.id == plan.group)
@@ -205,6 +233,8 @@ fn check_model(
             let (path, line, _) = ranges.first()?.clone();
             Some(OldAction {
                 name: action.clone(),
+                // Found from the name's process prefix.
+                process: String::new(),
                 kind: action_kind(action).to_owned(),
                 path,
                 line,
@@ -324,7 +354,7 @@ fn check_model(
     }
     // The guards-off runs: a model none of whose finished mutations breaks a promise ignores its
     // guards; a mutation stopped at a limit or without a valid result says so on its own.
-    let (mut broke, mut held) = (false, false);
+    let (mut broke, mut held, mut unfinished) = (false, false, false);
     for c in configs
         .iter()
         .filter(|c| matches!(c.kind, ConfigKind::Mutation { .. }))
@@ -332,18 +362,21 @@ fn check_model(
         let v = &verdicts[&c.key()];
         if v.output.status == "limit" {
             open.push(format!("{} (guards off)", c.key()));
+            unfinished = true;
         } else if !v.valid_for(c) {
             errors.push(format!(
                 "{}: the guards-off check gave no valid result",
                 c.key()
             ));
+            unfinished = true;
         } else if v.exit != 0 {
             broke = true;
         } else {
             held = true;
         }
     }
-    if held && !broke && open.is_empty() {
+    // Judged on the guards-off runs alone: a main run's limit must not hide it.
+    if held && !broke && !unfinished {
         errors.push("no guards-off run broke a promise: the effects ignore the guards".to_owned());
     }
     let outcome = if regressions.is_empty() && errors.is_empty() && open.is_empty() {
