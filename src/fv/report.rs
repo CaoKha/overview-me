@@ -839,12 +839,10 @@ pub(super) fn render(
         .open(&report)
         .with_context(|| format!("opening {} (use --fresh to overwrite)", report.display()))?;
     out.write_all(md.as_bytes())?;
-    // Schedules of traces that no longer exist go; the current ones replace them.
-    for group in groups {
-        let Ok(dir) = fs::read_dir(root.join(&group.id)) else {
-            continue;
-        };
-        for entry in dir.flatten() {
+    // Schedules of traces that no longer exist go, in every group folder, dropped groups
+    // included; the current ones replace them.
+    for sub in fs::read_dir(root)?.flatten().filter(|e| e.path().is_dir()) {
+        for entry in fs::read_dir(sub.path())?.flatten() {
             if entry
                 .file_name()
                 .to_string_lossy()

@@ -27,9 +27,14 @@ pub(super) struct Schedule {
     /// For a liveness violation, the step the run loops back to; -1 means it stops for good.
     #[serde(rename = "loopsTo", skip_serializing_if = "Option::is_none")]
     pub loops_to: Option<i64>,
-    /// For a liveness violation: each unfinished process and the statement it waits at.
+    /// For a liveness violation: each process stuck waiting for a lock, at the statement that
+    /// waits, and the processes holding that lock.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<Pending>,
+    /// For a liveness violation: unfinished processes that are not waiting. The replay keeps
+    /// each one where it is: letting it go on (a commit, say) would release the locks.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paused: Vec<Paused>,
     /// For a liveness violation: the tables each process still holds a lock on at the end.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub holders: BTreeMap<String, String>,
@@ -46,10 +51,96 @@ pub(super) struct Process {
 #[derive(Debug, Serialize)]
 pub(super) struct Pending {
     pub process: String,
+    /// The statement that waits, as `path:line`.
+    pub code: String,
+    pub what: String,
+    #[serde(rename = "blockedBy")]
+    pub blocked_by: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Paused {
+    pub process: String,
+    /// The step it is about to take, as `path:line`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub code: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub what: String,
+}
+
+/// The lock holders of a state: each table and the process keys holding it. Everystate prints
+/// the map as a record (`[t |-> {..}]`) or, for keys that are not identifiers, as a function
+/// (`(t :> {..} @@ ..)`).
+fn holders_of(state: &Value) -> Vec<(String, Vec<String>)> {
+    let holder = state.get("holder").map(text).unwrap_or_default();
+    let holder = holder.trim();
+    let pairs: Vec<(String, String)> =
+        if let Some(inner) = holder.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            super::report::split_top(inner, ", ")
+                .into_iter()
+                .filter_map(|f| f.split_once(" |-> "))
+                .map(|(t, v)| (t.trim().to_owned(), v.trim().to_owned()))
+                .collect()
+        } else {
+            super::report::entries(holder)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(t, v)| (t.trim().trim_matches('"').to_owned(), v.trim().to_owned()))
+                .collect()
+        };
+    pairs
+        .into_iter()
+        .map(|(t, set)| {
+            let inner = set.trim_start_matches('{').trim_end_matches('}').trim();
+            let keys = if inner.is_empty() {
+                Vec::new()
+            } else {
+                super::report::split_top(inner, ", ")
+                    .into_iter()
+                    .map(|k| k.trim().to_owned())
+                    .collect()
+            };
+            (t, keys)
+        })
+        .collect()
+}
+
+/// The statements of an action that take a lock, by their place in the action and their table:
+/// a `FOR UPDATE` read, an UPDATE or a DELETE.
+fn lock_items(a: &super::skeleton::Action) -> Vec<(usize, String)> {
+    a.what
+        .split(", ")
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let words: Vec<&str> = item.split_whitespace().collect();
+            match words.as_slice() {
+                ["select", table, "(lock)"] | ["update" | "delete", table, ..] => {
+                    Some((i, (*table).to_owned()))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The first statement of `a` that `key` cannot run because another process holds its table,
+/// with the holders.
+fn blocked_at(
+    a: &super::skeleton::Action,
+    key: &str,
+    holders: &[(String, Vec<String>)],
+) -> Option<(usize, Vec<String>)> {
+    lock_items(a).into_iter().find_map(|(i, table)| {
+        let others: Vec<String> = holders
+            .iter()
+            .find(|(t, _)| *t == table)?
+            .1
+            .iter()
+            .filter(|k| *k != key)
+            .cloned()
+            .collect();
+        (!others.is_empty()).then_some((i, others))
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -202,14 +293,26 @@ pub(super) fn build(
         let (code, what, outcome) = match (kind, known, process) {
             (_, Some(a), _) => (code_of(a), a.what.clone(), None),
             ("fail" | "timeout", None, Some(i)) => {
-                // Where it strikes: the statement the process was at.
+                // Where it strikes: the step the process was at. A timeout strikes at the first
+                // statement of that step whose lock another process holds.
                 let at = pb.get(i).and_then(|(_, label)| action_named(label));
                 let stops = pa
                     .get(i)
                     .is_some_and(|(_, label)| label.trim_matches('"') == "done");
+                let blocked = at.filter(|_| kind == "timeout").and_then(|a| {
+                    blocked_at(a, &keys[i].0, &holders_of(before)).map(|(item, _)| item)
+                });
+                let (code, what) = match (at, blocked) {
+                    (Some(a), Some(item)) => (
+                        code_of(a).get(item).cloned().into_iter().collect(),
+                        a.what.split(", ").nth(item).unwrap_or_default().to_owned(),
+                    ),
+                    (Some(a), None) => (code_of(a), a.what.clone()),
+                    (None, _) => (Vec::new(), String::new()),
+                };
                 (
-                    at.map(code_of).unwrap_or_default(),
-                    at.map(|a| a.what.clone()).unwrap_or_default(),
+                    code,
+                    what,
                     Some(if stops {
                         "stops"
                     } else {
@@ -259,30 +362,36 @@ pub(super) fn build(
                 .collect()
         })
         .unwrap_or_default();
-    // A liveness run ends with processes stuck: where each waits, and who holds the locks.
-    let (mut pending, mut holders) = (Vec::new(), BTreeMap::new());
+    // A liveness run ends with processes stuck: who waits for which lock and who holds it, and
+    // which unfinished processes must stay put so the holders keep their locks.
+    let (mut pending, mut paused, mut holders) = (Vec::new(), Vec::new(), BTreeMap::new());
     if loops_to.is_some()
         && let Some(last) = trace.last()
     {
-        for ((_, label), name) in per_process(&last.state, "pc").iter().zip(&names) {
+        let held = holders_of(&last.state);
+        let name_of = |k: &str| named(k, &keys, &names).trim_matches('"').to_owned();
+        for ((key, label), name) in per_process(&last.state, "pc").iter().zip(&names) {
             if label.trim_matches('"') == "done" {
                 continue;
             }
             let at = action_named(label);
-            pending.push(Pending {
-                process: name.clone(),
-                code: at.map(code_of).unwrap_or_default(),
-                what: at.map(|a| a.what.clone()).unwrap_or_default(),
-            });
-        }
-        let holder = last.state.get("holder").map(text).unwrap_or_default();
-        let inner = holder.trim().trim_start_matches('[').trim_end_matches(']');
-        for field in super::report::split_top(inner, ", ") {
-            if let Some((table, set)) = field.split_once(" |-> ")
-                && set.trim() != "{}"
-            {
-                holders.insert(table.trim().to_owned(), named(set.trim(), &keys, &names));
+            match at.and_then(|a| blocked_at(a, key, &held).map(|b| (a, b))) {
+                Some((a, (item, by))) => pending.push(Pending {
+                    process: name.clone(),
+                    code: code_of(a).get(item).cloned().unwrap_or_default(),
+                    what: a.what.split(", ").nth(item).unwrap_or_default().to_owned(),
+                    blocked_by: by.iter().map(|k| name_of(k)).collect(),
+                }),
+                None => paused.push(Paused {
+                    process: name.clone(),
+                    code: at.map(code_of).unwrap_or_default(),
+                    what: at.map(|a| a.what.clone()).unwrap_or_default(),
+                }),
             }
+        }
+        for (table, set) in held.into_iter().filter(|(_, set)| !set.is_empty()) {
+            let who: Vec<String> = set.iter().map(|k| name_of(k)).collect();
+            holders.insert(table, who.join(", "));
         }
     }
     Some(Schedule {
@@ -295,6 +404,63 @@ pub(super) fn build(
         steps,
         loops_to,
         pending,
+        paused,
         holders,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{blocked_at, holders_of};
+    use crate::fv::Cite;
+    use crate::fv::skeleton::{Action, ActionKind};
+
+    #[test]
+    fn holders_parse_as_record_or_function() {
+        let record = json!({ "holder": "[orders |-> {<<\"job\", 1>>}, users |-> {}]" });
+        assert_eq!(
+            holders_of(&record),
+            [
+                ("orders".to_owned(), vec!["<<\"job\", 1>>".to_owned()]),
+                ("users".to_owned(), vec![])
+            ]
+        );
+        // A table that is no identifier comes as a function.
+        let function = json!({ "holder": "(\"$orders\" :> {<<\"job\", 1>>, <<\"job\", 2>>})" });
+        assert_eq!(
+            holders_of(&function),
+            [(
+                "$orders".to_owned(),
+                vec!["<<\"job\", 1>>".to_owned(), "<<\"job\", 2>>".to_owned()]
+            )]
+        );
+    }
+
+    #[test]
+    fn a_wait_is_at_the_first_statement_whose_lock_another_process_holds() {
+        let step = Action {
+            name: "job_1_updateusers_and1".to_owned(),
+            cite: Cite {
+                path: "a.ts".to_owned(),
+                line: 1,
+                symbol: String::new(),
+            },
+            end: 2,
+            parts: vec![("a.ts".to_owned(), 3, 4)],
+            what: "update users, update orders".to_owned(),
+            kind: ActionKind::Step,
+        };
+        let me = "<<\"job\", 1>>";
+        let held = vec![
+            ("users".to_owned(), vec![me.to_owned()]),
+            ("orders".to_owned(), vec!["<<\"job\", 2>>".to_owned()]),
+        ];
+        // users is its own lock; orders, the second statement, is held by job 2.
+        assert_eq!(
+            blocked_at(&step, me, &held),
+            Some((1, vec!["<<\"job\", 2>>".to_owned()]))
+        );
+    }
 }
