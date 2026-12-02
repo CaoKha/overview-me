@@ -846,9 +846,26 @@ fn from_carries_facts_promises_and_fills_and_marks_changed_lines() {
     facts["processes"][0]["statements"][0]["code"] =
         "    await tx.insert(charges).values({ amount, status: 'pending', note: '' })".into();
     fs::write(&path, facts.to_string()).expect("facts");
+    let prev_map = spec_path(&repo, &head).join("fv-map.json");
+    let mut old: serde_json::Value = read_json(&prev_map).expect("previous map");
+    old["assumptions"] = serde_json::json!([{
+        "text": "one worker",
+        "cite": { "path": "src/charge.ts", "line": 1 },
+        "group": "g1"
+    }]);
+    fs::write(&prev_map, old.to_string()).expect("previous map");
     extract(&git, &rules, &base, &next, Some(&head), false, &[]).expect("extract --from");
     let map: FvMap = read_json(&spec_path(&repo, &next).join("fv-map.json")).expect("map");
     assert_eq!(map.plans[0].promises, promises(), "the promises carry over");
+    let carried_assumption = &map.assumptions[0];
+    assert_eq!(
+        (
+            carried_assumption.cite.line,
+            carried_assumption.group.as_deref()
+        ),
+        (2, None),
+        "the assumption carries over, moved with its line and unscoped"
+    );
     let text = fs::read_to_string(spec_path(&repo, &next).join("g1/G1.tla")).expect("spec");
     let (_, carried) = skeleton::regions(&text);
     let stale: Vec<_> = carried

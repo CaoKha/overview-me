@@ -27,9 +27,8 @@
   .detail { height: var(--panel-height, auto); max-height: min(calc(100vh - 32px), calc(100vh - var(--panel-top, 16px) - 16px)); overflow: hidden; }
   .detail-body { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   .detail.panel-sized pre.code { resize: none; }
-  .detail.panel-sized .detail-body > pre.code { flex: 1; min-height: 0; max-height: none; }
+  .detail.panel-sized :is(.detail-body > pre.code, .file-pane pre.code) { flex: 1; min-height: 0; max-height: none; }
   .detail.panel-sized .detail-body > :is(.file-split, .file-pane) { flex: 1 0 240px; min-height: 0; }
-  .detail.panel-sized .file-pane pre.code { flex: 1; min-height: 0; max-height: none; }
 }
 .detail-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; font-weight: 600; cursor: grab; touch-action: none; }
 .detail.dragging { user-select: none; }

@@ -55,11 +55,7 @@ function showPanel({ before = false, label, title, path, href, tree, wrap, live,
   if (sideName) head.append(el('span', 'tag', sideName));
   head.append(...title);
   const tools = el('div', 'tools');
-  if (path) {
-    const b = iconButton(COPY, 'Copy path');
-    b.addEventListener('click', () => copy(path, b, CHECK));
-    tools.append(b);
-  }
+  if (path) tools.append(copyPathButton(path));
   const prefToggle = (icon, label, buttonClass, prefClass, key, onToggle) => {
     const b = iconButton(icon, label);
     b.classList.add(buttonClass);

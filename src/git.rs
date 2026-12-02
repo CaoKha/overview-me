@@ -141,7 +141,15 @@ impl Git {
     /// # Errors
     /// When git cannot start or exits non-zero; the error carries git's stderr.
     pub fn run_bytes(&self, args: &[&str]) -> Result<Vec<u8>> {
-        let out = self.command(args).output().context("running git")?;
+        self.output(&[], args)
+    }
+
+    fn output(&self, envs: &[(&str, &str)], args: &[&str]) -> Result<Vec<u8>> {
+        let out = self
+            .command(args)
+            .envs(envs.iter().copied())
+            .output()
+            .context("running git")?;
         if !out.status.success() {
             return Err(failed(args, &out));
         }
@@ -153,15 +161,7 @@ impl Git {
     /// # Errors
     /// See [`Git::run_bytes`].
     pub fn run_env(&self, envs: &[(&str, &str)], args: &[&str]) -> Result<String> {
-        let out = self
-            .command(args)
-            .envs(envs.iter().copied())
-            .output()
-            .context("running git")?;
-        if !out.status.success() {
-            return Err(failed(args, &out));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(String::from_utf8_lossy(&self.output(envs, args)?).into_owned())
     }
 
     /// Runs git and returns stdout as text; invalid UTF-8 becomes U+FFFD instead of failing.

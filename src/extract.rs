@@ -631,24 +631,31 @@ fn context(store: &Path) -> String {
     }
 }
 
-/// Writes `<store>/<head>.facts.json` (or `out`) and keeps a map only for the same base, head,
-/// path and grouping unless `fresh` is set. Otherwise writes the draft. Returns the map path.
-///
-/// # Errors
-/// When git fails or a file cannot be written.
-/// The ungrouped draft map of `changes` (symbols and the calls between them, no labels, deletions
-/// or moves), for code that reads its nodes and edges: `fv extract`'s context.
-pub(crate) fn draft_map(git: &Git, changes: &Changes, base: &str, head: &str) -> Result<ChangeMap> {
+/// The draft nodes of `changes`, numbered N1, N2, ….
+fn numbered_drafts(changes: &Changes) -> Vec<Draft<'_>> {
     let mut drafts = group_same_edits(fold_imports(draft_nodes(&changes.units), changes));
     for (i, d) in drafts.iter_mut().enumerate() {
         d.node.id = format!("N{}", i + 1);
     }
+    drafts
+}
+
+/// The symbols at `head`, with the changed files already parsed.
+fn head_scope<'a>(git: &'a Git, head: &str, changes: &Changes) -> Result<Scope<'a>> {
     let scope = Scope::load(git, head)?;
     for f in &changes.files {
         if let Some(parsed) = &f.parsed {
             scope.remember_parsed(&f.path, parsed.clone());
         }
     }
+    Ok(scope)
+}
+
+/// The ungrouped draft map of `changes` (symbols and the calls between them, no labels, deletions
+/// or moves), for code that reads its nodes and edges: `fv extract`'s context.
+pub(crate) fn draft_map(git: &Git, changes: &Changes, base: &str, head: &str) -> Result<ChangeMap> {
+    let drafts = numbered_drafts(changes);
+    let scope = head_scope(git, head, changes)?;
     let edges = call_edges(changes, &drafts, &scope, None);
     let nodes: Vec<Node> = drafts.into_iter().map(|d| d.node).collect();
     let ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
@@ -668,6 +675,11 @@ pub(crate) fn draft_map(git: &Git, changes: &Changes, base: &str, head: &str) ->
     })
 }
 
+/// Writes `<store>/<head>.facts.json` (or `out`) and keeps a map only for the same base, head,
+/// path and grouping unless `fresh` is set. Otherwise writes the draft. Returns the map path.
+///
+/// # Errors
+/// When git fails or a file cannot be written.
 pub fn run(
     git: &Git,
     rules: &Rules,
@@ -680,10 +692,7 @@ pub fn run(
     let base = git.rev(base)?;
     let head = git.rev(head)?;
     let changes = facts::changes_in(git, rules, &base, &head, options.path.as_deref())?;
-    let mut drafts = group_same_edits(fold_imports(draft_nodes(&changes.units), &changes));
-    for (i, d) in drafts.iter_mut().enumerate() {
-        d.node.id = format!("N{}", i + 1);
-    }
+    let mut drafts = numbered_drafts(&changes);
 
     let exported = changes.exported();
     let tested = facts::tested_names(git, &head, &changes.test_files, &exported);
@@ -718,12 +727,7 @@ pub fn run(
     }
     let grouped = options.group_by == Some(GroupBy::Dir)
         || (options.group_by.is_none() && nodes.len() > LARGE_THRESHOLD);
-    let scope = Scope::load(git, &head)?;
-    for f in &changes.files {
-        if let Some(parsed) = &f.parsed {
-            scope.remember_parsed(&f.path, parsed.clone());
-        }
-    }
+    let scope = head_scope(git, &head, &changes)?;
     let edges = call_edges(&changes, &drafts, &scope, grouped.then_some(options));
     let (nodes, edges) = if grouped {
         group_folders(nodes, edges, options, &changes.lanes)

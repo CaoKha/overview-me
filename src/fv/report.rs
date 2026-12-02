@@ -503,13 +503,14 @@ pub(super) fn render(
         // Missing verdicts lead: the check is not finished.
         (0, _) if unverified > 0 => format!("{missing} None of the others is violated."),
         (0, _) => "No promise is violated.".to_owned(),
-        (n, 0) => format!(
-            "{n} {} violated, all low.",
-            if n == 1 { "promise is" } else { "promises are" }
-        ),
         (n, c) => format!(
-            "{n} {} violated, {c} critical.",
-            if n == 1 { "promise is" } else { "promises are" }
+            "{n} {} violated, {}.",
+            if n == 1 { "promise is" } else { "promises are" },
+            if c == 0 {
+                "all low".to_owned()
+            } else {
+                format!("{c} critical")
+            }
         ),
     };
     if unverified > 0 && !findings.is_empty() {

@@ -792,11 +792,6 @@ pub(super) fn generate(input: &Input) -> Skeleton {
     }
 }
 
-/// The text with every fill region emptied: what the generator owns.
-pub(super) fn skeleton_of(text: &str) -> String {
-    regions(text).0
-}
-
 /// The skeleton and the filled regions by id.
 pub(super) fn regions(text: &str) -> (String, BTreeMap<String, String>) {
     let mut skeleton = String::new();

@@ -13,10 +13,7 @@ for (const code of out.querySelectorAll(':not(pre) > code')) {
   }
   let reference = code;
   if (href) {
-    const a = el('a');
-    a.href = href;
-    a.target = '_blank';
-    a.rel = 'noopener';
+    const a = Object.assign(el('a'), { href, target: '_blank', rel: 'noopener' });
     code.replaceWith(a);
     a.append(code);
     reference = a;

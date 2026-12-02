@@ -17,7 +17,7 @@ use crate::map::read_json;
 use super::Cite;
 
 /// `facts.json`: what the agent read in the code, checked by `fv extract` against head.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "FV facts")]
 pub(super) struct Facts {
