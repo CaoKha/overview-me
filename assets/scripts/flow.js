@@ -215,8 +215,8 @@ function drawFlow(arch, spec, before) {
     if (n.n) title.push(el('span', 'n', n.n));
     title.push(el('span', null, n.label));
     const kind = nodeKind(n);
-    const after = before && kind === 'changed' ? flows.find((f) => !f.before && f.spec.nodes[k])?.spec.nodes[k] : null;
-    const headPaths = Array.isArray(after?.paths) ? after.paths : [];
+    const twin = kind === 'changed' ? flows.find((f) => f.before !== before && f.spec.nodes[k])?.spec.nodes[k] : null;
+    const twinPaths = Array.isArray(twin?.paths) ? twin.paths : [];
     title.push(el('span', 'detail-kind', { changed: n.n ? 'changed' : '', added: 'new', removed: 'removed', existing: 'unchanged' }[kind]));
     const body = el('div', 'detail-body');
     let previews = false;
@@ -241,12 +241,13 @@ function drawFlow(arch, spec, before) {
         const preview = codePreview(paths[i], at);
         if (!preview) return null;
         const f = file(paths[i]);
-        // The nth range of a file at base pairs with the nth range of that file at head.
+        // The nth range of a file on one side pairs with the nth range of that file on the other.
         const nth = paths.slice(0, i).filter((q) => file(q) === f).length;
-        const same = headPaths.filter((q) => file(q) === f);
-        // Same index only for a file missing at head, such as a rename.
-        const headPath = same.length ? same[nth] : headPaths[i];
-        return [preview, headPath ? codePreview(headPath, previewRev(false)) : null];
+        const same = twinPaths.filter((q) => file(q) === f);
+        // Same index only for a file missing on the other side, such as a rename.
+        const twinPath = same.length ? same[nth] : twinPaths[i];
+        const other = twinPath ? codePreview(twinPath, previewRev(!before)) : null;
+        return !other ? [preview, null] : before ? [preview, other] : [other, preview];
       };
       const pairs = (f) => files.get(f).map(pair).filter(Boolean);
       previews = [...files.keys()].some((f) => pairs(f).length);
