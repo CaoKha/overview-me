@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.38.0](https://github.com/CaoKha/overview-me/compare/v0.37.0...v0.38.0) (2026-12-02)
+
+
+### Features
+
+* **page:** After flow boxes open the base-to-head diff too ([#152](https://github.com/CaoKha/overview-me/issues/152)) ([c8f3c86](https://github.com/CaoKha/overview-me/commit/c8f3c862f86740b8406c6ddcd81eb8be8c725d3d))
+
+
+### Refactoring
+
+* drop duplicate helpers, hand-written defaults and a second map read ([#154](https://github.com/CaoKha/overview-me/issues/154)) ([8ac49be](https://github.com/CaoKha/overview-me/commit/8ac49bed002d2d57d3a9a2db1dc9ebc44fd0e593))
+
 ## [0.37.0](https://github.com/CaoKha/overview-me/compare/v0.36.0...v0.37.0) (2026-12-01)
 
 
