@@ -423,21 +423,15 @@ pub fn node_for(
         return with_file.next().is_none().then(|| first.id.clone());
     };
     let end = end.unwrap_or(start).max(start);
-    let holds = |line: u32| {
+    let overlapping = |a: u32, b: u32| {
         nodes.iter().find(|n| {
             n.sites
                 .iter()
-                .any(|s| s.file == file && s.start <= line && line <= s.end)
+                .any(|s| s.file == file && s.start <= b && a <= s.end)
         })
     };
-    holds(start)
-        .or_else(|| {
-            nodes.iter().find(|n| {
-                n.sites
-                    .iter()
-                    .any(|s| s.file == file && s.start <= end && start <= s.end)
-            })
-        })
+    overlapping(start, start)
+        .or_else(|| overlapping(start, end))
         .map(|n| n.id.clone())
 }
 

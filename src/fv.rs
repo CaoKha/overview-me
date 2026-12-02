@@ -94,7 +94,7 @@ struct PlannedPromise {
 const MAX_HOLES: usize = 40;
 
 /// What the model writes besides the specs: cited assumptions.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "FV map")]
 struct FvMap {
@@ -931,9 +931,7 @@ fn extract(
                 &statement::Facts {
                     base: base.clone(),
                     head: head.clone(),
-                    processes: Vec::new(),
-                    transactions: Vec::new(),
-                    timestamps: Vec::new(),
+                    ..Default::default()
                 },
             )?;
             println!(
@@ -956,15 +954,16 @@ fn extract(
         .map(|prev| -> Result<_> {
             let prev = git.rev(prev)?;
             let changes = crate::facts::changed_head_lines(git, &prev, &head)?;
-            let groups: serde_json::Value = read_json(&fv_dir(git, &prev)?.join("groups.json"))?;
-            Ok((prev, changes, groups))
+            let dir = fv_dir(git, &prev)?;
+            let groups: serde_json::Value = read_json(&dir.join("groups.json"))?;
+            let map = read_json::<FvMap>(&dir.join("fv-map.json")).ok();
+            Ok((prev, changes, groups, map))
         })
         .transpose()?;
     let mut candidates = build(&facts, &head, old.as_ref().map_or(&[][..], |m| &m.plans));
     // A new head's drafted plans keep the promises of the previous head's matching groups.
     if old.is_none()
-        && let Some((prev, _, prev_groups)) = &previous
-        && let Ok(prev_map) = read_json::<FvMap>(&fv_dir(git, prev)?.join("fv-map.json"))
+        && let Some((_, _, prev_groups, Some(prev_map))) = &previous
     {
         let plans: Vec<Plan> = candidates
             .iter()
@@ -998,10 +997,7 @@ fn extract(
     let mut map = old.unwrap_or_else(|| FvMap {
         base: base.clone(),
         head: head.clone(),
-        assumptions: Vec::new(),
-        also: Vec::new(),
-        plans: Vec::new(),
-        replays: Vec::new(),
+        ..FvMap::default()
     });
     map.also.extend(add.iter().cloned());
     map.also.sort_unstable();
@@ -1031,7 +1027,7 @@ fn extract(
     for group in &groups {
         let path = dir.join(group.spec());
         fs::create_dir_all(path.parent().context("spec has no folder")?)?;
-        let text = if let Some((prev, changes, groups)) = &previous {
+        let text = if let Some((prev, changes, groups, _)) = &previous {
             let mut fills = carried(git, prev, groups, group)?;
             for action in &group.actions {
                 let changed = std::iter::once((&action.cite.path, action.cite.line, action.end))
@@ -1063,9 +1059,8 @@ fn extract(
         };
         fs::write(&path, text)?;
     }
-    if let Some((prev, changes, _)) = &previous
+    if let Some((_, changes, _, Some(old))) = previous
         && map.assumptions.is_empty()
-        && let Ok(old) = read_json::<FvMap>(&fv_dir(git, prev)?.join("fv-map.json"))
     {
         for mut a in old.assumptions {
             a.stale = changes.carry(&mut a.cite.path, &mut a.cite.line);
@@ -1368,10 +1363,10 @@ fn validate(git: &Git, root: &Path, groups: &[Group], map: &FvMap) -> Result<Vec
             problems.push(format!("{spec}: missing; run fv extract"));
             continue;
         };
-        if skeleton::skeleton_of(&text) != group.skeleton {
+        let (skel, fills) = skeleton::regions(&text);
+        if skel != group.skeleton {
             problems.push(format!("{spec}: text outside the fill regions changed; edit only between `fill` and `end` lines (or rerun fv extract --fresh)"));
         }
-        let (_, fills) = skeleton::regions(&text);
         for (id, body) in &fills {
             if !skeleton::filled(body) {
                 problems.push(format!("{spec}: region `{id}` is empty"));

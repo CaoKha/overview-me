@@ -21,3 +21,8 @@ async function copy(text, button, done = 'Copied') {
     delete button.dataset.idle;
   }, 1200);
 }
+function copyPathButton(path) {
+  const b = iconButton(COPY, 'Copy path');
+  b.addEventListener('click', () => copy(path, b, CHECK));
+  return b;
+}

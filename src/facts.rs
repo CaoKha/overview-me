@@ -87,6 +87,7 @@ impl Changes {
     }
 }
 
+#[derive(Default)]
 struct FileDiff {
     path: String,
     old_path: String,
@@ -177,16 +178,7 @@ fn parse_diff(raw: &[u8]) -> Vec<FileDiff> {
         .split(|&b| b == b'\n')
     {
         if bytes.starts_with(b"diff --git ") {
-            files.push(FileDiff {
-                path: String::new(),
-                old_path: String::new(),
-                deleted: false,
-                binary: false,
-                bad_path: false,
-                renamed: false,
-                submodule: false,
-                hunks: Vec::new(),
-            });
+            files.push(FileDiff::default());
             in_hunk = false;
         }
         let Some(file) = files.last_mut() else {

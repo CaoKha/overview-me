@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::facts::{Changes, Unit};
 use crate::flow::{self, FlowFile, span_path};
 use crate::git::Git;
-use crate::map::{CalloutTag, ChangeMap, Node, Risk, Status};
+use crate::map::{ChangeMap, Node, Risk, Status};
 use crate::rules::Rules;
 use crate::validate;
 
@@ -266,16 +266,12 @@ pub fn findings_section(map: &ChangeMap, file: &crate::findings::FindingsFile) -
     if file.findings.is_empty() {
         let _ = writeln!(w, "None.\n");
     }
-    if !on.is_empty() {
-        let _ = writeln!(w, "### On the stops");
-        for f in &on {
-            item(w, f);
+    for (heading, list) in [("On the stops", &on), ("Outside this change", &outside)] {
+        if list.is_empty() {
+            continue;
         }
-        let _ = writeln!(w);
-    }
-    if !outside.is_empty() {
-        let _ = writeln!(w, "### Outside this change");
-        for f in &outside {
+        let _ = writeln!(w, "### {heading}");
+        for f in list {
             item(w, f);
         }
         let _ = writeln!(w);
@@ -342,17 +338,6 @@ fn runtime_order(spec: &Value, entries: &[String], tour: &[String]) -> Vec<Strin
         }
     }
     order
-}
-
-fn tag(t: CalloutTag) -> &'static str {
-    match t {
-        CalloutTag::Breaking => "Breaking",
-        CalloutTag::Security => "Security",
-        CalloutTag::Migration => "Migration",
-        CalloutTag::Race => "Race",
-        CalloutTag::Perf => "Perf",
-        CalloutTag::Subtle => "Subtle",
-    }
 }
 
 /// The page markdown.
@@ -609,12 +594,8 @@ pub fn page(map: &ChangeMap, flow: &FlowFile, changes: &Changes, kind: &Kind<'_>
     for c in &map.callouts {
         let _ = writeln!(
             w,
-            "- **{}** {} `{}:{}`: {}",
-            tag(c.tag),
-            c.node,
-            c.file,
-            c.line,
-            c.note
+            "- **{:?}** {} `{}:{}`: {}",
+            c.tag, c.node, c.file, c.line, c.note
         );
     }
     if map.callouts.is_empty() {
@@ -761,7 +742,7 @@ fn keyword_line(u: &Unit) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map::{Callout, Criterion, Site, TestRef};
+    use crate::map::{Callout, CalloutTag, Criterion, Site, TestRef};
     use serde_json::json;
 
     const BASE: &str = "0123456789abcdef0123456789abcdef01234567";

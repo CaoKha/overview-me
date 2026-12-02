@@ -257,9 +257,7 @@ function drawFlow(arch, spec, before) {
         bar.append(fileName(f));
         const rangeList = el('span', 'ranges');
         if (own.some((p) => p.length > f.length)) bar.append(rangeList);
-        const b = iconButton(COPY, 'Copy path');
-        b.addEventListener('click', () => copy(f, b, CHECK));
-        bar.append(b);
+        bar.append(copyPathButton(f));
         const href = forgeHref(own[0], arch);
         if (href) bar.append(openLink(href));
         const render = (shown) => {
@@ -354,10 +352,8 @@ function drawFlow(arch, spec, before) {
           // The file name alone keeps the row short; hover shows the path and the button copies it.
           const name = el('code', null, path.slice(path.lastIndexOf('/') + 1));
           name.title = path;
-          const b = iconButton(COPY, 'Copy path');
-          b.addEventListener('click', () => copy(path, b, CHECK));
           const ref = el('span', 'ref');
-          ref.append(name, ranges, b);
+          ref.append(name, ranges, copyPathButton(path));
           li.append(ref);
         }
         list.append(li);
@@ -397,10 +393,10 @@ function drawFlow(arch, spec, before) {
     const count = Number(b.dataset.findings || 0);
     const flagged = count ? ` and ${count} finding${count === 1 ? '' : 's'}` : '';
     b.setAttribute('aria-label', `${spec.nodes[k].n ? `${spec.nodes[k].n} ` : ''}${spec.nodes[k].label}: show files${flagged}`);
-    b.addEventListener('mouseenter', () => { if (!pinned) focusOn(k); });
-    b.addEventListener('mouseleave', () => { if (!pinned) clear(); });
-    b.addEventListener('focus', () => { if (!pinned) focusOn(k); });
-    b.addEventListener('blur', () => { if (!pinned) clear(); });
+    for (const [on, off] of [['mouseenter', 'mouseleave'], ['focus', 'blur']]) {
+      b.addEventListener(on, () => { if (!pinned) focusOn(k); });
+      b.addEventListener(off, () => { if (!pinned) clear(); });
+    }
     b.addEventListener('click', (ev) => { ev.stopPropagation(); if (pinned === k) unpin(); else pin(k); });
     b.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); if (pinned === k) unpin(); else pin(k, true); }
