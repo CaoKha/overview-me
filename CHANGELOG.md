@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.1](https://github.com/CaoKha/overview-me/compare/v0.38.0...v0.38.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **deps:** bump the cargo group with 2 updates ([#156](https://github.com/CaoKha/overview-me/issues/156)) ([dda1eb5](https://github.com/CaoKha/overview-me/commit/dda1eb506097622aee1be5e54b0811f836f0f00d))
+
 ## [0.38.0](https://github.com/CaoKha/overview-me/compare/v0.37.0...v0.38.0) (2026-12-02)
 
 
