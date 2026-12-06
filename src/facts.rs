@@ -304,7 +304,12 @@ pub(crate) fn changed_head_lines(git: &Git, previous: &str, head: &str) -> Resul
         head,
         "--",
     ]);
-    Ok(HeadChanges(parse_diff(&git.run_bytes(&args)?)))
+    Ok(HeadChanges(parse_diff(&diff_at(git, head, &args)?)))
+}
+
+/// Runs `git diff` with the `.gitattributes` of `head`, not of the working tree (git 2.40+).
+fn diff_at(git: &Git, head: &str, args: &[&str]) -> Result<Vec<u8>> {
+    git.run_bytes_env(&[("GIT_ATTR_SOURCE", head)], args)
 }
 
 /// `@@ -a,b +c,d @@` → `(a, c, d)`; a missing count is 1.
@@ -487,7 +492,7 @@ pub fn changes_in(
     if let Some(p) = &literal {
         args.push(p);
     }
-    let diff = git.run_bytes(&args)?;
+    let diff = diff_at(git, head, &args)?;
     let merge_base = git.merge_base(base, head)?;
     let files = parse_diff(&diff);
     // Files marked `-diff` in .gitattributes are generated: one check-attr for all of them.
@@ -991,6 +996,53 @@ mod tests {
             ranges(&pieces(&h, parsed.as_ref(), None)),
             vec![(1, 1, vec![1])]
         );
+    }
+
+    #[test]
+    fn hunks_do_not_depend_on_the_users_diff_algorithm() {
+        let repo = crate::testutil::TempRepo::new("diff-algorithm");
+        repo.write(
+            "c.ts",
+            "const A = 1\nconst B = 2\nconst C = 3\nconst A = 1\nconst B = 2\nconst B = 2\nconst A = 1\n",
+        );
+        repo.commit("base");
+        repo.write(
+            "c.ts",
+            "const C = 3\nconst B = 2\nconst A = 1\nconst B = 2\nconst A = 1\nconst C = 3\n",
+        );
+        repo.commit("head");
+        let rules = Rules::load(None).expect("rules");
+        let units = || -> Vec<(u32, u32)> {
+            changes(&Git::new(repo.path()), &rules, "HEAD~1", "HEAD")
+                .expect("changes")
+                .units
+                .iter()
+                .map(|u| (u.start, u.end))
+                .collect()
+        };
+        let default = units();
+        repo.git(&["config", "diff.algorithm", "histogram"]);
+        assert_eq!(units(), default);
+    }
+
+    #[test]
+    fn diff_attributes_come_from_head_not_the_working_tree() {
+        let repo = crate::testutil::TempRepo::new("attrs-at-head");
+        repo.write("gen.ts", "export function f() {\n  return 1\n}\n");
+        repo.write(".gitattributes", "gen.ts -diff\n");
+        let base = repo.commit("base");
+        repo.git(&["rm", "-q", ".gitattributes"]);
+        repo.write("gen.ts", "export function f() {\n  return 2\n}\n");
+        let head = repo.commit("head");
+        repo.git(&["checkout", "-q", &base]);
+        let rules = Rules::load(None).expect("rules");
+        let got = changes(&Git::new(repo.path()), &rules, &base, &head).expect("changes");
+        let units: Vec<(&str, u32)> = got
+            .units
+            .iter()
+            .map(|u| (u.file.as_str(), u.start))
+            .collect();
+        assert_eq!(units, vec![("gen.ts", 2)]);
     }
 
     #[test]
