@@ -96,13 +96,19 @@ pub fn run(
     let base = map
         .as_ref()
         .and_then(|v| v.get("base")?.as_str().map(str::to_owned));
-    let ids: Option<HashSet<String>> = map.as_ref().map(|v| {
-        v["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|n| n["id"].as_str().map(str::to_owned))
-            .collect()
+    let known = map.as_ref().map(|v| {
+        let ids = |key: &str| -> HashSet<String> {
+            v[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|n| n["id"].as_str().map(str::to_owned))
+                .collect()
+        };
+        Known {
+            nodes: ids("nodes"),
+            criteria: ids("criteria"),
+        }
     });
     // A codebase or feature overview names its commit in the header: "sha <40 hex>".
     let cited_at = head
@@ -138,13 +144,25 @@ pub fn run(
     let mut citations = Vec::new();
     let page_errs = check_page(
         &text,
-        ids.as_ref(),
+        known.as_ref(),
         cited_at.as_deref(),
         base.as_deref(),
         &lines_at,
         &mut |at, span| citations.push((at.to_owned(), span.to_owned())),
     );
+    let mut flow_errs = Vec::new();
     errs.extend(walk_flows(&text, &mut |in_before, spec| {
+        if let Some(known) = &known {
+            let boxes = spec["nodes"]
+                .as_object()
+                .into_iter()
+                .flat_map(|n| n.values());
+            for id in boxes.filter_map(|n| n["n"].as_str()) {
+                if !known.nodes.contains(id) {
+                    flow_errs.push(format!("flow box {id} is not a node in the map"));
+                }
+            }
+        }
         let at = if in_before {
             base.as_deref().or(cited_at.as_deref())
         } else {
@@ -163,17 +181,24 @@ pub fn run(
                 .flatten()
                 .flat_map(|e| e.get(4).and_then(Value::as_array).into_iter().flatten());
             for span in boxes.chain(arrows).filter_map(Value::as_str) {
-                if let Some((path, _, last)) = cited(span) {
-                    if last > 0 && lines_at(at, path).is_some_and(|n| last <= n) {
-                        citations.push((at.to_owned(), span.to_owned()));
+                if cited(span).is_some() {
+                    match citation_problem(span, at, &lines_at) {
+                        Some(problem) => flow_errs.push(format!("flow box {problem}")),
+                        None => citations.push((at.to_owned(), span.to_owned())),
                     }
-                } else if !span.ends_with('/') && lines_at(at, span).is_some_and(|n| n > 0) {
-                    // A box's file without lines previews from its top; a short file is embedded whole.
-                    citations.push((at.to_owned(), format!("{span}:1")));
+                } else if !span.ends_with('/') {
+                    match lines_at(at, span) {
+                        Some(0) => {}
+                        // A box's file without lines previews from its top; a short file is embedded whole.
+                        Some(_) => citations.push((at.to_owned(), format!("{span}:1"))),
+                        None => flow_errs
+                            .push(format!("flow box `{span}`: no such file at {}", short(at))),
+                    }
                 }
             }
         }
     }));
+    errs.extend(flow_errs);
     errs.extend(page_errs);
     if !errs.is_empty() {
         bail!("{}:\n  {}", md.display(), errs.join("\n  "));
@@ -454,25 +479,93 @@ fn cited(span: &str) -> Option<(&str, usize, usize)> {
     Some((path, from, lines.rsplit('-').next()?.parse().ok()?))
 }
 
-/// The code spans of a line, and the line with them blanked out.
+/// The code spans of a line as CommonMark finds them, and the line with them blanked out.
 fn spans(line: &str) -> (Vec<&str>, String) {
+    let run = |s: &str| s.bytes().take_while(|&b| b == b'`').count();
     let mut found = Vec::new();
     let mut prose = String::with_capacity(line.len());
     let mut rest = line;
     while let Some(i) = rest.find('`') {
         prose.push_str(&rest[..i]);
-        let after = &rest[i + 1..];
-        let Some(j) = after.find('`') else {
-            prose.push_str(&rest[i..]);
-            rest = "";
-            break;
+        let open = run(&rest[i..]);
+        let after = &rest[i + open..];
+        let mut close = None;
+        let mut j = 0;
+        while let Some(k) = after[j..].find('`') {
+            let len = run(&after[j + k..]);
+            if len == open {
+                close = Some(j + k);
+                break;
+            }
+            j += k + len;
+        }
+        let Some(c) = close else {
+            prose.push_str(&rest[i..i + open]);
+            rest = after;
+            continue;
         };
-        found.push(&after[..j]);
+        let code = &after[..c];
+        found.push(
+            match code.strip_prefix(' ').and_then(|t| t.strip_suffix(' ')) {
+                Some(inner) if !inner.trim().is_empty() => inner,
+                _ => code,
+            },
+        );
         prose.push(' ');
-        rest = &after[j + 1..];
+        rest = &after[c + open..];
     }
     prose.push_str(rest);
     (found, prose)
+}
+
+pub struct Known {
+    pub nodes: HashSet<String>,
+    pub criteria: HashSet<String>,
+}
+
+fn short(sha: &str) -> &str {
+    &sha[..10.min(sha.len())]
+}
+
+fn citation_problem(
+    span: &str,
+    sha: &str,
+    lines_at: &dyn Fn(&str, &str) -> Option<usize>,
+) -> Option<String> {
+    let (path, from, last) = cited(span)?;
+    let short = short(sha);
+    match lines_at(sha, path) {
+        None => Some(format!("`{span}`: no such file at {short}")),
+        Some(_) if from > last => Some(format!("`{span}`: the range is reversed")),
+        Some(n) if last > n || from == 0 => {
+            Some(format!("`{span}`: the file has {n} lines at {short}"))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Code fences as CommonMark opens and closes them.
+#[derive(Default)]
+struct Fences(Option<(u8, usize)>);
+
+impl Fences {
+    fn fenced(&mut self, line: &str) -> bool {
+        let t = line.trim_start();
+        let c = t.bytes().next().filter(|&b| b == b'`' || b == b'~');
+        let n = c.map_or(0, |c| t.bytes().take_while(|&b| b == c).count());
+        match (self.0, c) {
+            (None, Some(c)) if n >= 3 => {
+                self.0 = Some((c, n));
+                true
+            }
+            (None, _) => false,
+            (Some((open, len)), Some(c)) if c == open && n >= len && t[n..].trim().is_empty() => {
+                self.0 = None;
+                true
+            }
+            (Some(_), _) => true,
+        }
+    }
 }
 
 /// What a reader would trip over on the page: slots left to fill, `path:line` references that
@@ -482,21 +575,17 @@ fn spans(line: &str) -> (Vec<&str>, String) {
 /// Calls `on_cited(sha, span)` for each reference that resolves to a line.
 pub fn check_page(
     md: &str,
-    ids: Option<&HashSet<String>>,
+    known: Option<&Known>,
     head: Option<&str>,
     base: Option<&str>,
     lines_at: &dyn Fn(&str, &str) -> Option<usize>,
     on_cited: &mut dyn FnMut(&str, &str),
 ) -> Vec<String> {
     let mut errs = Vec::new();
-    let (mut fenced, mut in_before, mut section) = (false, false, String::new());
+    let (mut fences, mut in_before, mut section) = (Fences::default(), false, String::new());
     for (i, line) in md.lines().enumerate() {
         let at = format!("line {}", i + 1);
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced {
+        if fences.fenced(line) {
             continue;
         }
         if let Some(h) = line.strip_prefix("## ") {
@@ -524,41 +613,51 @@ pub fn check_page(
         let (code, prose) = spans(checked);
         let sha = if in_before { base.or(head) } else { head };
         if let Some(sha) = sha {
-            let short = &sha[..10.min(sha.len())];
-            for span in &code {
-                let Some((path, _, last)) = cited(span) else {
-                    continue;
-                };
-                match lines_at(sha, path) {
-                    None => errs.push(format!("{at}: `{span}`: no such file at {short}")),
-                    Some(n) if last > n || last == 0 => {
-                        errs.push(format!("{at}: `{span}`: the file has {n} lines at {short}"));
-                    }
-                    Some(_) => on_cited(sha, span),
+            for span in code.iter().filter(|s| cited(s).is_some()) {
+                match citation_problem(span, sha, lines_at) {
+                    Some(problem) => errs.push(format!("{at}: {problem}")),
+                    None => on_cited(sha, span),
                 }
             }
         }
-        if let Some(ids) = ids {
+        if let Some(known) = known {
             for word in prose.split(|c: char| !c.is_ascii_alphanumeric()) {
-                if is_numbered(word, "N") && !ids.contains(word) {
+                if is_numbered(word, "N") && !known.nodes.contains(word) {
                     errs.push(format!("{at}: {word} is not a node in the map"));
                 }
             }
         }
         if section == "open questions"
-            && let Some(item) = line.strip_prefix("- ")
+            && let Some(item) = list_item(line)
         {
-            let cites_criterion = item
+            let cites_code = code
+                .iter()
+                .any(|s| cited(s).is_some() || sha.is_some_and(|sha| lines_at(sha, s).is_some()));
+            let cites_id = prose
                 .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-                .any(|w| is_numbered(w, "REF-"));
-            if code.is_empty() && !cites_criterion && item.trim() != "None." {
+                .any(|w| {
+                    (is_numbered(w, "REF-") && known.is_none_or(|k| k.criteria.contains(w)))
+                        || (is_numbered(w, "N") && known.is_none_or(|k| k.nodes.contains(w)))
+                });
+            if !cites_code && !cites_id && item.trim() != "None." {
                 errs.push(format!(
-                    "{at}: an open question must cite `path:line` or a criterion: {item}"
+                    "{at}: an open question must cite `path:line`, a file, a node or a criterion: {item}"
                 ));
             }
         }
     }
     errs
+}
+
+fn list_item(line: &str) -> Option<&str> {
+    if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+        return Some(item);
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = &line[digits..];
+    (digits > 0)
+        .then(|| rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")))
+        .flatten()
 }
 
 /// Replaces each ```` ```flow ```` block that holds only `@before` or `@after` with that
@@ -611,7 +710,7 @@ pub fn check_flows(md: &str) -> Vec<String> {
 }
 
 fn walk_flows(md: &str, on_flow: &mut dyn FnMut(bool, &Value)) -> Vec<String> {
-    let (mut in_before, mut fenced) = (false, false);
+    let (mut in_before, mut fences) = (false, Fences::default());
     let mut errs = Vec::new();
     let mut block: Option<(usize, Vec<&str>)> = None;
     for (i, line) in md.lines().enumerate() {
@@ -626,11 +725,11 @@ fn walk_flows(md: &str, on_flow: &mut dyn FnMut(bool, &Value)) -> Vec<String> {
                     lines.push(line);
                 }
             }
-            None if line.trim_end() == "```flow" => block = Some((i + 1, Vec::new())),
+            None if fences.0.is_none() && line.trim_end() == "```flow" => {
+                block = Some((i + 1, Vec::new()));
+            }
             None => {
-                if line.trim_start().starts_with("```") {
-                    fenced = !fenced;
-                } else if !fenced {
+                if !fences.fenced(line) {
                     if line.starts_with("# ") || line.starts_with("## ") {
                         in_before = false;
                     } else if let Some(h) = line.strip_prefix("### ") {
@@ -894,7 +993,7 @@ mod tests {
         let head = repo.commit("new code");
         let md = repo.path().join(format!("{head}.md"));
         let flow = r#"```flow
-{"nodes":{"a":{"label":"A","paths":["a.rs:10","large.rs:5990-6000","missing.rs:1","a.rs:21","a.rs","skills/"]}},"tiers":[[{"name":"code","ids":["a"]}]]}
+{"nodes":{"a":{"label":"A","paths":["a.rs:10","large.rs:5990-6000","a.rs","skills/"]}},"tiers":[[{"name":"code","ids":["a"]}]]}
 ```"#;
         std::fs::write(
             &md,
@@ -981,9 +1080,9 @@ mod tests {
         let head = repo.commit("new code");
         let md = repo.path().join(format!("{head}.md"));
         let flow = r#"```flow
-{"nodes":{"c":{"label":"C","paths":["cli.rs","skills/","missing.rs"]},"w":{"label":"W","paths":["web.rs"]}},
+{"nodes":{"c":{"label":"C","paths":["cli.rs","skills/"]},"w":{"label":"W","paths":["web.rs"]}},
  "tiers":[[{"name":"code","ids":["c","w"]}]],
- "edges":[["c","w","calls",null,["web.rs:13","missing.rs:2","web.rs:99"]]]}
+ "edges":[["c","w","calls",null,["web.rs:13"]]]}
 ```"#;
         std::fs::write(&md, format!("# T\n{flow}\n## Flow\n### Before\n{flow}\n"))
             .expect("write overview");
@@ -1030,6 +1129,38 @@ mod tests {
     }
 
     #[test]
+    fn flow_boxes_are_checked_like_the_text() {
+        let repo = crate::testutil::TempRepo::new("flow-box-checks");
+        repo.write("web.rs", &"line\n".repeat(24));
+        let base = repo.commit("base");
+        repo.write("web.rs", &"line\n".repeat(25));
+        let head = repo.commit("head");
+        let md = repo.path().join(format!("{head}.md"));
+        let flow = r#"```flow
+{"nodes":{"w":{"label":"W","n":"N9","paths":["missing.rs","web.rs:99","web.rs:3-2"]}},
+ "tiers":[[{"name":"code","ids":["w"]}]],
+ "edges":[["w","w","calls",null,["missing.rs:2"]]]}
+```"#;
+        std::fs::write(&md, format!("# T\n{flow}\n")).expect("write overview");
+        repo.write(
+            &format!("{head}.json"),
+            &serde_json::json!({"base": base, "nodes": [{"id": "N1"}]}).to_string(),
+        );
+        let err = run(&Git::new(repo.path()), &md, None, true, &[]).expect_err("bad boxes");
+        let short = &head[..10];
+        let got = err.to_string();
+        for want in [
+            "flow box N9 is not a node in the map".to_owned(),
+            format!("flow box `missing.rs`: no such file at {short}"),
+            format!("flow box `web.rs:99`: the file has 25 lines at {short}"),
+            "flow box `web.rs:3-2`: the range is reversed".to_owned(),
+            format!("flow box `missing.rs:2`: no such file at {short}"),
+        ] {
+            assert!(got.contains(&want), "{want} in {got}");
+        }
+    }
+
+    #[test]
     fn expands_flow_directives() {
         let flows =
             serde_json::json!({"before": null, "after": {"nodes": {}, "tiers": [], "edges": []}});
@@ -1047,8 +1178,11 @@ mod tests {
 
     #[test]
     fn page_checks() {
-        let md = "# T\n\n## Flow\n### Before: x\n1. old `src/a.ts:9` (base)\n### After: y\n1. new `src/a.ts:9` (N1) and N7\n```flow\n{\"x\": \"N9 `src/zz.ts:1`\"}\n```\n## Open questions\n- REF-1 has no test.\n- does it scale?\n- `src/gone.ts:3` and `src/a.ts:0`\n- None.\n<!-- fill: feature name -->\n";
-        let ids: HashSet<String> = ["N1".to_owned()].into();
+        let md = "# T\n\n## Flow\n### Before: x\n1. old `src/a.ts:9` (base)\n### After: y\n1. new `src/a.ts:9` (N1) and N7\n```flow\n{\"x\": \"N9 `src/zz.ts:1`\"}\n```\n## Open questions\n- REF-1 has no test.\n- does it scale?\n- `src/gone.ts:3` and `src/a.ts:0`\n- None.\n<!-- fill: feature name -->\n- Is `ready` set?\n- Is REF-9 done?\n1. Is this ready?\n2. ``src/a.ts:6`` and `src/a.ts:3-2`\n````md\n```\nexample\n````\n<!-- fill: after a fence -->\n";
+        let ids = Known {
+            nodes: ["N1".to_owned()].into(),
+            criteria: ["REF-1".to_owned()].into(),
+        };
         let lines_at = |sha: &str, path: &str| match (sha, path) {
             ("base", "src/a.ts") => Some(10),
             ("head", "src/a.ts") => Some(5),
@@ -1067,10 +1201,16 @@ mod tests {
             vec![
                 "line 7: `src/a.ts:9`: the file has 5 lines at head",
                 "line 7: N7 is not a node in the map",
-                "line 13: an open question must cite `path:line` or a criterion: does it scale?",
+                "line 13: an open question must cite `path:line`, a file, a node or a criterion: does it scale?",
                 "line 14: `src/gone.ts:3`: no such file at head",
                 "line 14: `src/a.ts:0`: the file has 5 lines at head",
                 "line 16: slot left to fill: feature name",
+                "line 17: an open question must cite `path:line`, a file, a node or a criterion: Is `ready` set?",
+                "line 18: an open question must cite `path:line`, a file, a node or a criterion: Is REF-9 done?",
+                "line 19: an open question must cite `path:line`, a file, a node or a criterion: Is this ready?",
+                "line 20: `src/a.ts:6`: the file has 5 lines at head",
+                "line 20: `src/a.ts:3-2`: the range is reversed",
+                "line 25: slot left to fill: after a fence",
             ]
         );
         assert_eq!(cited("http://x.io:80"), None);
@@ -1081,7 +1221,10 @@ mod tests {
     #[test]
     fn a_finding_is_checked_at_its_place_only() {
         let md = "# T\n\n## Findings\n- **High** bug · N1 · `src/a.ts:4-5` — text cites `src/a.ts:99` and N7\n- **Low** bug · N8 · `src/a.ts:9` — fine\n";
-        let ids: HashSet<String> = ["N1".to_owned()].into();
+        let ids = Known {
+            nodes: ["N1".to_owned()].into(),
+            criteria: ["REF-1".to_owned()].into(),
+        };
         let lines_at = |_: &str, path: &str| (path == "src/a.ts").then_some(5);
         let mut cited_spans = Vec::new();
         let errs = check_page(
