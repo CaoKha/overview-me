@@ -470,15 +470,15 @@ pub(crate) fn step(sym: &Symbol, r: &Ident) -> bool {
 }
 
 /// Whether the identifier `name` at `line` is the declaration of a symbol, not a reference.
-pub(crate) fn is_declaration(p: &Parsed, name: &str, line: usize) -> bool {
+pub(crate) fn is_declaration(p: &Parsed, r: &Ident) -> bool {
     p.symbols.iter().any(|s| {
-        s.ident == name
-            && s.start <= line
-            && line <= s.end
+        s.ident == r.name
+            && s.start <= r.line
+            && r.line <= s.end
             && p.identifiers
                 .iter()
-                .find(|i| i.name == name && i.line >= s.start)
-                .is_some_and(|i| i.line == line)
+                .find(|i| i.name == r.name && i.line >= s.start)
+                .is_some_and(|i| i.byte == r.byte)
     })
 }
 
@@ -572,10 +572,7 @@ fn side(
     for (key, code) in boxes {
         for (dfile, d) in &code.decls {
             for &(path, p, r) in refs.get(d.ident.as_str()).into_iter().flatten() {
-                if !step(d, r)
-                    || !scope.reaches(path, p, r, dfile, d)
-                    || is_declaration(p, &d.ident, r.line)
-                {
+                if !step(d, r) || !scope.reaches(path, p, r, dfile, d) || is_declaration(p, r) {
                     continue;
                 }
                 match owner(path, r.line) {
@@ -652,9 +649,7 @@ fn dangling(
             continue;
         }
         for &(path, p, r) in refs.get(sym.ident.as_str()).into_iter().flatten() {
-            if !p.in_tests(r.line)
-                && !is_declaration(p, &r.name, r.line)
-                && scope.reaches(path, p, r, file, sym)
+            if !p.in_tests(r.line) && !is_declaration(p, r) && scope.reaches(path, p, r, file, sym)
             {
                 out.push(Link {
                     symbol: sym.name.clone(),
@@ -2505,6 +2500,27 @@ mod tests {
         let flow = flow_of(&repo, &map);
         assert_eq!(edges(&flow.before.expect("before")), [format!("x1>{work}")]);
         assert_eq!(edges(&flow.after), [format!("x1>{work}")]);
+    }
+
+    #[test]
+    fn a_call_on_the_line_of_a_same_named_declaration_is_kept() {
+        let repo = TempRepo::new("map-same-line");
+        let src = |n: u8| {
+            format!(
+                "export class A {{\n  m() {{\n    return {n};\n  }}\n}}\n\nexport class B {{\n  m() {{ return new A().m() + {n}; }}\n}}\n"
+            )
+        };
+        repo.write("a.ts", &src(1));
+        let base = repo.commit("base");
+        repo.write("a.ts", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let calls: Vec<(&str, &str)> = map
+            .edges
+            .iter()
+            .map(|e| (symbol_of(&map, &e.from), symbol_of(&map, &e.to)))
+            .collect();
+        assert_eq!(calls, [("B.m", "A.m")]);
     }
 
     #[test]

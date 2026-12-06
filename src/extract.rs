@@ -332,7 +332,7 @@ fn call_edges(
         for (def_file, sym) in targets {
             for &(path, parsed, r) in refs.get(sym.ident.as_str()).into_iter().flatten() {
                 if !scope.reaches(path, parsed, r, def_file, sym)
-                    || crate::flow::is_declaration(parsed, &sym.ident, r.line)
+                    || crate::flow::is_declaration(parsed, r)
                 {
                     continue;
                 }
