@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.2](https://github.com/CaoKha/overview-me/compare/v0.38.1...v0.38.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* review findings across extract, flow, validate, page and fv; drop the code review from the overview ([#158](https://github.com/CaoKha/overview-me/issues/158)) ([8b5bbb3](https://github.com/CaoKha/overview-me/commit/8b5bbb3f1789248d89174e61ff2dd33fc9f66240))
+
 ## [0.38.1](https://github.com/CaoKha/overview-me/compare/v0.38.0...v0.38.1) (2026-12-03)
 
 
