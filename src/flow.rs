@@ -123,10 +123,17 @@ impl Graph {
     }
 
     fn keyed_at_head(self, moved: &HashMap<&str, &str>) -> Self {
-        let key = |k: String| match k.strip_prefix("ex:").and_then(|k| k.rsplit_once('#')) {
-            Some((file, name)) if moved.contains_key(file) => format!("ex:{}#{name}", moved[file]),
-            _ => k,
-        };
+        let at_head: HashMap<String, String> = self
+            .existing
+            .iter()
+            .filter_map(|(k, (file, sym))| {
+                Some((
+                    k.clone(),
+                    format!("ex:{}#{}", moved.get(file.as_str())?, sym.name),
+                ))
+            })
+            .collect();
+        let key = |k: String| at_head.get(&k).cloned().unwrap_or(k);
         Self {
             edges: self
                 .edges
@@ -2474,6 +2481,26 @@ mod tests {
                 ("g", "Thing", EdgeKind::Calls)
             ]
         );
+    }
+
+    #[test]
+    fn an_unchanged_private_method_in_a_moved_file_is_one_box() {
+        let repo = TempRepo::new("flow-moved-private");
+        let src = |n: u8| {
+            format!(
+                "export class Fee {{\n  work() {{\n    return {n};\n  }}\n  #aux() {{\n    return this.work();\n  }}\n}}\n"
+            )
+        };
+        repo.write("old.ts", &src(1));
+        let base = repo.commit("base");
+        std::fs::remove_file(repo.path().join("old.ts")).expect("remove old.ts");
+        repo.write("neu.ts", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let work = node_id(&map, "Fee.work");
+        let flow = flow_of(&repo, &map);
+        assert_eq!(edges(&flow.before.expect("before")), [format!("x1>{work}")]);
+        assert_eq!(edges(&flow.after), [format!("x1>{work}")]);
     }
 
     #[test]
