@@ -75,7 +75,7 @@ pub(super) enum ActionKind {
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Promise {
     pub name: String,
-    pub severity: crate::findings::Severity,
+    pub severity: super::Severity,
     pub text: String,
     /// A liveness promise: a temporal PROPERTY rather than an INVARIANT.
     pub property: bool,

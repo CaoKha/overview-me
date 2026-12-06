@@ -41,7 +41,7 @@ Name the skill in your request, or run its command. A skill runs only when you n
 
 | Ask | Claude Code | pi | You get |
 | --- | --- | --- | --- |
-| "use pr-overview", "use pr-overview to explain PR 3389" | `/overview-me:pr-overview` | `/skill:pr-overview` | the overview of the PR checked out, or of your uncommitted files, ending with a review of the change pinned on the flow |
+| "use pr-overview", "use pr-overview to explain PR 3389" | `/overview-me:pr-overview` | `/skill:pr-overview` | the overview of the PR checked out, or of your uncommitted files |
 | "use codebase-overview" | `/overview-me:codebase-overview` | `/skill:codebase-overview` | a map of the repo; PR overviews use it to place a change |
 | "use feature-overview: how does the flow diagram feature work?" | `/overview-me:feature-overview` | `/skill:feature-overview` | one feature traced from its entry points in a single flow |
 | "use fv-overview on this PR" | `/overview-me:fv-overview` | `/skill:fv-overview` | a TLA+ model of the steps the PR changes, written from the code and checked by everystate, with counterexamples in the code's terms |
@@ -49,8 +49,6 @@ Name the skill in your request, or run its command. A skill runs only when you n
 In Claude Code the overview opens as a private Claude artifact; in pi and other agents it opens as an HTML file in your browser. In SSH sessions, `overview-me page <md> --serve` gives you a tailnet link that expires after 30 minutes.
 
 The page follows your light or dark mode. A picker in its header switches the color palette: Catppuccin (Mocha, Macchiato, Frappé), Gruvbox, Rosé Pine (Main, Moon) and Solarized, each with a light variant. To add your own, see [palettes](DESIGN.md#palettes).
-
-The PR overview ends with a review of the change by your agent's own model, and pins each finding on the flow box that holds its code. See [how to read findings on the flow](docs/tutorial.md#6-read-findings-on-the-flow).
 
 Install the `everystate` CLI with `npm install -g everystate` or `cargo install everystate`. Your agent writes the facts and the promises; see the [facts file](references/cli.md#the-facts-file).
 
@@ -75,5 +73,4 @@ Working on overview-me itself? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 
-- `pr-overview` reviews the change with `code-review-and-quality` from Addy Osmani's [agent-skills](https://github.com/addyosmani/agent-skills) (MIT).
 - `fv-overview` uses [everystate](https://github.com/mattzcarey/everystate) (MIT).

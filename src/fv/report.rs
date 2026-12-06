@@ -489,7 +489,7 @@ pub(super) fn render(
         + refuted.len();
     let critical = findings
         .iter()
-        .filter(|(_, p, _)| p.severity == crate::findings::Severity::Critical)
+        .filter(|(_, p, _)| p.severity == super::Severity::Critical)
         .count();
     let missing = format!(
         "{unverified} {} no verdict yet.",

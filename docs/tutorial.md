@@ -69,17 +69,7 @@ If the panel covers the box you are looking for, drag the panel aside or make it
 
 ![The code panel for flow.js:399-401, opened from the entry points, with the drawFlow, NS and flows boxes ringed in the After flow](images/preview-highlight.png)
 
-## 6. Read findings on the flow
-
-Every PR overview ends with a code review. Nothing to install: your agent reviews the same base and head as the overview with its own model, and the skill places the findings on the page.
-
-- In the After flow, a badge on a box counts its findings. Red counts critical and high findings, yellow counts medium, and grey counts low. Hover the badge for the severity counts.
-- Click a box to read its findings in the panel, above its files. Each finding shows its severity, category, file and lines, and review text. The first finding's code opens with those lines highlighted; use the eye buttons to show or hide the code. Expand **Suggested code** when a finding includes a fix.
-- The **Findings** section lists the findings on stops and those **Outside this change**. Its summary counts findings, critical or high findings, affected stops and rejected findings. The findings file gives the reasons for rejected findings.
-
-The badges appear only on the After flow because findings refer to the head code. overview-me checks where each finding points, not whether it is correct.
-
-## 7. Check the claims
+## 6. Check the claims
 
 The sections after the flow tell you what to trust and where to look:
 
@@ -90,7 +80,7 @@ The sections after the flow tell you what to trust and where to look:
 
 ![Claims and proof with eight untested criteria, then Read first and Watch out](images/claims.png)
 
-## 8. Map a codebase
+## 7. Map a codebase
 
 A codebase overview draws the whole repo as modules and how they call each other. It works like the flow: hover a module to trace it, click it for its folder and entry points. PR overviews use this map to say where a change sits.
 
@@ -98,7 +88,7 @@ A codebase overview draws the whole repo as modules and how they call each other
 
 The **Features** table lists what users can do and the entry points behind each feature. Ask feature-overview how one of those features works to get a single flow. Each box opens the function, handler or store at that stop.
 
-## 9. Light, dark and phone
+## 8. Light, dark and phone
 
 The page follows your system light or dark mode. The picker in the header switches the color palette: Catppuccin Macchiato on first open, or Plain, Catppuccin, Catppuccin Frappe, Gruvbox, Rose Pine, Rose Pine Moon or Solarized, plus any you add with `--theme`; see [DESIGN.md](../DESIGN.md#palettes) to write one. The page remembers your choice. On a phone, the sections bar sits at the top and panels open as a bottom sheet you can drag taller or shorter. Only one sheet shows at a time; opening either side closes the other.
 

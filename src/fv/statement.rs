@@ -333,10 +333,8 @@ fn check(git: &Git, facts: &Facts, base: &str, head: &str) -> Vec<String> {
             match exists(&s.cite.path, s.cite.line, s.end) {
                 Err(e) => problems.push(format!("{what}: {e}")),
                 Ok(at_head) => {
-                    let want = crate::findings::normalized(s.code.lines());
-                    if want.is_empty()
-                        || want != crate::findings::normalized(at_head.iter().map(String::as_str))
-                    {
+                    let want = normalized(s.code.lines());
+                    if want.is_empty() || want != normalized(at_head.iter().map(String::as_str)) {
                         problems.push(format!(
                             "{what}: its code is not lines {}-{} of {} at head; copy them exactly",
                             s.cite.line, s.end, s.cite.path
@@ -429,4 +427,9 @@ pub(super) fn carry(facts: &mut Facts, changes: &HeadChanges) {
     for t in &mut facts.timestamps {
         at(&mut t.cite);
     }
+}
+
+/// Lines trimmed, blank ones dropped: the code with its layout ignored.
+fn normalized<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    lines.map(str::trim).filter(|l| !l.is_empty()).collect()
 }
