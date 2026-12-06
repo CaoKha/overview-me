@@ -2284,6 +2284,43 @@ mod tests {
     }
 
     #[test]
+    fn anonymous_default_exports_and_namespace_functions_are_boxes() {
+        let repo = TempRepo::new("flow-anon");
+        repo.write("lib.ts", "export function target() { return 1; }\n");
+        let files = |n: u8| {
+            let call = |op: char| format!("return target() {op} {n};");
+            repo.write("a.ts", &format!("import {{ target }} from './lib';\n\nexport default function () {{\n  {}\n}}\n", call('+')));
+            repo.write(
+                "b.ts",
+                &format!(
+                    "import {{ target }} from './lib';\n\nexport default () => {{\n  {}\n}};\n",
+                    call('-')
+                ),
+            );
+            repo.write("c.ts", &format!("import {{ target }} from './lib';\n\nnamespace NS {{\n  export function inner() {{\n    {}\n  }}\n}}\n", call('*')));
+        };
+        files(1);
+        let base = repo.commit("base");
+        files(2);
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let mut symbols: Vec<&str> = map.nodes.iter().map(|n| n.symbol.as_str()).collect();
+        symbols.sort_unstable();
+        assert_eq!(symbols, ["NS.inner", "default", "default"]);
+        let flow = flow_of(&repo, &map);
+        assert!(flow.before.is_some(), "all three files exist at base");
+        let mut at: Vec<String> = flow.after["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .flat_map(|e| e[4].as_array().cloned().unwrap_or_default())
+            .filter_map(|a| a.as_str().map(str::to_owned))
+            .collect();
+        at.sort_unstable();
+        assert_eq!(at, ["a.ts:4", "b.ts:4", "c.ts:5"]);
+    }
+
+    #[test]
     fn rerunning_flow_keeps_hand_edits() {
         let repo = TempRepo::new("flow-keep-edits");
         repo.write("src/services/fee.ts", FEE_BASE);

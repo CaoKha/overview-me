@@ -341,6 +341,11 @@ fn declaration<'t>(
             (name("name")?, "type", None)
         }
         (_, "method_definition") => (name("name")?, "method", None),
+        (_, "function_expression" | "arrow_function" | "generator_function") => {
+            ("default".to_owned(), "function", None)
+        }
+        (_, "class") => ("default".to_owned(), "class", body),
+        (_, "internal_module" | "module") => (name("name")?, "mod", body),
         (_, "lexical_declaration" | "variable_declaration") => {
             let mut cursor = node.walk();
             let declarator = node
@@ -489,10 +494,22 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
     let mut cursor = container.walk();
     for child in container.named_children(&mut cursor) {
         let (decl, exported) = if child.kind() == "export_statement" {
-            match child.child_by_field_name("declaration") {
+            let anonymous = child.child_by_field_name("value").filter(|v| {
+                matches!(
+                    v.kind(),
+                    "function_expression" | "arrow_function" | "generator_function" | "class"
+                )
+            });
+            match child.child_by_field_name("declaration").or(anonymous) {
                 Some(d) => (d, true),
                 None => continue,
             }
+        } else if child.kind() == "expression_statement"
+            && let Some(m) = child
+                .named_child(0)
+                .filter(|m| m.kind() == "internal_module")
+        {
+            (m, false)
         } else {
             let mut c = child.walk();
             let public = child
