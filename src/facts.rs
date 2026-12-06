@@ -1027,6 +1027,7 @@ mod tests {
             "c.ts",
             "const A = 1\nconst B = 2\nconst C = 3\nconst A = 1\nconst B = 2\nconst B = 2\nconst A = 1\n",
         );
+        repo.write(".gitattributes", "*.ts diff=pat\n");
         repo.commit("base");
         repo.write(
             "c.ts",
@@ -1045,16 +1046,15 @@ mod tests {
         let default = units();
         repo.git(&["config", "diff.algorithm", "histogram"]);
         assert_eq!(units(), default);
+        repo.git(&["config", "diff.pat.algorithm", "histogram"]);
+        assert_eq!(units(), default, "a diff driver's algorithm");
         let attributes = repo.path().join(".git/user-attributes");
-        std::fs::write(&attributes, "*.ts diff=pat\n").expect("write attributes");
+        std::fs::write(&attributes, "*.ts -diff\n").expect("write attributes");
         repo.git(&[
             "config",
             "core.attributesFile",
             attributes.to_str().expect("utf-8"),
         ]);
-        repo.git(&["config", "diff.pat.algorithm", "histogram"]);
-        assert_eq!(units(), default, "a diff driver's algorithm");
-        std::fs::write(&attributes, "*.ts -diff\n").expect("write attributes");
         assert_eq!(units(), default, "the user's attributes file");
     }
 
