@@ -51,7 +51,8 @@ pub struct Ident {
 }
 
 /// How an identifier is used, which decides whether it can name a top-level symbol.
-/// Only TypeScript and JavaScript tell members and keys apart; other languages use `Name`.
+/// Only TypeScript and JavaScript tell members and keys apart, and only they and Python tell
+/// types apart; other languages use `Name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Role {
     /// A name on its own: `f` in `f(x)` or `{ f }`.
@@ -61,6 +62,8 @@ pub enum Role {
     Member(String),
     /// A key, field, method or attribute name: `get` in `{ get: h }`. Never a reference.
     Key,
+    /// A name in a type annotation: `Thing` in `x: Thing`. A reference, but not a call.
+    Type,
 }
 
 /// One imported name: `import { name as local } from 'module'`.
@@ -807,8 +810,24 @@ fn collect_identifiers(lang: Lang, node: Node<'_>, src: &[u8], in_import: bool, 
     }
 }
 
+fn in_type(lang: Lang, node: Node<'_>) -> bool {
+    match lang {
+        Lang::TypeScript | Lang::Tsx => node.kind() == "type_identifier",
+        Lang::Python => {
+            std::iter::successors(node.parent(), Node::parent)
+                .map(|n| n.kind())
+                .find(|k| matches!(*k, "type" | "call"))
+                == Some("type")
+        }
+        Lang::Rust | Lang::Go => false,
+    }
+}
+
 /// The role of a leaf identifier. A TypeScript property name is a member access or a key.
 fn role(lang: Lang, node: Node<'_>, src: &[u8]) -> Role {
+    if in_type(lang, node) {
+        return Role::Type;
+    }
     if !matches!(lang, Lang::TypeScript | Lang::Tsx)
         || !matches!(
             node.kind(),

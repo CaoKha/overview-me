@@ -319,7 +319,7 @@ impl<'a> Scope<'a> {
                 }
                 b => in_module(b),
             },
-            Role::Name => {
+            Role::Name | Role::Type => {
                 if p.shadowed(r) {
                     return false;
                 }

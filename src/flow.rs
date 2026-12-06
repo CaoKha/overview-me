@@ -20,7 +20,7 @@ use crate::git::Git;
 use crate::map::{ChangeMap, Node, push_at, read_json, write_json_pretty};
 use crate::rules::{LANE_MAX, MAX_LANES, Rules};
 use crate::scope::Scope;
-use crate::symbols::{self, Ident, Parsed, Symbol};
+use crate::symbols::{self, Ident, Parsed, Role, Symbol};
 
 /// Boxes per row of an ungrouped lane: Before and After share the page width.
 const PER_ROW: usize = 3;
@@ -432,10 +432,10 @@ pub(crate) fn index_references<'a>(
     refs
 }
 
-/// Whether a reference to `sym` is a step in a flow: a call to a function, method, macro or
-/// constructor, or a read of a constant. Naming a type, trait, impl block or module is not.
-fn callable(sym: &Symbol) -> bool {
-    !matches!(sym.kind, "type" | "trait" | "impl" | "mod")
+/// Whether the reference `r` to `sym` is a step in a flow: a call to a function, method, macro
+/// or constructor, or a read of a constant. Naming a type, trait, impl block or module is not.
+fn step(sym: &Symbol, r: &Ident) -> bool {
+    r.role != Role::Type && !matches!(sym.kind, "type" | "trait" | "impl" | "mod")
 }
 
 /// Whether the identifier `name` at `line` is the declaration of a symbol, not a reference.
@@ -539,9 +539,12 @@ fn side(
     let mut g = Graph::default();
     // Into the boxes: every in-scope reference to a box's symbols.
     for (key, code) in boxes {
-        for (dfile, d) in code.decls.iter().filter(|(_, d)| callable(d)) {
+        for (dfile, d) in &code.decls {
             for &(path, p, r) in refs.get(d.ident.as_str()).into_iter().flatten() {
-                if !scope.reaches(path, p, r, dfile, d) || is_declaration(p, &d.ident, r.line) {
+                if !step(d, r)
+                    || !scope.reaches(path, p, r, dfile, d)
+                    || is_declaration(p, &d.ident, r.line)
+                {
                     continue;
                 }
                 match owner(path, r.line) {
@@ -572,7 +575,7 @@ fn side(
                     .into_iter()
                     .flatten()
                     .filter(|(df, d)| {
-                        callable(d)
+                        step(d, r)
                             && scope.reaches(file, p, r, df, d)
                             && !in_box(df, d.start, d.end)
                     })
@@ -2200,6 +2203,36 @@ mod tests {
             "keys are not calls: {:?}",
             flow.callers
         );
+    }
+
+    #[test]
+    fn naming_a_class_as_a_type_is_not_a_call() {
+        let repo = TempRepo::new("flow-type");
+        repo.write("src/b.ts", "export class Thing { a = 1 }\n");
+        let files = |n: u8| {
+            repo.write(
+                "src/a.ts",
+                &format!("import {{ Thing }} from './b'\n\nexport function f(x: Thing): number {{\n  return {n}\n}}\n\nexport function g() {{\n  return new Thing() || {n}\n}}\n"),
+            );
+            repo.write(
+                "src/a.py",
+                &format!("class Thing:\n    pass\n\ndef f(x: Thing) -> int:\n    return {n}\n\ndef g():\n    return Thing() or {n}\n"),
+            );
+        };
+        files(1);
+        let base = repo.commit("base");
+        files(2);
+        let head = repo.commit("head");
+        let flow = flow_of(&repo, &draft(&repo, &base, &head));
+        let mut at: Vec<String> = flow.after["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .flat_map(|e| e[4].as_array().cloned().unwrap_or_default())
+            .filter_map(|a| a.as_str().map(str::to_owned))
+            .collect();
+        at.sort_unstable();
+        assert_eq!(at, ["src/a.py:8", "src/a.ts:8"]);
     }
 
     #[test]
