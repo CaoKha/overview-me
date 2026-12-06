@@ -526,8 +526,12 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
                 .child_by_field_name("value")
                 .map(|v| {
                     std::iter::successors(Some(v), |e| {
+                        let mut cursor = e.walk();
                         (e.kind() == "parenthesized_expression")
-                            .then(|| e.named_child(0))
+                            .then(|| {
+                                e.named_children(&mut cursor)
+                                    .find(|c| !c.kind().ends_with("comment"))
+                            })
                             .flatten()
                     })
                     .last()

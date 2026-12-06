@@ -2346,7 +2346,7 @@ mod tests {
                 ),
             );
             repo.write("c.ts", &format!("import {{ target }} from './lib';\n\nnamespace NS {{\n  export function inner() {{\n    {}\n  }}\n}}\n", call('*')));
-            repo.write("d.ts", &format!("import {{ target }} from './lib';\n\nexport default (function () {{\n  {}\n}});\n", call('/')));
+            repo.write("d.ts", &format!("import {{ target }} from './lib';\n\nexport default (/* why */ function () {{\n  {}\n}});\n", call('/')));
         };
         files(1);
         let base = repo.commit("base");
