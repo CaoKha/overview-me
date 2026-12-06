@@ -51,8 +51,6 @@ pub struct Ident {
 }
 
 /// How an identifier is used, which decides whether it can name a top-level symbol.
-/// TypeScript and JavaScript tell members, keys and types apart, Python keys and types, Go
-/// package names; Rust uses `Name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Role {
     /// A name on its own: `f` in `f(x)` or `{ f }`.

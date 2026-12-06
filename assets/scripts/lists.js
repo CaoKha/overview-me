@@ -35,6 +35,5 @@ for (const li of out.querySelectorAll('ol.steps > li, ol.read > li')) {
   li.append(d);
 }
 
-// Watch out: a leading **Tag** becomes a chip.
-const calloutKind = { breaking: 'bad', security: 'bad', migration: 'warn', race: 'warn', perf: 'warn', subtle: 'note' };
-for (const li of out.querySelectorAll('section[data-name="watch out"] ul.cards > li')) leadChip(li, calloutKind);
+const watchOutTagKind = { breaking: 'bad', security: 'bad', migration: 'warn', race: 'warn', perf: 'warn', subtle: 'note' };
+for (const li of out.querySelectorAll('section[data-name="watch out"] ul.cards > li')) leadChip(li, watchOutTagKind);

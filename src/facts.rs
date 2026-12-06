@@ -309,11 +309,13 @@ pub(crate) fn changed_head_lines(git: &Git, previous: &str, head: &str) -> Resul
         head,
         "--",
     ]);
-    Ok(HeadChanges(parse_diff(&diff_at(git, head, &args)?)))
+    Ok(HeadChanges(parse_diff(&diff_with_head_attributes(
+        git, head, &args,
+    )?)))
 }
 
-/// Runs `git diff` with the `.gitattributes` of `head`, not of the working tree (git 2.40+).
-fn diff_at(git: &Git, head: &str, args: &[&str]) -> Result<Vec<u8>> {
+/// `GIT_ATTR_SOURCE` needs git 2.40+.
+fn diff_with_head_attributes(git: &Git, head: &str, args: &[&str]) -> Result<Vec<u8>> {
     git.run_bytes_env(&[("GIT_ATTR_SOURCE", head)], args)
 }
 
@@ -497,7 +499,7 @@ pub fn changes_in(
     if let Some(p) = &literal {
         args.push(p);
     }
-    let diff = diff_at(git, head, &args)?;
+    let diff = diff_with_head_attributes(git, head, &args)?;
     let merge_base = git.merge_base(base, head)?;
     let files = parse_diff(&diff);
     // Files marked `-diff` in .gitattributes are generated: one check-attr for all of them.
@@ -576,13 +578,12 @@ pub fn changes_in(
                 lines: lines.iter().map(|l| format!("+{l}")).collect(),
             }];
         }
-        // The base side is only needed to judge removed lines.
-        let removes = f
+        let judges_removed_lines = f
             .hunks
             .iter()
             .flat_map(|h| &h.lines)
             .any(|l| l.starts_with('-'));
-        let base_source = if removes {
+        let base_source = if judges_removed_lines {
             git.show(&out.merge_base, &f.old_path).unwrap_or_default()
         } else {
             String::new()
