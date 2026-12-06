@@ -51,8 +51,8 @@ pub struct Ident {
 }
 
 /// How an identifier is used, which decides whether it can name a top-level symbol.
-/// Only TypeScript and JavaScript tell members and keys apart, and only they and Python tell
-/// types apart; other languages use `Name`.
+/// TypeScript and JavaScript tell members, keys and types apart, Python keys and types; other
+/// languages use `Name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Role {
     /// A name on its own: `f` in `f(x)` or `{ f }`.
@@ -827,6 +827,15 @@ fn in_type(lang: Lang, node: Node<'_>) -> bool {
 fn role(lang: Lang, node: Node<'_>, src: &[u8]) -> Role {
     if in_type(lang, node) {
         return Role::Type;
+    }
+    if lang == Lang::Python
+        && node
+            .parent()
+            .filter(|p| p.kind() == "keyword_argument")
+            .and_then(|p| p.child_by_field_name("name"))
+            == Some(node)
+    {
+        return Role::Key;
     }
     if !matches!(lang, Lang::TypeScript | Lang::Tsx)
         || !matches!(

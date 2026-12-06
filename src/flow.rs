@@ -2236,6 +2236,28 @@ mod tests {
     }
 
     #[test]
+    fn a_python_keyword_argument_is_not_a_call() {
+        let repo = TempRepo::new("flow-kwarg");
+        let src = |n: u8| {
+            format!(
+                "def helper():\n    return 1\n\ndef kw():\n    return dict(helper={n})\n\ndef call():\n    return helper() + {n}\n"
+            )
+        };
+        repo.write("src/a.py", &src(1));
+        let base = repo.commit("base");
+        repo.write("src/a.py", &src(2));
+        let head = repo.commit("head");
+        let flow = flow_of(&repo, &draft(&repo, &base, &head));
+        let at: Vec<&Value> = flow.after["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .map(|e| &e[4])
+            .collect();
+        assert_eq!(at, [&json!(["src/a.py:8"])]);
+    }
+
+    #[test]
     fn rerunning_flow_keeps_hand_edits() {
         let repo = TempRepo::new("flow-keep-edits");
         repo.write("src/services/fee.ts", FEE_BASE);
