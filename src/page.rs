@@ -624,7 +624,7 @@ pub fn check_page(
 }
 
 fn list_item(line: &str) -> Option<&str> {
-    if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+    if let Some(item) = ["- ", "* ", "+ "].iter().find_map(|m| line.strip_prefix(m)) {
         return Some(item);
     }
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
@@ -1206,7 +1206,7 @@ mod tests {
 
     #[test]
     fn page_checks() {
-        let md = "# T\n\n## Flow\n### Before: x\n1. old `src/a.ts:9` (base)\n### After: y\n1. new `src/a.ts:9` (N1) and N7\n```flow\n{\"x\": \"N9 `src/zz.ts:1`\"}\n```\n## Open questions\n- REF-1 has no test.\n- does it scale?\n- `src/gone.ts:3` and `src/a.ts:0`\n- None.\n<!-- fill: feature name -->\n- Is `ready` set?\n- Is REF-9 done?\n1. Is this ready?\n2. ``src/a.ts:6`` and `src/a.ts:3-2`\n````md\n```\nexample\n````\n<!-- fill: after a fence -->\n";
+        let md = "# T\n\n## Flow\n### Before: x\n1. old `src/a.ts:9` (base)\n### After: y\n1. new `src/a.ts:9` (N1) and N7\n```flow\n{\"x\": \"N9 `src/zz.ts:1`\"}\n```\n## Open questions\n- REF-1 has no test.\n- does it scale?\n- `src/gone.ts:3` and `src/a.ts:0`\n- None.\n<!-- fill: feature name -->\n- Is `ready` set?\n- Is REF-9 done?\n1. Is this ready?\n2. ``src/a.ts:6`` and `src/a.ts:3-2`\n````md\n```\nexample\n````\n<!-- fill: after a fence -->\n+ Does this retry?\n  - a detail under it\n";
         let ids = Known {
             nodes: ["N1".to_owned()].into(),
             criteria: ["REF-1".to_owned()].into(),
@@ -1239,6 +1239,7 @@ mod tests {
                 "line 20: `src/a.ts:6`: the file has 5 lines at head",
                 "line 20: `src/a.ts:3-2`: the range is reversed",
                 "line 25: slot left to fill: after a fence",
+                "line 26: an open question must cite `path:line`, a file, a node or a criterion: Does this retry?",
             ]
         );
         assert_eq!(cited("http://x.io:80"), None);
