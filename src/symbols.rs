@@ -583,29 +583,48 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
 }
 
 fn is_test_only_cfg(attr: &str) -> bool {
-    let attr: String = attr.split_whitespace().collect();
-    attr.strip_prefix("#[cfg(")
+    let mut code = String::new();
+    let mut rest = attr;
+    while let Some((before, after)) = rest.split_once("/*") {
+        code.push_str(before);
+        rest = after.split_once("*/").map_or("", |(_, after)| after);
+    }
+    code.push_str(rest);
+    let code: String = code.split_whitespace().collect();
+    code.strip_prefix("#[cfg(")
         .and_then(|a| a.strip_suffix(")]"))
         .is_some_and(requires_test)
 }
 
 fn requires_test(predicate: &str) -> bool {
-    let Some(args) = predicate
-        .strip_prefix("all(")
-        .and_then(|a| a.strip_suffix(')'))
-    else {
-        return predicate == "test";
+    let args = |list: &str| -> Vec<String> {
+        let mut depth = 0;
+        list.split(|c| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            c == ',' && depth == 0
+        })
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned)
+        .collect()
     };
-    let mut depth = 0;
-    args.split(|c| {
-        depth += match c {
-            '(' => 1,
-            ')' => -1,
-            _ => 0,
-        };
-        c == ',' && depth == 0
-    })
-    .any(requires_test)
+    let call = |name: &str| {
+        predicate
+            .strip_prefix(name)
+            .and_then(|p| p.strip_prefix('('))
+            .and_then(|p| p.strip_suffix(')'))
+            .map(args)
+    };
+    if let Some(all) = call("all") {
+        all.iter().any(|a| requires_test(a))
+    } else if let Some(any) = call("any") {
+        !any.is_empty() && any.iter().all(|a| requires_test(a))
+    } else {
+        predicate.trim_end_matches(',') == "test"
+    }
 }
 
 const TEST_CALLS: [&str; 3] = ["test", "it", "describe"];
@@ -1363,9 +1382,20 @@ export * as all from './w'
 
     #[test]
     fn a_module_is_test_code_by_its_cfg_not_its_name() {
-        let rs = "pub mod tests {}\n#[cfg(all(test, feature = \"slow\"))]\nmod slow {}\n#[cfg(any(test, doc))]\nmod docs {}\n#[cfg(not(test))]\nmod real {}\n#[cfg(test)]\n// unit\n/// doc\nmod a {}\n#[cfg(test)] /* b */\nmod b {}\n";
+        let rs = "pub mod tests {}\n#[cfg(all(test, feature = \"slow\"))]\nmod slow {}\n#[cfg(any(test, doc))]\nmod docs {}\n#[cfg(not(test))]\nmod real {}\n#[cfg(test)]\n// unit\n/// doc\nmod a {}\n#[cfg(test)] /* b */\nmod b {}\n#[cfg(any(test))]\nmod c {}\n#[cfg(/* only */ test)]\nmod d {}\n#[cfg(test,)]\nmod e {}\n#[cfg(any(test, all(test, unix)))]\nmod f {}\n";
         let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
-        assert_eq!(parsed.test_ranges, vec![(2, 3), (8, 11), (12, 13)]);
+        assert_eq!(
+            parsed.test_ranges,
+            vec![
+                (2, 3),
+                (8, 11),
+                (12, 13),
+                (14, 15),
+                (16, 17),
+                (18, 19),
+                (20, 21)
+            ]
+        );
         let names: Vec<&str> = parsed.symbols.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["tests", "docs", "real"]);
     }
