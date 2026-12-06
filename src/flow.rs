@@ -2524,6 +2524,29 @@ mod tests {
     }
 
     #[test]
+    fn a_go_package_call_does_not_reach_a_local_method_of_that_name() {
+        let repo = TempRepo::new("flow-go-method");
+        repo.write("go.mod", "module ex\n\ngo 1.21\n");
+        repo.write(
+            "util/u.go",
+            "package util\n\nfunc Value() int { return 1 }\n",
+        );
+        let src = |n: u8| {
+            format!(
+                "package main\n\nimport \"ex/util\"\n\ntype worker struct{{}}\n\nfunc (worker) Value() int {{ return 2 }}\n\nfunc Run() int {{\n\treturn util.Value() + {n}\n}}\n"
+            )
+        };
+        repo.write("main.go", &src(1));
+        let base = repo.commit("base");
+        repo.write("main.go", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let flow = flow_of(&repo, &map);
+        assert_eq!(edges(&flow.after), [format!("{}>x1", node_id(&map, "Run"))]);
+        assert_eq!(flow.after["nodes"]["x1"]["paths"], json!(["util/u.go:3"]));
+    }
+
+    #[test]
     fn rerunning_flow_keeps_hand_edits() {
         let repo = TempRepo::new("flow-keep-edits");
         repo.write("src/services/fee.ts", FEE_BASE);

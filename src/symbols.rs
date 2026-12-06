@@ -471,6 +471,7 @@ fn collect_go_package_refs(root: Node<'_>, src: &[u8], out: &mut Parsed) {
         };
         if let (Some(p), Some(m)) = (n.child_by_field_name(package), n.child_by_field_name(name))
             && packages.contains(&text(p, src))
+            && !go_local_before(p, src)
         {
             out.imports.insert(text(m, src));
             if let Some(i) = out
@@ -482,6 +483,39 @@ fn collect_go_package_refs(root: Node<'_>, src: &[u8], out: &mut Parsed) {
             }
         }
     });
+}
+
+fn go_local_before(name: Node<'_>, src: &[u8]) -> bool {
+    let wanted = text(name, src);
+    std::iter::successors(name.parent(), Node::parent)
+        .filter(|f| {
+            matches!(
+                f.kind(),
+                "function_declaration" | "method_declaration" | "func_literal"
+            )
+        })
+        .any(|function| {
+            let mut found = false;
+            walk(function, &mut |n| {
+                found |= n.kind() == "identifier"
+                    && n.start_byte() < name.start_byte()
+                    && text(n, src) == wanted
+                    && n.parent().is_some_and(|b| {
+                        matches!(
+                            b.kind(),
+                            "parameter_declaration"
+                                | "variadic_parameter_declaration"
+                                | "var_spec"
+                                | "const_spec"
+                        ) || (b.kind() == "expression_list"
+                            && b.parent().is_some_and(|d| {
+                                matches!(d.kind(), "short_var_declaration" | "range_clause")
+                                    && d.child_by_field_name("left") == Some(b)
+                            }))
+                    });
+            });
+            found
+        })
 }
 
 fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, out: &mut Parsed) {
