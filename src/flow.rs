@@ -121,6 +121,30 @@ impl Graph {
         push_at(at, format!("{path}:{line}"));
         self.edges.insert((from, to));
     }
+
+    fn keyed_at_head(self, moved: &HashMap<&str, &str>) -> Self {
+        let key = |k: String| match k.strip_prefix("ex:").and_then(|k| k.rsplit_once('#')) {
+            Some((file, name)) if moved.contains_key(file) => format!("ex:{}#{name}", moved[file]),
+            _ => k,
+        };
+        Self {
+            edges: self
+                .edges
+                .into_iter()
+                .map(|(a, b)| (key(a), key(b)))
+                .collect(),
+            at: self
+                .at
+                .into_iter()
+                .map(|((a, b), at)| ((key(a), key(b)), at))
+                .collect(),
+            existing: self
+                .existing
+                .into_iter()
+                .map(|(k, e)| (key(k), e))
+                .collect(),
+        }
+    }
 }
 
 enum Owner {
@@ -937,6 +961,18 @@ pub(crate) fn build(
         &removed,
         &mut head_files,
     )?;
+    let moved: HashMap<&str, &str> = changes
+        .files
+        .iter()
+        .map(|f| (f.old_path.as_str(), f.path.as_str()))
+        .chain(
+            changes
+                .renames
+                .iter()
+                .map(|r| (r.from.as_str(), r.to.as_str())),
+        )
+        .filter(|(from, to)| from != to)
+        .collect();
     let mut base_graph = side(
         git,
         rules,
@@ -944,7 +980,8 @@ pub(crate) fn build(
         &base_scope,
         &boxes_at(false),
         &mut base_files,
-    )?;
+    )?
+    .keyed_at_head(&moved);
     // Pruning changes what is drawn, not whether a base call still exists at head.
     let unpruned_head = map.grouped.then(|| Graph {
         edges: head_graph.edges.clone(),
@@ -2339,6 +2376,29 @@ mod tests {
             edges(&flow.after),
             [format!("{}>x1", node_id(&map, "Other"))]
         );
+    }
+
+    #[test]
+    fn an_unchanged_call_in_a_moved_file_is_neither_added_nor_removed() {
+        let repo = TempRepo::new("flow-moved");
+        let src = |n: u8| {
+            format!(
+                "export function work() {{\n  return {n};\n}}\nexport function aux() {{\n  return work();\n}}\n"
+            )
+        };
+        repo.write("old.ts", &src(1));
+        let base = repo.commit("base");
+        std::fs::remove_file(repo.path().join("old.ts")).expect("remove old.ts");
+        repo.write("neu.ts", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let work = node_id(&map, "work");
+        let flow = flow_of(&repo, &map);
+        let before = flow.before.expect("before");
+        assert_eq!(edges(&before), [format!("x1>{work}")]);
+        assert_eq!(edges(&flow.after), [format!("x1>{work}")]);
+        assert_eq!(before["nodes"]["x1"]["paths"], json!(["old.ts:4-6"]));
+        assert_eq!(flow.after["nodes"]["x1"]["paths"], json!(["neu.ts:4-6"]));
     }
 
     #[test]
