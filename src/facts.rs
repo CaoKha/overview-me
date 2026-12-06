@@ -332,8 +332,9 @@ struct Piece<'p> {
 
 /// Splits one hunk at symbol boundaries and drops lines inside inline test modules.
 /// Blank added lines stay with the code before them; context lines end a piece.
-fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>) -> Vec<Piece<'p>> {
+fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>, base: Option<&Parsed>) -> Vec<Piece<'p>> {
     let in_tests = |line: u32| parsed.is_some_and(|p| p.in_tests(line as usize));
+    let was_in_tests = |line: u32| base.is_some_and(|p| p.in_tests(line as usize));
     let mut out: Vec<Piece<'p>> = Vec::new();
     let mut new_line = hunk.new_start;
     let mut old_line = hunk.old_start;
@@ -365,8 +366,7 @@ fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>) -> Vec<Piece<'p>> {
     let mut dels: Vec<(u32, String)> = Vec::new();
     let mut open = false;
     let flush = |dels: &mut Vec<(u32, String)>, out: &mut Vec<Piece<'p>>, anchor: u32| {
-        if dels.is_empty() || in_tests(anchor) {
-            dels.clear();
+        if dels.is_empty() {
             return;
         }
         let mut diff = vec![format!("  {anchor:>4} ^ (lines removed below)")];
@@ -385,12 +385,14 @@ fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>) -> Vec<Piece<'p>> {
         let (sign, code) = raw.split_at(raw.len().min(1));
         match sign {
             "-" => {
-                dels.push((old_line, format!("-      | {code}")));
+                if !was_in_tests(old_line) {
+                    dels.push((old_line, format!("-      | {code}")));
+                }
                 old_line += 1;
             }
             "+" => {
                 if in_tests(new_line) {
-                    dels.clear();
+                    flush(&mut dels, &mut out, above.max(1));
                 } else {
                     let sym = match out.last() {
                         Some(last) if open && code.trim().is_empty() => last.sym,
@@ -564,19 +566,24 @@ pub fn changes_in(
                 lines: lines.iter().map(|l| format!("+{l}")).collect(),
             }];
         }
-        let all_pieces: Vec<Piece<'_>> = f
+        // The base side is only needed to judge removed lines.
+        let removes = f
             .hunks
             .iter()
-            .flat_map(|h| pieces(h, parsed.as_ref()))
-            .collect();
-        // The base side is only needed to judge removed lines.
-        let base_source = if all_pieces.iter().any(|p| !p.removed.is_empty()) {
+            .flat_map(|h| &h.lines)
+            .any(|l| l.starts_with('-'));
+        let base_source = if removes {
             git.show(&out.merge_base, &f.old_path).unwrap_or_default()
         } else {
             String::new()
         };
         let base_parsed = symbols::parse(&f.old_path, &base_source)?;
         let base_lines: Vec<&str> = base_source.lines().collect();
+        let all_pieces: Vec<Piece<'_>> = f
+            .hunks
+            .iter()
+            .flat_map(|h| pieces(h, parsed.as_ref(), base_parsed.as_ref()))
+            .collect();
         let lane = out.lanes.lane(&f.path);
         let code = symbols::is_code(&f.path);
         for p in all_pieces {
@@ -918,7 +925,7 @@ mod tests {
     #[test]
     fn context_lines_advance_the_head_line_counter() {
         let h = hunk(1, 1, 6, &[" a", "-b", "+B", " c", "+d", " e", "-f", " g"]);
-        let got = pieces(&h, None);
+        let got = pieces(&h, None, None);
         assert_eq!(
             ranges(&got),
             vec![(2, 2, vec![2]), (4, 4, vec![4]), (5, 5, vec![])],
@@ -932,7 +939,7 @@ mod tests {
         let src = "const a = 1\n\nconst b = 2\n";
         let parsed = symbols::parse("x.ts", src).expect("parses");
         let h = hunk(0, 1, 3, &["+const a = 1", "+", "+const b = 2"]);
-        let got: Vec<_> = pieces(&h, parsed.as_ref())
+        let got: Vec<_> = pieces(&h, parsed.as_ref(), None)
             .iter()
             .map(|p| (p.sym.map(|s| s.name.clone()), p.start, p.end))
             .collect();
@@ -944,7 +951,7 @@ mod tests {
 
     #[test]
     fn deletion_only_hunk_is_anchored() {
-        let got = pieces(&hunk(8, 7, 0, &["-gone"]), None);
+        let got = pieces(&hunk(8, 7, 0, &["-gone"]), None, None);
         assert_eq!(
             (got[0].start, got[0].end, got[0].removed.clone()),
             (7, 7, vec![8])
@@ -958,6 +965,7 @@ mod tests {
         let got = pieces(
             &hunk(2, 2, 1, &["-gone", " fn following() {}"]),
             parsed.as_ref(),
+            None,
         );
         assert_eq!(got[0].start, 1);
         assert_eq!(got[0].sym.map(|s| s.name.as_str()), Some("preceding"));
@@ -979,7 +987,38 @@ mod tests {
                 "+}",
             ],
         );
-        assert_eq!(ranges(&pieces(&h, parsed.as_ref())), vec![(1, 1, vec![1])]);
+        assert_eq!(
+            ranges(&pieces(&h, parsed.as_ref(), None)),
+            vec![(1, 1, vec![1])]
+        );
+    }
+
+    #[test]
+    fn removed_lines_are_test_code_only_where_they_sat_at_base() {
+        let repo = crate::testutil::TempRepo::new("removed-near-tests");
+        let tests = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n";
+        let prod = "pub fn transfer(balance: &mut i64) {\n    *balance -= 100;\n}\n";
+        repo.write("after.rs", &format!("pub fn keep() {{}}\n{tests}\n{prod}"));
+        repo.write("gone.rs", &format!("pub fn keep() {{}}\n{tests}"));
+        repo.write("replaced.rs", &format!("pub fn keep() {{}}\n{prod}"));
+        repo.commit("base");
+        repo.write("after.rs", &format!("pub fn keep() {{}}\n{tests}"));
+        repo.write("gone.rs", "pub fn keep() {}\n");
+        repo.write("replaced.rs", &format!("pub fn keep() {{}}\n{tests}"));
+        repo.commit("head");
+
+        let rules = Rules::load(None).expect("rules");
+        let got = changes(&Git::new(repo.path()), &rules, "HEAD~1", "HEAD").expect("changes");
+        let units: Vec<(&str, u32, u32)> = got
+            .units
+            .iter()
+            .map(|u| (u.file.as_str(), u.start, u.end))
+            .collect();
+        assert_eq!(
+            units,
+            vec![("after.rs", 6, 6), ("replaced.rs", 1, 1)],
+            "a removed transfer needs a stop, even when tests replace it; a removed test module does not"
+        );
     }
 
     #[test]

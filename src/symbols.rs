@@ -495,18 +495,24 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
             line(child.start_position().row),
             line(child.end_position().row),
         );
-        if lang == Lang::Rust && kind == "mod" && ident == "tests" {
-            // The range starts at the first `#[cfg(test)]`-style attribute above the module.
-            let mut first = child;
-            while let Some(prev) = first
-                .prev_named_sibling()
-                .filter(|p| p.kind() == "attribute_item")
+        if lang == Lang::Rust && kind == "mod" {
+            let attrs: Vec<Node<'_>> =
+                std::iter::successors(child.prev_named_sibling(), Node::prev_named_sibling)
+                    .take_while(|p| {
+                        matches!(
+                            p.kind(),
+                            "attribute_item" | "line_comment" | "block_comment"
+                        )
+                    })
+                    .filter(|p| p.kind() == "attribute_item")
+                    .collect();
+            if let Some(first) = attrs.last()
+                && attrs.iter().any(|a| is_test_only_cfg(&text(*a, src)))
             {
-                first = prev;
+                out.test_ranges
+                    .push((line(first.start_position().row), end));
+                continue;
             }
-            out.test_ranges
-                .push((line(first.start_position().row), end));
-            continue;
         }
         // Python and Go have no visibility keyword: Python marks private names with a leading
         // underscore, Go exports names that start with a capital letter.
@@ -534,6 +540,32 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
             exported,
         });
     }
+}
+
+fn is_test_only_cfg(attr: &str) -> bool {
+    let attr: String = attr.split_whitespace().collect();
+    attr.strip_prefix("#[cfg(")
+        .and_then(|a| a.strip_suffix(")]"))
+        .is_some_and(requires_test)
+}
+
+fn requires_test(predicate: &str) -> bool {
+    let Some(args) = predicate
+        .strip_prefix("all(")
+        .and_then(|a| a.strip_suffix(')'))
+    else {
+        return predicate == "test";
+    };
+    let mut depth = 0;
+    args.split(|c| {
+        depth += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        c == ',' && depth == 0
+    })
+    .any(requires_test)
 }
 
 const TEST_CALLS: [&str; 3] = ["test", "it", "describe"];
@@ -1242,6 +1274,15 @@ export * as all from './w'
             "fn prod() {}\n\n#[cfg(test)]\n#[allow(dead_code)]\nmod tests {\n    fn t() {}\n}\n";
         let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
         assert_eq!(parsed.test_ranges, vec![(3, 7)]);
+    }
+
+    #[test]
+    fn a_module_is_test_code_by_its_cfg_not_its_name() {
+        let rs = "pub mod tests {}\n#[cfg(all(test, feature = \"slow\"))]\nmod slow {}\n#[cfg(any(test, doc))]\nmod docs {}\n#[cfg(not(test))]\nmod real {}\n#[cfg(test)]\n// unit\n/// doc\nmod a {}\n#[cfg(test)] /* b */\nmod b {}\n";
+        let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
+        assert_eq!(parsed.test_ranges, vec![(2, 3), (8, 11), (12, 13)]);
+        let names: Vec<&str> = parsed.symbols.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["tests", "docs", "real"]);
     }
 
     #[test]
