@@ -285,6 +285,14 @@ fn facts_that_do_not_hold_at_head_are_rejected() {
         lock.contains("its lock must cite one of its own lines"),
         "{lock}"
     );
+    for table in ["\"public\".\"charges\"", "a\\b"] {
+        let quoted = problems(&|f| f["processes"][1]["statements"][0]["table"] = table.into())
+            .expect("a quote or backslash in a table");
+        assert!(
+            quoted.contains("statement settleJob#1: table must not hold \" or \\"),
+            "{quoted}"
+        );
+    }
     let changed = problems(&|f| f["processes"][1]["statements"][0]["changed"] = true.into())
         .expect("the CLI owns changed");
     assert!(changed.contains("unknown field `changed`"), "{changed}");

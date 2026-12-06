@@ -113,7 +113,8 @@ pub(super) struct Statement {
     pub end: usize,
     /// Lines `line` to `end` at head, copied exactly (indentation and blank lines may differ).
     pub code: String,
-    /// The table, or other shared store, it reads or writes.
+    /// The table, or other shared store, it reads or writes, without quotes or backslashes.
+    #[schemars(pattern(r#"^[^"\\]+$"#))]
     pub table: String,
     pub operation: Operation,
     /// A lock the code takes explicitly, such as `for update`.
@@ -344,6 +345,9 @@ fn check(git: &Git, facts: &Facts, base: &str, head: &str) -> Vec<String> {
             }
             if s.table.trim().is_empty() {
                 problems.push(format!("{what}: table is empty"));
+            }
+            if s.table.contains(['"', '\\']) {
+                problems.push(format!("{what}: table must not hold \" or \\"));
             }
             if let Some(tx) = &s.transaction
                 && !tx_ids.contains(tx.as_str())
