@@ -309,6 +309,12 @@ impl<'a> Scope<'a> {
         };
         match &r.role {
             Role::Key => false,
+            Role::Package => {
+                method.is_none()
+                    && sym.exported
+                    && p.imports.contains(&sym.ident)
+                    && !symbols::same_go_package(caller, callee)
+            }
             // `x.m()` on a value: the type check decides, as for any method.
             Role::Member(_) if method.is_some() => by_name(),
             // `q.name` reaches a top-level symbol only through a namespace import of its module.

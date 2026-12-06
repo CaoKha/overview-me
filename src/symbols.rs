@@ -51,8 +51,8 @@ pub struct Ident {
 }
 
 /// How an identifier is used, which decides whether it can name a top-level symbol.
-/// TypeScript and JavaScript tell members, keys and types apart, Python keys and types; other
-/// languages use `Name`.
+/// TypeScript and JavaScript tell members, keys and types apart, Python keys and types, Go
+/// package names; Rust uses `Name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Role {
     /// A name on its own: `f` in `f(x)` or `{ f }`.
@@ -64,6 +64,8 @@ pub enum Role {
     Key,
     /// A name in a type annotation: `Thing` in `x: Thing`. A reference, but not a call.
     Type,
+    /// A name read through an imported Go package: `Helper` in `util.Helper`.
+    Package,
 }
 
 /// One imported name: `import { name as local } from 'module'`.
@@ -258,7 +260,7 @@ pub fn parse(path: &str, source: &str) -> Result<Option<Parsed>> {
         collect_module_links(tree.root_node(), src, &mut parsed);
     }
     if lang == Lang::Go {
-        collect_go_package_refs(tree.root_node(), src, &mut parsed.imports);
+        collect_go_package_refs(tree.root_node(), src, &mut parsed);
     } else {
         collect_qualified_refs(lang, tree.root_node(), src, &mut parsed.imports);
     }
@@ -437,8 +439,8 @@ fn collect_qualified_refs(lang: Lang, root: Node<'_>, src: &[u8], imports: &mut 
 }
 
 /// Go calls another package's names as `pkg.Name`, and imports the package, not the name.
-/// Adds each `Name` used through an imported package to `imports`.
-fn collect_go_package_refs(root: Node<'_>, src: &[u8], imports: &mut HashSet<String>) {
+/// Adds each `Name` used through an imported package to `imports`, with the role `Package`.
+fn collect_go_package_refs(root: Node<'_>, src: &[u8], out: &mut Parsed) {
     let mut packages = HashSet::new();
     walk(root, &mut |n| {
         if n.kind() != "import_spec" {
@@ -471,7 +473,14 @@ fn collect_go_package_refs(root: Node<'_>, src: &[u8], imports: &mut HashSet<Str
         if let (Some(p), Some(m)) = (n.child_by_field_name(package), n.child_by_field_name(name))
             && packages.contains(&text(p, src))
         {
-            imports.insert(text(m, src));
+            out.imports.insert(text(m, src));
+            if let Some(i) = out
+                .identifiers
+                .iter_mut()
+                .find(|i| i.byte == m.start_byte())
+            {
+                i.role = Role::Package;
+            }
         }
     });
 }

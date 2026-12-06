@@ -201,6 +201,7 @@ pub fn weak_edges(map: &ChangeMap, read_head: &dyn Fn(&str) -> Option<String>) -
         let names = |p: &Parsed, r: &symbols::Ident| match &r.role {
             Role::Key => false,
             Role::Name | Role::Type => !p.shadowed(r),
+            Role::Package => true,
             Role::Member(q) => {
                 declared[r.name.as_str()] || p.import_from.get(q).is_some_and(|i| i.name.is_none())
             }
