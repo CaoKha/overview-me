@@ -161,7 +161,7 @@ pub fn run(
                 .flatten()
                 .flat_map(|e| e.get(4).and_then(Value::as_array).into_iter().flatten());
             for span in boxes.chain(arrows).filter_map(Value::as_str) {
-                if cited(span).is_some() {
+                if path_lines(span).is_some() {
                     match citation_problem(span, at, &lines_at) {
                         Some(problem) => flow_errs.push(format!("flow box {problem}")),
                         None => citations.push((at.to_owned(), span.to_owned())),
@@ -185,7 +185,8 @@ pub fn run(
     }
     let mut ranges = HashMap::new();
     for (at, span) in citations {
-        let Some((path, from, to)) = cited(&span).filter(|&(_, from, to)| from > 0 && from <= to)
+        let Some((path, from, to)) =
+            path_lines(&span).filter(|&(_, from, to)| from > 0 && from <= to)
         else {
             continue;
         };
@@ -440,15 +441,19 @@ pub fn render(
 
 /// `path:line` or `path:start-end` in a code span: the path and the first and last lines cited.
 fn cited(span: &str) -> Option<(&str, usize, usize)> {
+    path_lines(span).filter(|(path, _, _)| {
+        !path.contains(char::is_whitespace)
+            && (path.contains('/') || path.contains('.'))
+            && !path.contains("://")
+    })
+}
+
+fn path_lines(span: &str) -> Option<(&str, usize, usize)> {
     let (path, lines) = span.rsplit_once(':')?;
     let ok_lines = lines
         .split('-')
         .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    let ok_path = !path.is_empty()
-        && !path.contains(char::is_whitespace)
-        && (path.contains('/') || path.contains('.'))
-        && !path.contains("://");
-    if !(ok_lines && ok_path) {
+    if path.is_empty() || !ok_lines {
         return None;
     }
     let from = lines.split('-').next()?.parse().ok()?;
@@ -508,7 +513,7 @@ fn citation_problem(
     sha: &str,
     lines_at: &dyn Fn(&str, &str) -> Option<usize>,
 ) -> Option<String> {
-    let (path, from, last) = cited(span)?;
+    let (path, from, last) = path_lines(span)?;
     let short = short(sha);
     match lines_at(sha, path) {
         None => Some(format!("`{span}`: no such file at {short}")),
@@ -1126,6 +1131,27 @@ mod tests {
         ] {
             assert!(got.contains(&want), "{want} in {got}");
         }
+    }
+
+    #[test]
+    fn a_flow_box_may_cite_a_file_with_a_space() {
+        let repo = crate::testutil::TempRepo::new("flow-box-space");
+        repo.write("cost estimate.ts", "a\nb\n");
+        let base = repo.commit("base");
+        repo.write("cost estimate.ts", "a\nc\n");
+        let head = repo.commit("head");
+        let md = repo.path().join(format!("{head}.md"));
+        let flow = r#"```flow
+{"nodes":{"c":{"label":"C","paths":["cost estimate.ts:1-2","cost estimate.ts"]}},
+ "tiers":[[{"name":"code","ids":["c"]}]],
+ "edges":[["c","c","calls",null,["cost estimate.ts:2"]]]}
+```"#;
+        std::fs::write(&md, format!("# T\n{flow}\n")).expect("write overview");
+        repo.write(
+            &format!("{head}.json"),
+            &serde_json::json!({"base": base, "nodes": [{"id": "N1"}]}).to_string(),
+        );
+        run(&Git::new(repo.path()), &md, None, true, &[]).expect("a path with a space is a file");
     }
 
     #[test]
