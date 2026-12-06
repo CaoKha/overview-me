@@ -131,14 +131,8 @@ fn draft_nodes(units: &[Unit]) -> Vec<Draft<'_>> {
                 } else {
                     Risk::Skim
                 },
-                // Hunks inside one symbol share a site; top-level hunks are scattered across
-                // the file, so each keeps its own and no site spans a function between them.
                 sites: if first.span.is_some() {
-                    vec![Site {
-                        file: first.file.clone(),
-                        start: us.iter().map(|u| u.start).min().unwrap_or(first.start),
-                        end: us.iter().map(|u| u.end).max().unwrap_or(first.end),
-                    }]
+                    symbol_sites(&us, units)
                 } else {
                     us.iter()
                         .map(|u| Site {
@@ -153,6 +147,26 @@ fn draft_nodes(units: &[Unit]) -> Vec<Draft<'_>> {
             Draft { node, units: us }
         })
         .collect()
+}
+
+fn symbol_sites(group: &[&Unit], all: &[Unit]) -> Vec<Site> {
+    let first = group[0];
+    let foreign_between = |from: u32, to: u32| {
+        all.iter()
+            .any(|u| u.file == first.file && u.span != first.span && from < u.start && u.start < to)
+    };
+    let mut sites: Vec<Site> = Vec::new();
+    for u in group {
+        match sites.last_mut() {
+            Some(last) if !foreign_between(last.end, u.start) => last.end = last.end.max(u.end),
+            _ => sites.push(Site {
+                file: u.file.clone(),
+                start: u.start,
+                end: u.end,
+            }),
+        }
+    }
+    sites
 }
 
 /// Moves `from` into `into`: its sites after the main site, its hunks, and a `read` risk.
@@ -1426,5 +1440,32 @@ mod tests {
         let again: ChangeMap =
             serde_json::from_str(&std::fs::read_to_string(&map_path).expect("map")).expect("json");
         assert_eq!(again.nodes[0].caption, "returns y(2)");
+    }
+
+    #[test]
+    fn a_changed_class_and_its_changed_method_draft_a_valid_map() {
+        let repo = crate::testutil::TempRepo::new("nested-draft");
+        repo.write("src/a.ts", "export const x = 1\n");
+        let base = repo.commit("base");
+        repo.write(
+            "src/a.ts",
+            "export const x = 1\n\nexport class Fee {\n  rate = 2\n  charge(x: number) {\n    return x * this.rate\n  }\n}\n",
+        );
+        let head = repo.commit("head");
+        let git = Git::new(repo.path());
+        let rules = Rules::load(None).expect("rules");
+        let map_path =
+            run(&git, &rules, &base, &head, None, None, &Options::default()).expect("extract");
+        let mut map: ChangeMap =
+            serde_json::from_str(&std::fs::read_to_string(&map_path).expect("map")).expect("json");
+        for node in &mut map.nodes {
+            node.caption = "labelled".into();
+        }
+        std::fs::write(&map_path, serde_json::to_string(&map).expect("json")).expect("write");
+        assert!(
+            crate::validate::run(&git, &rules, &map_path).expect("validate"),
+            "{:#?}",
+            map.nodes
+        );
     }
 }
