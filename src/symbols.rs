@@ -636,15 +636,23 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestDecl> {
     }
     let callee = node.child_by_field_name("function")?;
     // `test(`, `it.only(`, or `test.for(cases)(` / `test.each(cases)(`: find the root identifier.
-    let root = match callee.kind() {
-        "identifier" => callee,
-        "member_expression" => member_root(callee)?,
+    let chain = match callee.kind() {
+        "identifier" | "member_expression" => callee,
         "call_expression" => callee
             .child_by_field_name("function")
-            .filter(|f| f.kind() == "member_expression")
-            .and_then(member_root)?,
+            .filter(|f| f.kind() == "member_expression")?,
         _ => return None,
     };
+    let root = match chain.kind() {
+        "identifier" => chain,
+        _ => member_root(chain)?,
+    };
+    if text(chain, src)
+        .split('.')
+        .any(|p| matches!(p.trim(), "skip" | "todo"))
+    {
+        return None;
+    }
     // `fooTest(` covers vitest fixtures made with `const fooTest = test.extend(…)`.
     let name = text(root, src);
     if !TEST_CALLS.contains(&name.as_str()) && !name.ends_with("Test") {
@@ -1245,6 +1253,13 @@ export * as all from './w'
             got,
             vec![("outer", 1), ("does x", 2), ("y", 3), ("w", 5), ("v %i", 6)]
         );
+
+        let skipped = "it.todo('later')\ntest.skip('off', () => {})\ndescribe.skip.each([1])('x', () => {})\nit.skipIf(ci)('flaky', () => {})\n";
+        let parsed = parse("b.test.ts", skipped)
+            .expect("parses")
+            .expect("typescript");
+        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(got, vec!["flaky"], "todo and skip never run");
 
         let rs = "mod tests {\n    #[test]\n    fn works() {}\n    fn helper() {}\n}\n";
         let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
