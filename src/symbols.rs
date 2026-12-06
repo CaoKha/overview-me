@@ -838,7 +838,12 @@ fn collect_identifiers(lang: Lang, node: Node<'_>, src: &[u8], in_import: bool, 
 
 fn in_type(lang: Lang, node: Node<'_>) -> bool {
     match lang {
-        Lang::TypeScript | Lang::Tsx => node.kind() == "type_identifier",
+        Lang::TypeScript | Lang::Tsx => {
+            node.kind() == "type_identifier"
+                || (node.kind() == "identifier"
+                    && std::iter::successors(node.parent(), Node::parent)
+                        .any(|n| n.kind() == "type_query"))
+        }
         Lang::Python => {
             std::iter::successors(node.parent(), Node::parent)
                 .map(|n| n.kind())
