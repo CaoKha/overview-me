@@ -1266,7 +1266,10 @@ fn main_folder(item: &Item, after: bool) -> &Path {
         &item.base_paths
     };
     let path = paths.first().map_or("", String::as_str);
-    let file = path.rsplit_once(':').map_or(path, |(file, _lines)| file);
+    let file = path
+        .rsplit_once(':')
+        .filter(|(_, lines)| lines.split('-').all(|n| n.parse::<usize>().is_ok()))
+        .map_or(path, |(file, _)| file);
     Path::new(file).parent().unwrap_or_else(|| Path::new(""))
 }
 
@@ -1518,7 +1521,7 @@ mod tests {
         let items: Vec<Item> = [
             ("d", "x/d.rs:3"),
             ("a", "x/fees/a.rs:1-2"),
-            ("c", "x/codes/c.rs"),
+            ("c", "x/co:des/c.rs"),
             ("b", "x/fees/b.rs:1"),
         ]
         .into_iter()
@@ -1549,7 +1552,7 @@ mod tests {
             after["tiers"],
             json!([[{ "name": "x", "ids": ["a", "b", "c", "d"], "groups": [
                 { "name": "fees", "ids": ["a", "b"] },
-                { "name": "codes", "ids": ["c"] }
+                { "name": "co:des", "ids": ["c"] }
             ] }]])
         );
         let (before, _) = diagram(&items, &short, &graph, &graph, false);
