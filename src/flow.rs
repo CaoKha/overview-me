@@ -2260,7 +2260,7 @@ mod tests {
         let files = |n: u8| {
             repo.write(
                 "src/a.ts",
-                &format!("import {{ Thing }} from './b'\n\nexport function f(x: Thing): number {{\n  return {n}\n}}\n\nexport function g() {{\n  return new Thing() || {n}\n}}\n\nexport function h(x: typeof Thing): number {{\n  return {n}\n}}\n"),
+                &format!("import {{ Thing }} from './b'\nimport * as lib from './b'\nexport function f(x: Thing): number {{\n  return {n}\n}}\n\nexport function g() {{\n  return new Thing() || {n}\n}}\n\nexport function h(x: typeof Thing): number {{\n  return {n}\n}}\n\nexport function k(x: typeof lib.Thing): number {{\n  return {n}\n}}\n"),
             );
             repo.write(
                 "src/a.py",

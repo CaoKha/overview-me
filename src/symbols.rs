@@ -953,7 +953,7 @@ fn in_type(lang: Lang, node: Node<'_>) -> bool {
     match lang {
         Lang::TypeScript | Lang::Tsx => {
             node.kind() == "type_identifier"
-                || (node.kind() == "identifier"
+                || (matches!(node.kind(), "identifier" | "property_identifier")
                     && std::iter::successors(node.parent(), Node::parent)
                         .any(|n| n.kind() == "type_query"))
         }
