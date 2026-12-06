@@ -615,8 +615,12 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
 }
 
 fn is_test_only_cfg(attr: &str) -> bool {
+    let attr: String = attr
+        .lines()
+        .map(|l| l.split_once("//").map_or(l, |(code, _)| code))
+        .collect();
     let mut code = String::new();
-    let mut rest = attr;
+    let mut rest = attr.as_str();
     while let Some((before, after)) = rest.split_once("/*") {
         code.push_str(before);
         rest = after.split_once("*/").map_or("", |(_, after)| after);
@@ -1486,7 +1490,7 @@ export * as all from './w'
 
     #[test]
     fn a_module_is_test_code_by_its_cfg_not_its_name() {
-        let rs = "pub mod tests {}\n#[cfg(all(test, feature = \"slow\"))]\nmod slow {}\n#[cfg(any(test, doc))]\nmod docs {}\n#[cfg(not(test))]\nmod real {}\n#[cfg(test)]\n// unit\n/// doc\nmod a {}\n#[cfg(test)] /* b */\nmod b {}\n#[cfg(any(test))]\nmod c {}\n#[cfg(/* only */ test)]\nmod d {}\n#[cfg(test,)]\nmod e {}\n#[cfg(any(test, all(test, unix)))]\nmod f {}\n";
+        let rs = "pub mod tests {}\n#[cfg(all(test, feature = \"slow\"))]\nmod slow {}\n#[cfg(any(test, doc))]\nmod docs {}\n#[cfg(not(test))]\nmod real {}\n#[cfg(test)]\n// unit\n/// doc\nmod a {}\n#[cfg(test)] /* b */\nmod b {}\n#[cfg(any(test))]\nmod c {}\n#[cfg(/* only */ test)]\nmod d {}\n#[cfg(test,)]\nmod e {}\n#[cfg(any(test, all(test, unix)))]\nmod f {}\n#[cfg( // tests only\n    test)]\nmod g {}\n";
         let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
         assert_eq!(
             parsed.test_ranges,
@@ -1497,7 +1501,8 @@ export * as all from './w'
                 (14, 15),
                 (16, 17),
                 (18, 19),
-                (20, 21)
+                (20, 21),
+                (22, 24)
             ]
         );
         let names: Vec<&str> = parsed.symbols.iter().map(|s| s.name.as_str()).collect();
