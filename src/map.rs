@@ -35,7 +35,6 @@ pub struct ChangeMap {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<String>,
     pub criteria: Vec<Criterion>,
-    #[schemars(length(min = 1))]
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
     /// Every node id once, in reading order.

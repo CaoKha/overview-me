@@ -54,8 +54,7 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/Node"
-      },
-      "minItems": 1
+      }
     },
     "path": {
       "description": "Only this repo-relative path is covered.",

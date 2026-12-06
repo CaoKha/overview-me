@@ -247,9 +247,6 @@ pub fn check(
             ));
         }
     }
-    if map.nodes.is_empty() {
-        problems.push("the map has no nodes".into());
-    }
     for id in duplicates(map.nodes.iter().map(|n| n.id.as_str())) {
         problems.push(format!("duplicate node id {id}"));
     }
@@ -1055,16 +1052,24 @@ mod tests {
     }
 
     #[test]
-    fn what_the_schema_requires_is_checked() {
+    fn a_node_needs_a_symbol() {
         let (mut map, changes, tested) = fixture();
         map.nodes[0].symbol = " ".into();
         assert_eq!(
             problems(&map, &changes, &tested),
             vec!["N1: symbol is empty"]
         );
+    }
+
+    #[test]
+    fn a_change_to_tests_only_maps_to_no_nodes() {
+        let (mut map, mut changes, tested) = fixture();
+        changes.units.clear();
         map.nodes.clear();
-        let got = problems(&map, &changes, &tested);
-        assert!(got.contains(&"the map has no nodes".to_string()), "{got:?}");
+        map.criteria.clear();
+        map.tour.clear();
+        map.callouts.clear();
+        assert_eq!(problems(&map, &changes, &tested), Vec::<String>::new());
     }
 
     #[test]
