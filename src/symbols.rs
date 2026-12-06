@@ -680,13 +680,15 @@ fn attribute_path(attr: &str) -> &str {
 }
 
 fn member_root(member: Node<'_>) -> Option<Node<'_>> {
-    member
-        .child_by_field_name("object")
-        .filter(|o| o.kind() == "identifier")
+    std::iter::successors(member.child_by_field_name("object"), |o| {
+        (o.kind() == "member_expression")
+            .then(|| o.child_by_field_name("object"))
+            .flatten()
+    })
+    .last()
+    .filter(|o| o.kind() == "identifier")
 }
 
-/// `test('name', …)`, `it.only('name', …)`, `describe('name', …)`, a fn with a `#[…test]`
-/// attribute, a Python `def test…`, or a Go `func TestX` / `BenchmarkX` / `FuzzX` / `ExampleX`.
 enum TestNode {
     Runs(TestDecl),
     Skipped,
@@ -704,6 +706,8 @@ fn collect_tests(lang: Lang, node: Node<'_>, src: &[u8], out: &mut Vec<TestDecl>
     }
 }
 
+/// `test('name', …)`, `it.only('name', …)`, `describe('name', …)`, a fn with a `#[…test]`
+/// attribute, a Python `def test…`, or a Go `func TestX` / `BenchmarkX` / `FuzzX` / `ExampleX`.
 fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestNode> {
     if lang == Lang::Go {
         if node.kind() != "function_declaration" {
@@ -730,11 +734,10 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestNode> {
         if !name.starts_with("test") {
             return None;
         }
-        let mut cursor = node.walk();
-        let skipped = node
-            .parent()
+        let skipped = std::iter::successors(node.parent(), Node::parent)
             .filter(|p| p.kind() == "decorated_definition")
-            .is_some_and(|p| {
+            .any(|p| {
+                let mut cursor = p.walk();
                 p.named_children(&mut cursor)
                     .filter(|d| d.kind() == "decorator")
                     .any(|d| is_skip_mark(&text(d, src)))
@@ -754,7 +757,13 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestNode> {
         }
         let attrs: Vec<Node<'_>> =
             std::iter::successors(node.prev_named_sibling(), Node::prev_named_sibling)
-                .take_while(|a| a.kind() == "attribute_item")
+                .take_while(|a| {
+                    matches!(
+                        a.kind(),
+                        "attribute_item" | "line_comment" | "block_comment"
+                    )
+                })
+                .filter(|a| a.kind() == "attribute_item")
                 .collect();
         let test = attrs.iter().find(|a| is_test_attribute(&text(**a, src)))?;
         if attrs
@@ -816,11 +825,14 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestNode> {
 }
 
 fn is_skip_mark(decorator: &str) -> bool {
-    let mark = decorator.trim_start_matches('@').trim();
-    ["pytest.mark.skip", "unittest.skip"].iter().any(|m| {
-        mark.strip_prefix(m)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('('))
-    })
+    let mark: String = decorator.split_whitespace().collect();
+    let mark = mark.trim_start_matches('@');
+    ["pytest.mark.skip", "mark.skip", "unittest.skip"]
+        .iter()
+        .any(|m| {
+            mark.strip_prefix(m)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('('))
+        })
 }
 
 /// Comment nodes, plus Python docstrings: a statement that is only a string literal.
@@ -1441,19 +1453,19 @@ export * as all from './w'
         let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(got, vec!["flaky"], "todo and skip never run");
 
-        let inside = "describe.skip('off', () => {\n  it('a', () => {})\n})\ntest.fixme('broken', () => {})\ntest. /* off */ skip('c', () => {})\nxit('x', () => {})\nxdescribe('xd', () => { test('b', () => {}) })\ntest('on', () => {})\n";
+        let inside = "describe.skip('off', () => {\n  it('a', () => {})\n})\ntest.fixme('broken', () => {})\ntest. /* off */ skip('c', () => {})\ndescribe.skip.each([1])('suite %i', () => {\n  test('inside skipped suite', () => {})\n})\nxit('x', () => {})\nxdescribe('xd', () => { test('b', () => {}) })\ntest('on', () => {})\n";
         let parsed = parse("c.test.ts", inside)
             .expect("parses")
             .expect("typescript");
         let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(got, vec!["on"], "a skipped suite skips its tests");
 
-        let rs = "#[test]\n#[ignore]\nfn slow() {}\n#[ignore = \"flaky\"]\n#[test]\nfn flaky() {}\n#[test]\nfn on() {}\n";
+        let rs = "#[test]\n#[ignore]\nfn slow() {}\n#[ignore]\n// flaky on CI\n#[test]\nfn commented() {}\n#[ignore = \"flaky\"]\n#[test]\nfn flaky() {}\n#[test]\nfn on() {}\n";
         let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
         let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(got, vec!["on"], "#[ignore] tests do not run");
 
-        let py = "import pytest\n\n@pytest.mark.skip\ndef test_off():\n    pass\n\n@pytest.mark.skip(reason='x')\ndef test_off2():\n    pass\n\n@pytest.mark.skipif(ci, reason='x')\ndef test_maybe():\n    pass\n\ndef test_on():\n    pass\n";
+        let py = "import pytest\n\n@pytest.mark.skip\ndef test_off():\n    pass\n\n@pytest.mark.skip(reason='x')\ndef test_off2():\n    pass\n\n@pytest.mark.skipif(ci, reason='x')\ndef test_maybe():\n    pass\n\n@pytest.mark.skip (reason='x')\ndef test_spaced():\n    pass\n\n@pytest.mark.skip\nclass TestOff:\n    def test_inside(self):\n        pass\n\nfrom pytest import mark\n\n@mark.skip\ndef test_alias():\n    pass\n\ndef test_on():\n    pass\n";
         let parsed = parse("test_a.py", py).expect("parses").expect("python");
         let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(got, vec!["test_maybe", "test_on"], "pytest skip marks");
