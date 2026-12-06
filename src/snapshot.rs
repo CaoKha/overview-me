@@ -80,8 +80,16 @@ mod tests {
         repo.write("new/untracked.txt", "u\n");
         repo.write("ignored.txt", "i\n");
         let status_before = repo.git(&["status", "--porcelain"]);
+        std::fs::File::options()
+            .write(true)
+            .open(repo.path().join(".gitignore"))
+            .and_then(|f| f.set_modified(std::time::SystemTime::UNIX_EPOCH))
+            .expect("age .gitignore");
+        let index = || std::fs::read(repo.path().join(".git/index")).expect("index");
+        let index_before = index();
 
         let snap = run(&git).expect("snapshot");
+        assert_eq!(index(), index_before, "index file untouched");
         assert_ne!(snap, head);
         assert_eq!(repo.git(&["rev-parse", &format!("{snap}^")]), head);
         assert_eq!(repo.git(&["show", &format!("{snap}:a.txt")]), "two");
