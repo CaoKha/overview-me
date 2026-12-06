@@ -2459,7 +2459,7 @@ mod tests {
         let repo = TempRepo::new("map-type-use");
         let src = |n: u8| {
             format!(
-                "export class Thing {{\n  a = {n}\n}}\n\nexport function f(x: Thing) {{\n  return {n}\n}}\n\nexport function g() {{\n  return new Thing() || {n}\n}}\n"
+                "export class Thing {{\n  a = {n}\n}}\n\nexport function f(x: Thing) {{\n  return {n}\n}}\n\nexport function g() {{\n  return new Thing() || {n}\n}}\n\nexport function h(x: Thing) {{\n  return new Thing() || x || {n}\n}}\n"
             )
         };
         repo.write("a.ts", &src(1));
@@ -2477,7 +2477,8 @@ mod tests {
             edges,
             [
                 ("f", "Thing", EdgeKind::Uses),
-                ("g", "Thing", EdgeKind::Calls)
+                ("g", "Thing", EdgeKind::Calls),
+                ("h", "Thing", EdgeKind::Calls)
             ]
         );
     }
