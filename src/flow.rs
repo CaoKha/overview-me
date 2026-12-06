@@ -1074,23 +1074,7 @@ pub(crate) fn build(
     items.sort_by(|a, b| {
         (lane_index[&a.lane], a.order, &a.key).cmp(&(lane_index[&b.lane], b.order, &b.key))
     });
-    // Short keys: node ids stay, removed symbols are r1…, unchanged code x1….
-    let mut short: HashMap<String, String> = HashMap::new();
-    let (mut r, mut x) = (0, 0);
-    for i in &items {
-        let k = match i.kind {
-            Kind::Existing => {
-                x += 1;
-                format!("x{x}")
-            }
-            _ if i.key.starts_with("rm:") => {
-                r += 1;
-                format!("r{r}")
-            }
-            _ => i.key.clone(),
-        };
-        short.insert(i.key.clone(), k);
-    }
+    let short = short_keys(&items);
 
     let before_has_change = items
         .iter()
@@ -1247,6 +1231,27 @@ fn arrange_lanes(items: &mut [Item], graphs: [&Graph; 2]) -> HashMap<String, usi
         .collect()
 }
 
+fn short_keys(items: &[Item]) -> HashMap<String, String> {
+    let (mut r, mut x) = (0, 0);
+    items
+        .iter()
+        .map(|i| {
+            let k = match i.kind {
+                Kind::Existing => {
+                    x += 1;
+                    format!("x{x}")
+                }
+                _ if i.key.starts_with("rm:") => {
+                    r += 1;
+                    format!("r{r}")
+                }
+                _ => i.key.clone(),
+            };
+            (i.key.clone(), k)
+        })
+        .collect()
+}
+
 fn main_folder(item: &Item, after: bool) -> &Path {
     let paths = if after {
         &item.head_paths
@@ -1254,8 +1259,8 @@ fn main_folder(item: &Item, after: bool) -> &Path {
         &item.base_paths
     };
     let path = paths.first().map_or("", String::as_str);
-    // The line suffix is part of the filename, which parent discards.
-    Path::new(path).parent().unwrap_or_else(|| Path::new(""))
+    let file = path.rsplit_once(':').map_or(path, |(file, _lines)| file);
+    Path::new(file).parent().unwrap_or_else(|| Path::new(""))
 }
 
 /// One `flow` block: the boxes present at this side, in lanes grouped by folder or split into

@@ -75,6 +75,7 @@ function codePre(...previews) {
   }
   return pre;
 }
+const MAX_LCS_CELLS = 4_000_000;
 function lineDiff(base, head) {
   let start = 0, end = 0;
   while (start < base.length && start < head.length && base[start] === head[start]) start++;
@@ -82,8 +83,7 @@ function lineDiff(base, head) {
     && base[base.length - end - 1] === head[head.length - end - 1]) end++;
   const a = base.slice(start, base.length - end), b = head.slice(start, head.length - end);
   const width = b.length + 1;
-  // ponytail: Bound the quadratic LCS table so large ranges keep the plain base preview.
-  if ((a.length + 1) * width > 4_000_000) return null;
+  if ((a.length + 1) * width > MAX_LCS_CELLS) return null;
   const lcs = new Uint32Array((a.length + 1) * width);
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
