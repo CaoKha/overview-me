@@ -246,6 +246,9 @@ pub fn check(
             ));
         }
     }
+    if map.nodes.is_empty() {
+        problems.push("the map has no nodes".into());
+    }
     for id in duplicates(map.nodes.iter().map(|n| n.id.as_str())) {
         problems.push(format!("duplicate node id {id}"));
     }
@@ -285,6 +288,9 @@ pub fn check(
     for n in &map.nodes {
         if !is_numbered(&n.id, "N") {
             problems.push(format!("node id {:?} must look like N1", n.id));
+        }
+        if n.symbol.trim().is_empty() {
+            problems.push(format!("{}: symbol is empty", n.id));
         }
         if n.caption.trim().is_empty() {
             problems.push(format!("{}: caption is empty", n.id));
@@ -1045,6 +1051,19 @@ mod tests {
             got.iter().any(|p| p.starts_with("criterion id \"R1\"")),
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn what_the_schema_requires_is_checked() {
+        let (mut map, changes, tested) = fixture();
+        map.nodes[0].symbol = " ".into();
+        assert_eq!(
+            problems(&map, &changes, &tested),
+            vec!["N1: symbol is empty"]
+        );
+        map.nodes.clear();
+        let got = problems(&map, &changes, &tested);
+        assert!(got.contains(&"the map has no nodes".to_string()), "{got:?}");
     }
 
     #[test]
