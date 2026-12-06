@@ -1032,7 +1032,7 @@ fn extract(
             for action in &group.actions {
                 let changed = std::iter::once((&action.cite.path, action.cite.line, action.end))
                     .chain(action.parts.iter().map(|(p, a, b)| (p, *a, *b)))
-                    .any(|(path, a, b)| (a..=b).any(|l| changes.changed(path, l)));
+                    .any(|(path, a, b)| changes.changed(path, a, b));
                 if let Some(body) = fills.get_mut(&action.name)
                     && changed
                     && skeleton::filled(body)

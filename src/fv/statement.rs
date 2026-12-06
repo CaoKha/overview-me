@@ -244,7 +244,7 @@ fn into_loaded(facts: Facts, changes: &HeadChanges) -> Loaded {
     for p in facts.processes {
         let mut steps = Vec::new();
         for (k, mut s) in p.statements.into_iter().enumerate() {
-            s.changed = (s.cite.line..=s.end).any(|l| changes.changed(&s.cite.path, l));
+            s.changed = changes.changed(&s.cite.path, s.cite.line, s.end);
             steps.push(Step {
                 statement: statements.len(),
                 transaction: s.transaction.clone(),

@@ -257,14 +257,18 @@ const DIFF_FLAGS: &[&str] = &[
 pub(crate) struct HeadChanges(Vec<FileDiff>);
 
 impl HeadChanges {
-    pub(crate) fn changed(&self, path: &str, line: usize) -> bool {
+    pub(crate) fn changed(&self, path: &str, from: usize, to: usize) -> bool {
         self.0.iter().any(|f| {
             f.path == path
                 && (f.deleted
                     || f.binary
                     || f.hunks.iter().any(|h| {
                         let start = h.new_start as usize;
-                        (start..start + h.new_count as usize).contains(&line)
+                        if h.new_count == 0 {
+                            (from..to).contains(&start)
+                        } else {
+                            start <= to && from < start + h.new_count as usize
+                        }
                     }))
         })
     }
@@ -996,6 +1000,22 @@ mod tests {
             ranges(&pieces(&h, parsed.as_ref(), None)),
             vec![(1, 1, vec![1])]
         );
+    }
+
+    #[test]
+    fn a_range_that_only_lost_a_line_is_changed() {
+        let repo = crate::testutil::TempRepo::new("head-changes-removal");
+        repo.write("q.ts", "a\nb\nc\nd\nFOR UPDATE\ne\n");
+        let base = repo.commit("base");
+        repo.write("q.ts", "a\nb\nc\nd\ne\n");
+        let head = repo.commit("head");
+        let changes = changed_head_lines(&Git::new(repo.path()), &base, &head).expect("diff");
+        assert!(
+            changes.changed("q.ts", 3, 5),
+            "the removal sits inside 3..=5"
+        );
+        assert!(!changes.changed("q.ts", 1, 3));
+        assert!(!changes.changed("q.ts", 5, 5));
     }
 
     #[test]
