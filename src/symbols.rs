@@ -265,11 +265,7 @@ pub fn parse(path: &str, source: &str) -> Result<Option<Parsed>> {
         collect_qualified_refs(lang, tree.root_node(), src, &mut parsed.imports);
     }
     if lang.collects_tests(path) {
-        walk(tree.root_node(), &mut |node| {
-            if let Some(decl) = test_decl(lang, node, src) {
-                parsed.tests.push(decl);
-            }
-        });
+        collect_tests(lang, tree.root_node(), src, &mut parsed.tests);
     }
     collect_comments(lang, tree.root_node(), &mut parsed.comments);
     Ok(Some(parsed))
@@ -631,12 +627,16 @@ const TEST_CALLS: [&str; 3] = ["test", "it", "describe"];
 
 /// `#[test]`, `#[tokio::test]`, `#[rstest]`: the attribute path ends in `test`. `#[cfg(test)]` does not.
 fn is_test_attribute(attr: &str) -> bool {
-    let inner = attr.trim().trim_start_matches("#[").trim_end_matches(']');
-    let path = inner
+    attribute_path(attr).ends_with("test")
+}
+
+fn attribute_path(attr: &str) -> &str {
+    attr.trim()
+        .trim_start_matches("#[")
+        .trim_end_matches(']')
         .split(|c: char| c == '(' || c == '=' || c.is_whitespace())
         .next()
-        .unwrap_or_default();
-    path.ends_with("test")
+        .unwrap_or_default()
 }
 
 fn member_root(member: Node<'_>) -> Option<Node<'_>> {
@@ -647,7 +647,24 @@ fn member_root(member: Node<'_>) -> Option<Node<'_>> {
 
 /// `test('name', …)`, `it.only('name', …)`, `describe('name', …)`, a fn with a `#[…test]`
 /// attribute, a Python `def test…`, or a Go `func TestX` / `BenchmarkX` / `FuzzX` / `ExampleX`.
-fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestDecl> {
+enum TestNode {
+    Runs(TestDecl),
+    Skipped,
+}
+
+fn collect_tests(lang: Lang, node: Node<'_>, src: &[u8], out: &mut Vec<TestDecl>) {
+    match test_decl(lang, node, src) {
+        Some(TestNode::Skipped) => return,
+        Some(TestNode::Runs(decl)) => out.push(decl),
+        None => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_tests(lang, child, src, out);
+    }
+}
+
+fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestNode> {
     if lang == Lang::Go {
         if node.kind() != "function_declaration" {
             return None;
@@ -658,9 +675,11 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestDecl> {
             name.strip_prefix(p)
                 .is_some_and(|rest| !rest.starts_with(char::is_lowercase))
         });
-        return is_test.then(|| TestDecl {
-            name,
-            line: line(node.start_position().row),
+        return is_test.then(|| {
+            TestNode::Runs(TestDecl {
+                name,
+                line: line(node.start_position().row),
+            })
         });
     }
     if lang == Lang::Python {
@@ -668,27 +687,46 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestDecl> {
             return None;
         }
         let name = text(node.child_by_field_name("name")?, src);
-        return name.starts_with("test").then(|| TestDecl {
-            name,
-            line: line(node.start_position().row),
+        if !name.starts_with("test") {
+            return None;
+        }
+        let mut cursor = node.walk();
+        let skipped = node
+            .parent()
+            .filter(|p| p.kind() == "decorated_definition")
+            .is_some_and(|p| {
+                p.named_children(&mut cursor)
+                    .filter(|d| d.kind() == "decorator")
+                    .any(|d| is_skip_mark(&text(d, src)))
+            });
+        return Some(if skipped {
+            TestNode::Skipped
+        } else {
+            TestNode::Runs(TestDecl {
+                name,
+                line: line(node.start_position().row),
+            })
         });
     }
     if lang == Lang::Rust {
         if node.kind() != "function_item" {
             return None;
         }
-        let mut attr = node.prev_named_sibling();
-        while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
-            if is_test_attribute(&text(a, src)) {
-                let name = text(node.child_by_field_name("name")?, src);
-                return Some(TestDecl {
-                    name,
-                    line: line(a.start_position().row),
-                });
-            }
-            attr = a.prev_named_sibling();
+        let attrs: Vec<Node<'_>> =
+            std::iter::successors(node.prev_named_sibling(), Node::prev_named_sibling)
+                .take_while(|a| a.kind() == "attribute_item")
+                .collect();
+        let test = attrs.iter().find(|a| is_test_attribute(&text(**a, src)))?;
+        if attrs
+            .iter()
+            .any(|a| attribute_path(&text(*a, src)) == "ignore")
+        {
+            return Some(TestNode::Skipped);
         }
-        return None;
+        return Some(TestNode::Runs(TestDecl {
+            name: text(node.child_by_field_name("name")?, src),
+            line: line(test.start_position().row),
+        }));
     }
     if node.kind() != "call_expression" {
         return None;
@@ -706,16 +744,21 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestDecl> {
         "identifier" => chain,
         _ => member_root(chain)?,
     };
-    if text(chain, src)
-        .split('.')
-        .any(|p| matches!(p.trim(), "skip" | "todo"))
-    {
-        return None;
-    }
     // `fooTest(` covers vitest fixtures made with `const fooTest = test.extend(…)`.
     let name = text(root, src);
+    if let Some(off) = name.strip_prefix('x')
+        && TEST_CALLS.contains(&off)
+    {
+        return Some(TestNode::Skipped);
+    }
     if !TEST_CALLS.contains(&name.as_str()) && !name.ends_with("Test") {
         return None;
+    }
+    if text(chain, src)
+        .split('.')
+        .any(|p| matches!(p.trim(), "skip" | "todo" | "fixme"))
+    {
+        return Some(TestNode::Skipped);
     }
     let first = node.child_by_field_name("arguments")?.named_child(0)?;
     if !matches!(first.kind(), "string" | "template_string") {
@@ -726,9 +769,17 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestDecl> {
         .get(1..raw.len().saturating_sub(1))
         .unwrap_or_default()
         .to_owned();
-    Some(TestDecl {
+    Some(TestNode::Runs(TestDecl {
         name,
         line: line(node.start_position().row),
+    }))
+}
+
+fn is_skip_mark(decorator: &str) -> bool {
+    let mark = decorator.trim_start_matches('@').trim();
+    ["pytest.mark.skip", "unittest.skip"].iter().any(|m| {
+        mark.strip_prefix(m)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('('))
     })
 }
 
@@ -1349,6 +1400,23 @@ export * as all from './w'
             .expect("typescript");
         let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(got, vec!["flaky"], "todo and skip never run");
+
+        let inside = "describe.skip('off', () => {\n  it('a', () => {})\n})\ntest.fixme('broken', () => {})\nxit('x', () => {})\nxdescribe('xd', () => { test('b', () => {}) })\ntest('on', () => {})\n";
+        let parsed = parse("c.test.ts", inside)
+            .expect("parses")
+            .expect("typescript");
+        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(got, vec!["on"], "a skipped suite skips its tests");
+
+        let rs = "#[test]\n#[ignore]\nfn slow() {}\n#[ignore = \"flaky\"]\n#[test]\nfn flaky() {}\n#[test]\nfn on() {}\n";
+        let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
+        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(got, vec!["on"], "#[ignore] tests do not run");
+
+        let py = "import pytest\n\n@pytest.mark.skip\ndef test_off():\n    pass\n\n@pytest.mark.skip(reason='x')\ndef test_off2():\n    pass\n\n@pytest.mark.skipif(ci, reason='x')\ndef test_maybe():\n    pass\n\ndef test_on():\n    pass\n";
+        let parsed = parse("test_a.py", py).expect("parses").expect("python");
+        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(got, vec!["test_maybe", "test_on"], "pytest skip marks");
 
         let rs = "mod tests {\n    #[test]\n    fn works() {}\n    fn helper() {}\n}\n";
         let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
