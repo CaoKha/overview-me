@@ -249,6 +249,7 @@ const DIFF_FLAGS: &[&str] = &[
     "--no-ext-diff",
     "--no-textconv",
     "--find-renames",
+    "--diff-algorithm=myers",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ];
@@ -1042,6 +1043,47 @@ mod tests {
         };
         let default = units();
         repo.git(&["config", "diff.algorithm", "histogram"]);
+        assert_eq!(units(), default);
+        let attributes = repo.path().join(".git/user-attributes");
+        std::fs::write(&attributes, "*.ts diff=pat\n").expect("write attributes");
+        repo.git(&[
+            "config",
+            "core.attributesFile",
+            attributes.to_str().expect("utf-8"),
+        ]);
+        repo.git(&["config", "diff.pat.algorithm", "histogram"]);
+        assert_eq!(units(), default, "a diff driver's algorithm");
+        std::fs::write(&attributes, "*.ts -diff\n").expect("write attributes");
+        assert_eq!(units(), default, "the user's attributes file");
+    }
+
+    #[test]
+    fn renames_do_not_depend_on_the_users_rename_limit() {
+        let repo = crate::testutil::TempRepo::new("rename-limit");
+        for name in ["a", "b"] {
+            let body: String = (0..10)
+                .map(|i| format!("const {name}{i} = {i}\n"))
+                .collect();
+            repo.write(&format!("{name}.ts"), &body);
+        }
+        repo.commit("base");
+        for name in ["a", "b"] {
+            repo.git(&["mv", &format!("{name}.ts"), &format!("{name}2.ts")]);
+            let path = repo.path().join(format!("{name}2.ts"));
+            let body =
+                std::fs::read_to_string(&path).expect("read") + &format!("const {name}20 = 20\n");
+            std::fs::write(&path, body).expect("write");
+        }
+        repo.commit("head");
+        let rules = Rules::load(None).expect("rules");
+        let units = || {
+            changes(&Git::new(repo.path()), &rules, "HEAD~1", "HEAD")
+                .expect("changes")
+                .units
+                .len()
+        };
+        let default = units();
+        repo.git(&["config", "diff.renameLimit", "1"]);
         assert_eq!(units(), default);
     }
 

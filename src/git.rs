@@ -8,8 +8,10 @@ use std::sync::{Mutex, PoisonError};
 use anyhow::{Context, Result, anyhow};
 
 /// Settings that change output we parse; forced on every call.
-const IMMUNE_CONFIG: [&str; 8] = [
+const IMMUNE_CONFIG: [&str; 10] = [
     "core.quotePath=false",
+    "core.attributesFile=",
+    "diff.renameLimit=1000",
     "diff.algorithm=myers",
     "diff.indentHeuristic=true",
     "diff.noprefix=false",
@@ -129,7 +131,10 @@ impl Git {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(&self.repo).env("GIT_OPTIONAL_LOCKS", "0");
+        cmd.arg("-C")
+            .arg(&self.repo)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_ATTR_NOSYSTEM", "1");
         // Output must not depend on the user's config: plain paths, a/ b/ prefixes, no merged hunks.
         for setting in IMMUNE_CONFIG {
             cmd.args(["-c", setting]);
