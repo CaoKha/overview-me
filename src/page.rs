@@ -585,7 +585,7 @@ pub fn check_page(
             continue;
         }
         let (code, prose) = spans(line);
-        let sha = if in_before { base.or(head) } else { head };
+        let sha = if in_before { base } else { head };
         if let Some(sha) = sha {
             for span in code.iter().filter(|s| cited(s).is_some()) {
                 match citation_problem(span, sha, lines_at) {
@@ -1160,7 +1160,7 @@ mod tests {
     }
 
     #[test]
-    fn before_boxes_are_not_checked_at_head_when_the_map_is_elsewhere() {
+    fn before_references_are_not_checked_at_head_when_the_map_is_elsewhere() {
         let repo = crate::testutil::TempRepo::new("flow-box-no-map");
         repo.write("gone.rs", "a\n");
         repo.write("kept.rs", "a\n");
@@ -1177,7 +1177,7 @@ mod tests {
         std::fs::write(
             &md,
             format!(
-                "# T\n\n## Flow\n\n### Before: old\n\n{}\n\n### After: new\n\n{}\n",
+                "# T\n\n## Flow\n\n### Before: old\n\n1. old code in `gone.rs:1`\n\n{}\n\n### After: new\n\n{}\n",
                 flow("\"gone.rs:1\""),
                 flow("\"kept.rs:1\"")
             ),
