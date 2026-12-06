@@ -494,12 +494,23 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
     let mut cursor = container.walk();
     for child in container.named_children(&mut cursor) {
         let (decl, exported) = if child.kind() == "export_statement" {
-            let anonymous = child.child_by_field_name("value").filter(|v| {
-                matches!(
-                    v.kind(),
-                    "function_expression" | "arrow_function" | "generator_function" | "class"
-                )
-            });
+            let anonymous = child
+                .child_by_field_name("value")
+                .map(|v| {
+                    std::iter::successors(Some(v), |e| {
+                        (e.kind() == "parenthesized_expression")
+                            .then(|| e.named_child(0))
+                            .flatten()
+                    })
+                    .last()
+                    .unwrap_or(v)
+                })
+                .filter(|v| {
+                    matches!(
+                        v.kind(),
+                        "function_expression" | "arrow_function" | "generator_function" | "class"
+                    )
+                });
             match child.child_by_field_name("declaration").or(anonymous) {
                 Some(d) => (d, true),
                 None => continue,

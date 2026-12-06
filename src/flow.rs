@@ -2351,6 +2351,7 @@ mod tests {
                 ),
             );
             repo.write("c.ts", &format!("import {{ target }} from './lib';\n\nnamespace NS {{\n  export function inner() {{\n    {}\n  }}\n}}\n", call('*')));
+            repo.write("d.ts", &format!("import {{ target }} from './lib';\n\nexport default (function () {{\n  {}\n}});\n", call('/')));
         };
         files(1);
         let base = repo.commit("base");
@@ -2359,7 +2360,7 @@ mod tests {
         let map = draft(&repo, &base, &head);
         let mut symbols: Vec<&str> = map.nodes.iter().map(|n| n.symbol.as_str()).collect();
         symbols.sort_unstable();
-        assert_eq!(symbols, ["NS.inner", "default", "default"]);
+        assert_eq!(symbols, ["NS.inner", "default", "default", "default"]);
         let flow = flow_of(&repo, &map);
         assert!(flow.before.is_some(), "all three files exist at base");
         let mut at: Vec<String> = flow.after["edges"]
@@ -2370,7 +2371,7 @@ mod tests {
             .filter_map(|a| a.as_str().map(str::to_owned))
             .collect();
         at.sort_unstable();
-        assert_eq!(at, ["a.ts:4", "b.ts:4", "c.ts:5"]);
+        assert_eq!(at, ["a.ts:4", "b.ts:4", "c.ts:5", "d.ts:4"]);
     }
 
     #[test]
