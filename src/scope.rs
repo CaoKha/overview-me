@@ -309,9 +309,10 @@ impl<'a> Scope<'a> {
         };
         match &r.role {
             Role::Key => false,
+            // A local that shadows the package makes `pkg.m()` a method call on a value.
+            Role::Package if method.is_some() => by_name(),
             Role::Package => {
-                method.is_none()
-                    && sym.exported
+                sym.exported
                     && p.imports.contains(&sym.ident)
                     && !symbols::same_go_package(caller, callee)
             }

@@ -2407,6 +2407,26 @@ mod tests {
     }
 
     #[test]
+    fn a_go_method_call_on_a_value_named_like_a_package_is_drawn() {
+        let repo = TempRepo::new("flow-go-shadow");
+        repo.write("go.mod", "module ex\n\ngo 1.21\n");
+        repo.write("util/u.go", "package util\n\nconst Retained = 100\n");
+        let src = |n: u8| {
+            format!(
+                "package main\n\nimport \"ex/util\"\n\nvar Saved = util.Retained\n\ntype worker struct{{}}\n\nfunc (worker) Helper() int {{ return 2 }}\n\nfunc Run() int {{\n\tutil := worker{{}}\n\treturn util.Helper() + {n}\n}}\n"
+            )
+        };
+        repo.write("main.go", &src(1));
+        let base = repo.commit("base");
+        repo.write("main.go", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let flow = flow_of(&repo, &map);
+        assert_eq!(edges(&flow.after), [format!("{}>x1", node_id(&map, "Run"))]);
+        assert_eq!(flow.after["nodes"]["x1"]["paths"], json!(["main.go:9"]));
+    }
+
+    #[test]
     fn rerunning_flow_keeps_hand_edits() {
         let repo = TempRepo::new("flow-keep-edits");
         repo.write("src/services/fee.ts", FEE_BASE);
