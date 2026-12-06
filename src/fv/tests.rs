@@ -285,11 +285,19 @@ fn facts_that_do_not_hold_at_head_are_rejected() {
         lock.contains("its lock must cite one of its own lines"),
         "{lock}"
     );
-    for table in ["\"public\".\"charges\"", "a\\b"] {
+    for table in [
+        "\"public\".\"charges\"",
+        "a\\b",
+        "charges\nINJECTED",
+        "tab\t",
+        "nul\0x",
+    ] {
         let quoted = problems(&|f| f["processes"][1]["statements"][0]["table"] = table.into())
-            .expect("a quote or backslash in a table");
+            .expect("a quote, backslash or control character in a table");
         assert!(
-            quoted.contains("statement settleJob#1: table must not hold \" or \\"),
+            quoted.contains(
+                "statement settleJob#1: table must not hold \", \\ or a control character"
+            ),
             "{quoted}"
         );
     }
