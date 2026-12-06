@@ -640,14 +640,18 @@ pub fn expand_flows(md: &str, flows: Option<&Value>) -> (String, Vec<String>) {
     let mut out = String::with_capacity(md.len());
     let mut errs = Vec::new();
     let lines: Vec<&str> = md.lines().collect();
+    let mut fences = Fences::default();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
+        let outside = fences.0.is_none();
+        fences.fenced(line);
         let directive = lines
             .get(i + 1)
             .map(|l| l.trim())
             .filter(|l| matches!(*l, "@before" | "@after"));
-        if line.trim_end() == "```flow"
+        if outside
+            && line.trim_end() == "```flow"
             && let Some(which) = directive
             && lines.get(i + 2).is_some_and(|l| l.trim_end() == "```")
         {
@@ -665,6 +669,7 @@ pub fn expand_flows(md: &str, flows: Option<&Value>) -> (String, Vec<String>) {
                     out.push_str("```flow\n");
                     out.push_str(&spec.to_string());
                     out.push_str("\n```\n");
+                    fences = Fences::default();
                     i += 3;
                     continue;
                 }
@@ -1195,6 +1200,8 @@ mod tests {
         assert!(errs[0].contains("no before diagram"), "{errs:?}");
         let (_, errs) = expand_flows("```flow\n@after\n```\n", None);
         assert!(errs[0].contains("run `overview-me flow"), "{errs:?}");
+        let example = "~~~~md\n```flow\n@after\n```\n~~~~\n";
+        assert_eq!(expand_flows(example, None), (example.to_owned(), vec![]));
     }
 
     #[test]
