@@ -144,7 +144,7 @@ pub fn run(
             }
         }
         let at = if in_before {
-            base.as_deref().or(cited_at.as_deref())
+            base.as_deref()
         } else {
             cited_at.as_deref()
         };
@@ -1152,6 +1152,33 @@ mod tests {
             &serde_json::json!({"base": base, "nodes": [{"id": "N1"}]}).to_string(),
         );
         run(&Git::new(repo.path()), &md, None, true, &[]).expect("a path with a space is a file");
+    }
+
+    #[test]
+    fn before_boxes_are_not_checked_at_head_when_the_map_is_elsewhere() {
+        let repo = crate::testutil::TempRepo::new("flow-box-no-map");
+        repo.write("gone.rs", "a\n");
+        repo.write("kept.rs", "a\n");
+        repo.commit("base");
+        std::fs::remove_file(repo.path().join("gone.rs")).expect("remove gone.rs");
+        repo.write("kept.rs", "b\n");
+        let head = repo.commit("head");
+        let md = repo.path().join(format!("{head}.review.md"));
+        let flow = |paths: &str| {
+            format!(
+                "```flow\n{{\"nodes\":{{\"g\":{{\"label\":\"G\",\"paths\":[{paths}]}}}},\"tiers\":[[{{\"name\":\"code\",\"ids\":[\"g\"]}}]],\"edges\":[]}}\n```"
+            )
+        };
+        std::fs::write(
+            &md,
+            format!(
+                "# T\n\n## Flow\n\n### Before: old\n\n{}\n\n### After: new\n\n{}\n",
+                flow("\"gone.rs:1\""),
+                flow("\"kept.rs:1\"")
+            ),
+        )
+        .expect("write overview");
+        run(&Git::new(repo.path()), &md, None, true, &[]).expect("the base is unknown");
     }
 
     #[test]
