@@ -252,8 +252,9 @@
           "default": ""
         },
         "table": {
-          "description": "The table, or other shared store, it reads or writes.",
-          "type": "string"
+          "description": "The table, or other shared store, it reads or writes, without quotes, backslashes or control\ncharacters.",
+          "type": "string",
+          "pattern": "^[^\"\\\\\\u0000-\\u001f\\u007f-\\u009f]+$"
         },
         "transaction": {
           "description": "The id of the transaction it runs in.",

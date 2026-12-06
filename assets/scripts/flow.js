@@ -14,7 +14,7 @@ function pathScore(boxPath, path, from, to) {
   return m[2] && Number(m[2]) <= to && from <= Number(m[3] || m[2]) ? 3 : 2;
 }
 
-function legend(spec, before) {
+function legend(spec) {
   const kinds = new Set(Object.values(spec.nodes).map(nodeKind));
   const box = el('div', 'legend');
   if (['existing', 'added', 'removed'].some((k) => kinds.has(k))) {
@@ -25,10 +25,7 @@ function legend(spec, before) {
       box.append(s);
     }
   }
-  const flagged = !before && Object.values(spec.nodes).some((n) => n.n && findingsByNode.has(n.n));
-  box.append(el('span', null, flagged
-    ? 'Hover a box to trace its links; click it for its findings and files. A badge counts review findings, red for critical and high.'
-    : 'Hover a box to trace its links; click it for its files.'));
+  box.append(el('span', null, 'Hover a box to trace its links; click it for its files.'));
   return box;
 }
 
@@ -63,11 +60,6 @@ function drawFlow(arch, spec, before) {
         b.tabIndex = 0;
         if (n.n) b.append(el('span', 'n', n.n));
         b.append(el('span', 'label', n.label));
-        const found = boxFindings(n, arch);
-        if (found.length) {
-          b.append(findingsBadge(found));
-          b.dataset.findings = found.length;
-        }
         const group = groupById.get(nid);
         if (group && !groupBoxes.has(group)) {
           const container = el('div', 'lane-group');
@@ -221,8 +213,6 @@ function drawFlow(arch, spec, before) {
     const body = el('div', 'detail-body');
     let previews = false;
     if (n.note) body.append(el('p', 'detail-note', n.note));
-    const found = boxFindings(n, arch);
-    if (found.length) body.append(findingsList(found, arch));
     const paths = Array.isArray(n.paths) ? n.paths : [];
     const pane = el('div', 'file-pane');
     pane.setAttribute('aria-live', 'off');
@@ -390,9 +380,7 @@ function drawFlow(arch, spec, before) {
   }
   for (const [k, b] of Object.entries(boxes)) {
     b.setAttribute('role', 'button');
-    const count = Number(b.dataset.findings || 0);
-    const flagged = count ? ` and ${count} finding${count === 1 ? '' : 's'}` : '';
-    b.setAttribute('aria-label', `${spec.nodes[k].n ? `${spec.nodes[k].n} ` : ''}${spec.nodes[k].label}: show files${flagged}`);
+    b.setAttribute('aria-label', `${spec.nodes[k].n ? `${spec.nodes[k].n} ` : ''}${spec.nodes[k].label}: show files`);
     for (const [on, off] of [['mouseenter', 'mouseleave'], ['focus', 'blur']]) {
       b.addEventListener(on, () => { if (!pinned) focusOn(k); });
       b.addEventListener(off, () => { if (!pinned) clear(); });
@@ -452,7 +440,7 @@ for (const code of out.querySelectorAll('pre > code.language-flow')) {
   const arch = el('div', 'arch');
   const before = isBefore(pre);
   scroll.append(arch);
-  flow.append(scroll, legend(spec, before));
+  flow.append(scroll, legend(spec));
   pre.replaceWith(flow);
   // A raw HTML pre can itself mark Before. Its replacement only inherits the parent's side.
   flows.push({ before, spec, locate: drawFlow(arch, spec, isBefore(arch)) });

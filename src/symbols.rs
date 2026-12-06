@@ -51,7 +51,6 @@ pub struct Ident {
 }
 
 /// How an identifier is used, which decides whether it can name a top-level symbol.
-/// Only TypeScript and JavaScript tell members and keys apart; other languages use `Name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Role {
     /// A name on its own: `f` in `f(x)` or `{ f }`.
@@ -61,6 +60,10 @@ pub enum Role {
     Member(String),
     /// A key, field, method or attribute name: `get` in `{ get: h }`. Never a reference.
     Key,
+    /// A name in a type annotation: `Thing` in `x: Thing`. A reference, but not a call.
+    Type,
+    /// A name read through an imported Go package: `Helper` in `util.Helper`.
+    Package,
 }
 
 /// One imported name: `import { name as local } from 'module'`.
@@ -153,9 +156,9 @@ const CODE_GLOBS: &[(&str, Lang)] = &[
     ("*.ts", Lang::TypeScript),
     ("*.mts", Lang::TypeScript),
     ("*.cts", Lang::TypeScript),
-    ("*.js", Lang::TypeScript),
-    ("*.mjs", Lang::TypeScript),
-    ("*.cjs", Lang::TypeScript),
+    ("*.js", Lang::Tsx),
+    ("*.mjs", Lang::Tsx),
+    ("*.cjs", Lang::Tsx),
     ("*.tsx", Lang::Tsx),
     ("*.jsx", Lang::Tsx),
     ("*.rs", Lang::Rust),
@@ -255,16 +258,12 @@ pub fn parse(path: &str, source: &str) -> Result<Option<Parsed>> {
         collect_module_links(tree.root_node(), src, &mut parsed);
     }
     if lang == Lang::Go {
-        collect_go_package_refs(tree.root_node(), src, &mut parsed.imports);
+        collect_go_package_refs(tree.root_node(), src, &mut parsed);
     } else {
         collect_qualified_refs(lang, tree.root_node(), src, &mut parsed.imports);
     }
     if lang.collects_tests(path) {
-        walk(tree.root_node(), &mut |node| {
-            if let Some(decl) = test_decl(lang, node, src) {
-                parsed.tests.push(decl);
-            }
-        });
+        collect_tests(lang, tree.root_node(), src, &mut parsed.tests);
     }
     collect_comments(lang, tree.root_node(), &mut parsed.comments);
     Ok(Some(parsed))
@@ -336,6 +335,11 @@ fn declaration<'t>(
             (name("name")?, "type", None)
         }
         (_, "method_definition") => (name("name")?, "method", None),
+        (_, "function_expression" | "arrow_function" | "generator_function") => {
+            ("default".to_owned(), "function", None)
+        }
+        (_, "class") => ("default".to_owned(), "class", body),
+        (_, "internal_module" | "module") => (name("name")?, "mod", body),
         (_, "lexical_declaration" | "variable_declaration") => {
             let mut cursor = node.walk();
             let declarator = node
@@ -434,8 +438,8 @@ fn collect_qualified_refs(lang: Lang, root: Node<'_>, src: &[u8], imports: &mut 
 }
 
 /// Go calls another package's names as `pkg.Name`, and imports the package, not the name.
-/// Adds each `Name` used through an imported package to `imports`.
-fn collect_go_package_refs(root: Node<'_>, src: &[u8], imports: &mut HashSet<String>) {
+/// Adds each `Name` used through an imported package to `imports`, with the role `Package`.
+fn collect_go_package_refs(root: Node<'_>, src: &[u8], out: &mut Parsed) {
     let mut packages = HashSet::new();
     walk(root, &mut |n| {
         if n.kind() != "import_spec" {
@@ -467,20 +471,88 @@ fn collect_go_package_refs(root: Node<'_>, src: &[u8], imports: &mut HashSet<Str
         };
         if let (Some(p), Some(m)) = (n.child_by_field_name(package), n.child_by_field_name(name))
             && packages.contains(&text(p, src))
+            && !go_local_before(p, src)
         {
-            imports.insert(text(m, src));
+            out.imports.insert(text(m, src));
+            if let Some(i) = out
+                .identifiers
+                .iter_mut()
+                .find(|i| i.byte == m.start_byte())
+            {
+                i.role = Role::Package;
+            }
         }
     });
+}
+
+fn go_local_before(name: Node<'_>, src: &[u8]) -> bool {
+    let wanted = text(name, src);
+    std::iter::successors(name.parent(), Node::parent)
+        .filter(|f| {
+            matches!(
+                f.kind(),
+                "function_declaration" | "method_declaration" | "func_literal"
+            )
+        })
+        .any(|function| {
+            let mut found = false;
+            walk(function, &mut |n| {
+                found |= n.kind() == "identifier"
+                    && n.start_byte() < name.start_byte()
+                    && text(n, src) == wanted
+                    && n.parent().is_some_and(|b| {
+                        matches!(
+                            b.kind(),
+                            "parameter_declaration"
+                                | "variadic_parameter_declaration"
+                                | "var_spec"
+                                | "const_spec"
+                        ) || (b.kind() == "expression_list"
+                            && b.parent().is_some_and(|d| {
+                                matches!(d.kind(), "short_var_declaration" | "range_clause")
+                                    && d.child_by_field_name("left") == Some(b)
+                            }))
+                    });
+            });
+            found
+        })
 }
 
 fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, out: &mut Parsed) {
     let mut cursor = container.walk();
     for child in container.named_children(&mut cursor) {
         let (decl, exported) = if child.kind() == "export_statement" {
-            match child.child_by_field_name("declaration") {
+            let anonymous = child
+                .child_by_field_name("value")
+                .map(|v| {
+                    std::iter::successors(Some(v), |e| {
+                        let mut cursor = e.walk();
+                        (e.kind() == "parenthesized_expression")
+                            .then(|| {
+                                e.named_children(&mut cursor)
+                                    .find(|c| !c.kind().ends_with("comment"))
+                            })
+                            .flatten()
+                    })
+                    .last()
+                    .unwrap_or(v)
+                })
+                .filter(|v| {
+                    matches!(
+                        v.kind(),
+                        "function_expression" | "arrow_function" | "generator_function" | "class"
+                    )
+                });
+            match child.child_by_field_name("declaration").or(anonymous) {
                 Some(d) => (d, true),
                 None => continue,
             }
+        } else if child.kind() == "expression_statement"
+            && let Some(m) = child
+                .named_child(0)
+                .filter(|m| m.kind() == "internal_module")
+        {
+            (m, false)
         } else {
             let mut c = child.walk();
             let public = child
@@ -495,18 +567,24 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
             line(child.start_position().row),
             line(child.end_position().row),
         );
-        if lang == Lang::Rust && kind == "mod" && ident == "tests" {
-            // The range starts at the first `#[cfg(test)]`-style attribute above the module.
-            let mut first = child;
-            while let Some(prev) = first
-                .prev_named_sibling()
-                .filter(|p| p.kind() == "attribute_item")
+        if lang == Lang::Rust && kind == "mod" {
+            let attrs: Vec<Node<'_>> =
+                std::iter::successors(child.prev_named_sibling(), Node::prev_named_sibling)
+                    .take_while(|p| {
+                        matches!(
+                            p.kind(),
+                            "attribute_item" | "line_comment" | "block_comment"
+                        )
+                    })
+                    .filter(|p| p.kind() == "attribute_item")
+                    .collect();
+            if let Some(first) = attrs.last()
+                && attrs.iter().any(|a| is_test_only_cfg(*a, src))
             {
-                first = prev;
+                out.test_ranges
+                    .push((line(first.start_position().row), end));
+                continue;
             }
-            out.test_ranges
-                .push((line(first.start_position().row), end));
-            continue;
         }
         // Python and Go have no visibility keyword: Python marks private names with a leading
         // underscore, Go exports names that start with a capital letter.
@@ -536,27 +614,103 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
     }
 }
 
+fn is_test_only_cfg(attr: Node<'_>, src: &[u8]) -> bool {
+    fn tokens(node: Node<'_>, src: &[u8], out: &mut String) {
+        if matches!(node.kind(), "line_comment" | "block_comment") {
+            return;
+        }
+        if node.child_count() == 0 {
+            out.push_str(&text(node, src));
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            tokens(child, src, out);
+        }
+    }
+    let mut code = String::new();
+    tokens(attr, src, &mut code);
+    code.strip_prefix("#[cfg(")
+        .and_then(|a| a.strip_suffix(")]"))
+        .is_some_and(requires_test)
+}
+
+fn requires_test(predicate: &str) -> bool {
+    let args = |list: &str| -> Vec<String> {
+        let mut depth = 0;
+        list.split(|c| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            c == ',' && depth == 0
+        })
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned)
+        .collect()
+    };
+    let call = |name: &str| {
+        predicate
+            .strip_prefix(name)
+            .and_then(|p| p.strip_prefix('('))
+            .and_then(|p| p.strip_suffix(')'))
+            .map(args)
+    };
+    if let Some(all) = call("all") {
+        all.iter().any(|a| requires_test(a))
+    } else if let Some(any) = call("any") {
+        !any.is_empty() && any.iter().all(|a| requires_test(a))
+    } else {
+        predicate.trim_end_matches(',') == "test"
+    }
+}
+
 const TEST_CALLS: [&str; 3] = ["test", "it", "describe"];
 
 /// `#[test]`, `#[tokio::test]`, `#[rstest]`: the attribute path ends in `test`. `#[cfg(test)]` does not.
 fn is_test_attribute(attr: &str) -> bool {
-    let inner = attr.trim().trim_start_matches("#[").trim_end_matches(']');
-    let path = inner
+    attribute_path(attr).ends_with("test")
+}
+
+fn attribute_path(attr: &str) -> &str {
+    attr.trim()
+        .trim_start_matches("#[")
+        .trim_end_matches(']')
         .split(|c: char| c == '(' || c == '=' || c.is_whitespace())
         .next()
-        .unwrap_or_default();
-    path.ends_with("test")
+        .unwrap_or_default()
 }
 
 fn member_root(member: Node<'_>) -> Option<Node<'_>> {
-    member
-        .child_by_field_name("object")
-        .filter(|o| o.kind() == "identifier")
+    std::iter::successors(member.child_by_field_name("object"), |o| {
+        (o.kind() == "member_expression")
+            .then(|| o.child_by_field_name("object"))
+            .flatten()
+    })
+    .last()
+    .filter(|o| o.kind() == "identifier")
+}
+
+enum TestNode {
+    Runs(TestDecl),
+    Skipped,
+}
+
+fn collect_tests(lang: Lang, node: Node<'_>, src: &[u8], out: &mut Vec<TestDecl>) {
+    match test_decl(lang, node, src) {
+        Some(TestNode::Skipped) => return,
+        Some(TestNode::Runs(decl)) => out.push(decl),
+        None => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_tests(lang, child, src, out);
+    }
 }
 
 /// `test('name', …)`, `it.only('name', …)`, `describe('name', …)`, a fn with a `#[…test]`
 /// attribute, a Python `def test…`, or a Go `func TestX` / `BenchmarkX` / `FuzzX` / `ExampleX`.
-fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestDecl> {
+fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestNode> {
     if lang == Lang::Go {
         if node.kind() != "function_declaration" {
             return None;
@@ -567,9 +721,11 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestDecl> {
             name.strip_prefix(p)
                 .is_some_and(|rest| !rest.starts_with(char::is_lowercase))
         });
-        return is_test.then(|| TestDecl {
-            name,
-            line: line(node.start_position().row),
+        return is_test.then(|| {
+            TestNode::Runs(TestDecl {
+                name,
+                line: line(node.start_position().row),
+            })
         });
     }
     if lang == Lang::Python {
@@ -577,46 +733,83 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestDecl> {
             return None;
         }
         let name = text(node.child_by_field_name("name")?, src);
-        return name.starts_with("test").then(|| TestDecl {
-            name,
-            line: line(node.start_position().row),
+        if !name.starts_with("test") {
+            return None;
+        }
+        let skipped = std::iter::successors(node.parent(), Node::parent)
+            .filter(|p| p.kind() == "decorated_definition")
+            .any(|p| {
+                let mut cursor = p.walk();
+                p.named_children(&mut cursor)
+                    .filter(|d| d.kind() == "decorator")
+                    .any(|d| is_skip_mark(&text(d, src)))
+            });
+        return Some(if skipped {
+            TestNode::Skipped
+        } else {
+            TestNode::Runs(TestDecl {
+                name,
+                line: line(node.start_position().row),
+            })
         });
     }
     if lang == Lang::Rust {
         if node.kind() != "function_item" {
             return None;
         }
-        let mut attr = node.prev_named_sibling();
-        while let Some(a) = attr.filter(|a| a.kind() == "attribute_item") {
-            if is_test_attribute(&text(a, src)) {
-                let name = text(node.child_by_field_name("name")?, src);
-                return Some(TestDecl {
-                    name,
-                    line: line(a.start_position().row),
-                });
-            }
-            attr = a.prev_named_sibling();
+        let attrs: Vec<Node<'_>> =
+            std::iter::successors(node.prev_named_sibling(), Node::prev_named_sibling)
+                .take_while(|a| {
+                    matches!(
+                        a.kind(),
+                        "attribute_item" | "line_comment" | "block_comment"
+                    )
+                })
+                .filter(|a| a.kind() == "attribute_item")
+                .collect();
+        let test = attrs.iter().find(|a| is_test_attribute(&text(**a, src)))?;
+        if attrs
+            .iter()
+            .any(|a| attribute_path(&text(*a, src)) == "ignore")
+        {
+            return Some(TestNode::Skipped);
         }
-        return None;
+        return Some(TestNode::Runs(TestDecl {
+            name: text(node.child_by_field_name("name")?, src),
+            line: line(test.start_position().row),
+        }));
     }
     if node.kind() != "call_expression" {
         return None;
     }
     let callee = node.child_by_field_name("function")?;
     // `test(`, `it.only(`, or `test.for(cases)(` / `test.each(cases)(`: find the root identifier.
-    let root = match callee.kind() {
-        "identifier" => callee,
-        "member_expression" => member_root(callee)?,
+    let chain = match callee.kind() {
+        "identifier" | "member_expression" => callee,
         "call_expression" => callee
             .child_by_field_name("function")
-            .filter(|f| f.kind() == "member_expression")
-            .and_then(member_root)?,
+            .filter(|f| f.kind() == "member_expression")?,
         _ => return None,
     };
-    // `fooTest(` covers vitest fixtures made with `const fooTest = test.extend(…)`.
+    let root = match chain.kind() {
+        "identifier" => chain,
+        _ => member_root(chain)?,
+    };
     let name = text(root, src);
+    if let Some(off) = name.strip_prefix('x')
+        && TEST_CALLS.contains(&off)
+    {
+        return Some(TestNode::Skipped);
+    }
+    // `fooTest(` covers vitest fixtures made with `const fooTest = test.extend(…)`.
     if !TEST_CALLS.contains(&name.as_str()) && !name.ends_with("Test") {
         return None;
+    }
+    if text(chain, src)
+        .split('.')
+        .any(|p| matches!(p.split_whitespace().last(), Some("skip" | "todo" | "fixme")))
+    {
+        return Some(TestNode::Skipped);
     }
     let first = node.child_by_field_name("arguments")?.named_child(0)?;
     if !matches!(first.kind(), "string" | "template_string") {
@@ -627,10 +820,21 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestDecl> {
         .get(1..raw.len().saturating_sub(1))
         .unwrap_or_default()
         .to_owned();
-    Some(TestDecl {
+    Some(TestNode::Runs(TestDecl {
         name,
         line: line(node.start_position().row),
-    })
+    }))
+}
+
+fn is_skip_mark(decorator: &str) -> bool {
+    let mark: String = decorator.split_whitespace().collect();
+    let mark = mark.trim_start_matches('@');
+    ["pytest.mark.skip", "mark.skip", "unittest.skip"]
+        .iter()
+        .any(|m| {
+            mark.strip_prefix(m)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('('))
+        })
 }
 
 /// Comment nodes, plus Python docstrings: a statement that is only a string literal.
@@ -767,8 +971,38 @@ fn collect_identifiers(lang: Lang, node: Node<'_>, src: &[u8], in_import: bool, 
     }
 }
 
+fn in_type(lang: Lang, node: Node<'_>) -> bool {
+    match lang {
+        Lang::TypeScript | Lang::Tsx => {
+            node.kind() == "type_identifier"
+                || (matches!(node.kind(), "identifier" | "property_identifier")
+                    && std::iter::successors(node.parent(), Node::parent)
+                        .any(|n| n.kind() == "type_query"))
+        }
+        Lang::Python => {
+            std::iter::successors(node.parent(), Node::parent)
+                .map(|n| n.kind())
+                .find(|k| matches!(*k, "type" | "call"))
+                == Some("type")
+        }
+        Lang::Rust | Lang::Go => false,
+    }
+}
+
 /// The role of a leaf identifier. A TypeScript property name is a member access or a key.
 fn role(lang: Lang, node: Node<'_>, src: &[u8]) -> Role {
+    if in_type(lang, node) {
+        return Role::Type;
+    }
+    if lang == Lang::Python
+        && node
+            .parent()
+            .filter(|p| p.kind() == "keyword_argument")
+            .and_then(|p| p.child_by_field_name("name"))
+            == Some(node)
+    {
+        return Role::Key;
+    }
     if !matches!(lang, Lang::TypeScript | Lang::Tsx)
         || !matches!(
             node.kind(),
@@ -1214,6 +1448,30 @@ export * as all from './w'
             vec![("outer", 1), ("does x", 2), ("y", 3), ("w", 5), ("v %i", 6)]
         );
 
+        let skipped = "it.todo('later')\ntest.skip('off', () => {})\ndescribe.skip.each([1])('x', () => {})\nit.skipIf(ci)('flaky', () => {})\n";
+        let parsed = parse("b.test.ts", skipped)
+            .expect("parses")
+            .expect("typescript");
+        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(got, vec!["flaky"], "todo and skip never run");
+
+        let inside = "describe.skip('off', () => {\n  it('a', () => {})\n})\ntest.fixme('broken', () => {})\ntest. /* off */ skip('c', () => {})\ndescribe.skip.each([1])('suite %i', () => {\n  test('inside skipped suite', () => {})\n})\nxit('x', () => {})\nxdescribe('xd', () => { test('b', () => {}) })\ntest('on', () => {})\n";
+        let parsed = parse("c.test.ts", inside)
+            .expect("parses")
+            .expect("typescript");
+        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(got, vec!["on"], "a skipped suite skips its tests");
+
+        let rs = "#[test]\n#[ignore]\nfn slow() {}\n#[ignore]\n// flaky on CI\n#[test]\nfn commented() {}\n#[ignore = \"flaky\"]\n#[test]\nfn flaky() {}\n#[test]\nfn on() {}\n";
+        let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
+        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(got, vec!["on"], "#[ignore] tests do not run");
+
+        let py = "import pytest\n\n@pytest.mark.skip\ndef test_off():\n    pass\n\n@pytest.mark.skip(reason='x')\ndef test_off2():\n    pass\n\n@pytest.mark.skipif(ci, reason='x')\ndef test_maybe():\n    pass\n\n@pytest.mark.skip (reason='x')\ndef test_spaced():\n    pass\n\n@pytest.mark.skip\nclass TestOff:\n    def test_inside(self):\n        pass\n\nfrom pytest import mark\n\n@mark.skip\ndef test_alias():\n    pass\n\ndef test_on():\n    pass\n";
+        let parsed = parse("test_a.py", py).expect("parses").expect("python");
+        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(got, vec!["test_maybe", "test_on"], "pytest skip marks");
+
         let rs = "mod tests {\n    #[test]\n    fn works() {}\n    fn helper() {}\n}\n";
         let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
         let got: Vec<_> = parsed
@@ -1242,6 +1500,29 @@ export * as all from './w'
             "fn prod() {}\n\n#[cfg(test)]\n#[allow(dead_code)]\nmod tests {\n    fn t() {}\n}\n";
         let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
         assert_eq!(parsed.test_ranges, vec![(3, 7)]);
+    }
+
+    #[test]
+    fn a_module_is_test_code_by_its_cfg_not_its_name() {
+        let rs = "pub mod tests {}\n#[cfg(all(test, feature = \"slow\"))]\nmod slow {}\n#[cfg(any(test, doc))]\nmod docs {}\n#[cfg(not(test))]\nmod real {}\n#[cfg(test)]\n// unit\n/// doc\nmod a {}\n#[cfg(test)] /* b */\nmod b {}\n#[cfg(any(test))]\nmod c {}\n#[cfg(/* only */ test)]\nmod d {}\n#[cfg(test,)]\nmod e {}\n#[cfg(any(test, all(test, unix)))]\nmod f {}\n#[cfg( // tests only\n    test)]\nmod g {}\n#[cfg(/* a /* nested */ b */ test)]\nmod h {}\n#[cfg(all(test, feature = \"/*\"))]\nmod i {}\n";
+        let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
+        assert_eq!(
+            parsed.test_ranges,
+            vec![
+                (2, 3),
+                (8, 11),
+                (12, 13),
+                (14, 15),
+                (16, 17),
+                (18, 19),
+                (20, 21),
+                (22, 24),
+                (25, 26),
+                (27, 28)
+            ]
+        );
+        let names: Vec<&str> = parsed.symbols.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["tests", "docs", "real"]);
     }
 
     #[test]

@@ -21,12 +21,34 @@ use clap::Subcommand;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::findings::Severity;
 use crate::git::Git;
 use crate::map::read_json;
 use crate::rules::Rules;
 use skeleton::GuardKind;
 use statement::Operation;
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Critical,
+    High,
+    Medium,
+    Low,
+}
+
+impl Severity {
+    /// The word a page shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Critical => "Critical",
+            Self::High => "High",
+            Self::Medium => "Medium",
+            Self::Low => "Low",
+        }
+    }
+}
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -1032,7 +1054,7 @@ fn extract(
             for action in &group.actions {
                 let changed = std::iter::once((&action.cite.path, action.cite.line, action.end))
                     .chain(action.parts.iter().map(|(p, a, b)| (p, *a, *b)))
-                    .any(|(path, a, b)| (a..=b).any(|l| changes.changed(path, l)));
+                    .any(|(path, a, b)| changes.changed(path, a, b));
                 if let Some(body) = fills.get_mut(&action.name)
                     && changed
                     && skeleton::filled(body)

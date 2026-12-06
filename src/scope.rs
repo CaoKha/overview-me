@@ -72,6 +72,12 @@ pub(crate) fn under(path: &str, dir: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+fn declares_namespace(p: &Parsed, name: &str) -> bool {
+    p.symbols
+        .iter()
+        .any(|s| s.kind == "mod" && s.ident == name && s.name == name)
+}
+
 /// A top-level declaration of `name` in `p`.
 fn declares(p: &Parsed, name: &str) -> bool {
     p.symbols.iter().any(|s| s.ident == name && s.name == name)
@@ -309,8 +315,16 @@ impl<'a> Scope<'a> {
         };
         match &r.role {
             Role::Key => false,
-            // `x.m()` on a value: the type check decides, as for any method.
-            Role::Member(_) if method.is_some() => by_name(),
+            Role::Package => {
+                method.is_none()
+                    && sym.exported
+                    && p.imports.contains(&sym.ident)
+                    && !symbols::same_go_package(caller, callee)
+            }
+            Role::Member(q) if method.is_some() => {
+                let on_local_namespace = method != Some(q.as_str()) && declares_namespace(p, q);
+                !on_local_namespace && by_name()
+            }
             // `q.name` reaches a top-level symbol only through a namespace import of its module.
             // `api.referral`, with `api` a named import from a path alias, is a property.
             Role::Member(q) => match self.binding(caller, p, q) {
@@ -319,7 +333,7 @@ impl<'a> Scope<'a> {
                 }
                 b => in_module(b),
             },
-            Role::Name => {
+            Role::Name | Role::Type => {
                 if p.shadowed(r) {
                     return false;
                 }

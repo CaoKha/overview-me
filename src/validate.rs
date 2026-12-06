@@ -200,7 +200,8 @@ pub fn weak_edges(map: &ChangeMap, read_head: &dyn Fn(&str) -> Option<String>) -
         }
         let names = |p: &Parsed, r: &symbols::Ident| match &r.role {
             Role::Key => false,
-            Role::Name => !p.shadowed(r),
+            Role::Name | Role::Type => !p.shadowed(r),
+            Role::Package => true,
             Role::Member(q) => {
                 declared[r.name.as_str()] || p.import_from.get(q).is_some_and(|i| i.name.is_none())
             }
@@ -285,6 +286,9 @@ pub fn check(
     for n in &map.nodes {
         if !is_numbered(&n.id, "N") {
             problems.push(format!("node id {:?} must look like N1", n.id));
+        }
+        if n.symbol.trim().is_empty() {
+            problems.push(format!("{}: symbol is empty", n.id));
         }
         if n.caption.trim().is_empty() {
             problems.push(format!("{}: caption is empty", n.id));
@@ -1045,6 +1049,27 @@ mod tests {
             got.iter().any(|p| p.starts_with("criterion id \"R1\"")),
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn a_node_needs_a_symbol() {
+        let (mut map, changes, tested) = fixture();
+        map.nodes[0].symbol = " ".into();
+        assert_eq!(
+            problems(&map, &changes, &tested),
+            vec!["N1: symbol is empty"]
+        );
+    }
+
+    #[test]
+    fn a_change_to_tests_only_maps_to_no_nodes() {
+        let (mut map, mut changes, tested) = fixture();
+        changes.units.clear();
+        map.nodes.clear();
+        map.criteria.clear();
+        map.tour.clear();
+        map.callouts.clear();
+        assert_eq!(problems(&map, &changes, &tested), Vec::<String>::new());
     }
 
     #[test]

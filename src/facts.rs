@@ -249,6 +249,7 @@ const DIFF_FLAGS: &[&str] = &[
     "--no-ext-diff",
     "--no-textconv",
     "--find-renames",
+    "--diff-algorithm=myers",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ];
@@ -257,14 +258,18 @@ const DIFF_FLAGS: &[&str] = &[
 pub(crate) struct HeadChanges(Vec<FileDiff>);
 
 impl HeadChanges {
-    pub(crate) fn changed(&self, path: &str, line: usize) -> bool {
+    pub(crate) fn changed(&self, path: &str, from: usize, to: usize) -> bool {
         self.0.iter().any(|f| {
             f.path == path
                 && (f.deleted
                     || f.binary
                     || f.hunks.iter().any(|h| {
                         let start = h.new_start as usize;
-                        (start..start + h.new_count as usize).contains(&line)
+                        if h.new_count == 0 {
+                            (from..to).contains(&start)
+                        } else {
+                            start <= to && from < start + h.new_count as usize
+                        }
                     }))
         })
     }
@@ -304,7 +309,14 @@ pub(crate) fn changed_head_lines(git: &Git, previous: &str, head: &str) -> Resul
         head,
         "--",
     ]);
-    Ok(HeadChanges(parse_diff(&git.run_bytes(&args)?)))
+    Ok(HeadChanges(parse_diff(&diff_with_head_attributes(
+        git, head, &args,
+    )?)))
+}
+
+/// `GIT_ATTR_SOURCE` needs git 2.40+.
+fn diff_with_head_attributes(git: &Git, head: &str, args: &[&str]) -> Result<Vec<u8>> {
+    git.run_bytes_env(&[("GIT_ATTR_SOURCE", head)], args)
 }
 
 /// `@@ -a,b +c,d @@` → `(a, c, d)`; a missing count is 1.
@@ -332,8 +344,9 @@ struct Piece<'p> {
 
 /// Splits one hunk at symbol boundaries and drops lines inside inline test modules.
 /// Blank added lines stay with the code before them; context lines end a piece.
-fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>) -> Vec<Piece<'p>> {
+fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>, base: Option<&Parsed>) -> Vec<Piece<'p>> {
     let in_tests = |line: u32| parsed.is_some_and(|p| p.in_tests(line as usize));
+    let was_in_tests = |line: u32| base.is_some_and(|p| p.in_tests(line as usize));
     let mut out: Vec<Piece<'p>> = Vec::new();
     let mut new_line = hunk.new_start;
     let mut old_line = hunk.old_start;
@@ -365,8 +378,7 @@ fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>) -> Vec<Piece<'p>> {
     let mut dels: Vec<(u32, String)> = Vec::new();
     let mut open = false;
     let flush = |dels: &mut Vec<(u32, String)>, out: &mut Vec<Piece<'p>>, anchor: u32| {
-        if dels.is_empty() || in_tests(anchor) {
-            dels.clear();
+        if dels.is_empty() {
             return;
         }
         let mut diff = vec![format!("  {anchor:>4} ^ (lines removed below)")];
@@ -385,12 +397,14 @@ fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>) -> Vec<Piece<'p>> {
         let (sign, code) = raw.split_at(raw.len().min(1));
         match sign {
             "-" => {
-                dels.push((old_line, format!("-      | {code}")));
+                if !was_in_tests(old_line) {
+                    dels.push((old_line, format!("-      | {code}")));
+                }
                 old_line += 1;
             }
             "+" => {
                 if in_tests(new_line) {
-                    dels.clear();
+                    flush(&mut dels, &mut out, above.max(1));
                 } else {
                     let sym = match out.last() {
                         Some(last) if open && code.trim().is_empty() => last.sym,
@@ -485,7 +499,7 @@ pub fn changes_in(
     if let Some(p) = &literal {
         args.push(p);
     }
-    let diff = git.run_bytes(&args)?;
+    let diff = diff_with_head_attributes(git, head, &args)?;
     let merge_base = git.merge_base(base, head)?;
     let files = parse_diff(&diff);
     // Files marked `-diff` in .gitattributes are generated: one check-attr for all of them.
@@ -564,19 +578,23 @@ pub fn changes_in(
                 lines: lines.iter().map(|l| format!("+{l}")).collect(),
             }];
         }
-        let all_pieces: Vec<Piece<'_>> = f
+        let judges_removed_lines = f
             .hunks
             .iter()
-            .flat_map(|h| pieces(h, parsed.as_ref()))
-            .collect();
-        // The base side is only needed to judge removed lines.
-        let base_source = if all_pieces.iter().any(|p| !p.removed.is_empty()) {
+            .flat_map(|h| &h.lines)
+            .any(|l| l.starts_with('-'));
+        let base_source = if judges_removed_lines {
             git.show(&out.merge_base, &f.old_path).unwrap_or_default()
         } else {
             String::new()
         };
         let base_parsed = symbols::parse(&f.old_path, &base_source)?;
         let base_lines: Vec<&str> = base_source.lines().collect();
+        let all_pieces: Vec<Piece<'_>> = f
+            .hunks
+            .iter()
+            .flat_map(|h| pieces(h, parsed.as_ref(), base_parsed.as_ref()))
+            .collect();
         let lane = out.lanes.lane(&f.path);
         let code = symbols::is_code(&f.path);
         for p in all_pieces {
@@ -918,7 +936,7 @@ mod tests {
     #[test]
     fn context_lines_advance_the_head_line_counter() {
         let h = hunk(1, 1, 6, &[" a", "-b", "+B", " c", "+d", " e", "-f", " g"]);
-        let got = pieces(&h, None);
+        let got = pieces(&h, None, None);
         assert_eq!(
             ranges(&got),
             vec![(2, 2, vec![2]), (4, 4, vec![4]), (5, 5, vec![])],
@@ -932,7 +950,7 @@ mod tests {
         let src = "const a = 1\n\nconst b = 2\n";
         let parsed = symbols::parse("x.ts", src).expect("parses");
         let h = hunk(0, 1, 3, &["+const a = 1", "+", "+const b = 2"]);
-        let got: Vec<_> = pieces(&h, parsed.as_ref())
+        let got: Vec<_> = pieces(&h, parsed.as_ref(), None)
             .iter()
             .map(|p| (p.sym.map(|s| s.name.clone()), p.start, p.end))
             .collect();
@@ -944,7 +962,7 @@ mod tests {
 
     #[test]
     fn deletion_only_hunk_is_anchored() {
-        let got = pieces(&hunk(8, 7, 0, &["-gone"]), None);
+        let got = pieces(&hunk(8, 7, 0, &["-gone"]), None, None);
         assert_eq!(
             (got[0].start, got[0].end, got[0].removed.clone()),
             (7, 7, vec![8])
@@ -958,6 +976,7 @@ mod tests {
         let got = pieces(
             &hunk(2, 2, 1, &["-gone", " fn following() {}"]),
             parsed.as_ref(),
+            None,
         );
         assert_eq!(got[0].start, 1);
         assert_eq!(got[0].sym.map(|s| s.name.as_str()), Some("preceding"));
@@ -979,7 +998,142 @@ mod tests {
                 "+}",
             ],
         );
-        assert_eq!(ranges(&pieces(&h, parsed.as_ref())), vec![(1, 1, vec![1])]);
+        assert_eq!(
+            ranges(&pieces(&h, parsed.as_ref(), None)),
+            vec![(1, 1, vec![1])]
+        );
+    }
+
+    #[test]
+    fn a_range_that_only_lost_a_line_is_changed() {
+        let repo = crate::testutil::TempRepo::new("head-changes-removal");
+        repo.write("q.ts", "a\nb\nc\nd\nFOR UPDATE\ne\n");
+        let base = repo.commit("base");
+        repo.write("q.ts", "a\nb\nc\nd\ne\n");
+        let head = repo.commit("head");
+        let changes = changed_head_lines(&Git::new(repo.path()), &base, &head).expect("diff");
+        assert!(
+            changes.changed("q.ts", 3, 5),
+            "the removal sits inside 3..=5"
+        );
+        assert!(!changes.changed("q.ts", 1, 3));
+        assert!(!changes.changed("q.ts", 5, 5));
+    }
+
+    #[test]
+    fn hunks_do_not_depend_on_the_users_diff_algorithm() {
+        let repo = crate::testutil::TempRepo::new("diff-algorithm");
+        repo.write(
+            "c.ts",
+            "const A = 1\nconst B = 2\nconst C = 3\nconst A = 1\nconst B = 2\nconst B = 2\nconst A = 1\n",
+        );
+        repo.write(".gitattributes", "*.ts diff=pat\n");
+        repo.commit("base");
+        repo.write(
+            "c.ts",
+            "const C = 3\nconst B = 2\nconst A = 1\nconst B = 2\nconst A = 1\nconst C = 3\n",
+        );
+        repo.commit("head");
+        let rules = Rules::load(None).expect("rules");
+        let units = || -> Vec<(u32, u32)> {
+            changes(&Git::new(repo.path()), &rules, "HEAD~1", "HEAD")
+                .expect("changes")
+                .units
+                .iter()
+                .map(|u| (u.start, u.end))
+                .collect()
+        };
+        let default = units();
+        repo.git(&["config", "diff.algorithm", "histogram"]);
+        assert_eq!(units(), default);
+        repo.git(&["config", "diff.pat.algorithm", "histogram"]);
+        assert_eq!(units(), default, "a diff driver's algorithm");
+        let attributes = repo.path().join(".git/user-attributes");
+        std::fs::write(&attributes, "*.ts -diff\n").expect("write attributes");
+        repo.git(&[
+            "config",
+            "core.attributesFile",
+            attributes.to_str().expect("utf-8"),
+        ]);
+        assert_eq!(units(), default, "the user's attributes file");
+    }
+
+    #[test]
+    fn renames_do_not_depend_on_the_users_rename_limit() {
+        let repo = crate::testutil::TempRepo::new("rename-limit");
+        for name in ["a", "b"] {
+            let body: String = (0..10)
+                .map(|i| format!("const {name}{i} = {i}\n"))
+                .collect();
+            repo.write(&format!("{name}.ts"), &body);
+        }
+        repo.commit("base");
+        for name in ["a", "b"] {
+            repo.git(&["mv", &format!("{name}.ts"), &format!("{name}2.ts")]);
+            let path = repo.path().join(format!("{name}2.ts"));
+            let body =
+                std::fs::read_to_string(&path).expect("read") + &format!("const {name}20 = 20\n");
+            std::fs::write(&path, body).expect("write");
+        }
+        repo.commit("head");
+        let rules = Rules::load(None).expect("rules");
+        let units = || {
+            changes(&Git::new(repo.path()), &rules, "HEAD~1", "HEAD")
+                .expect("changes")
+                .units
+                .len()
+        };
+        let default = units();
+        repo.git(&["config", "diff.renameLimit", "1"]);
+        assert_eq!(units(), default);
+    }
+
+    #[test]
+    fn diff_attributes_come_from_head_not_the_working_tree() {
+        let repo = crate::testutil::TempRepo::new("attrs-at-head");
+        repo.write("gen.ts", "export function f() {\n  return 1\n}\n");
+        repo.write(".gitattributes", "gen.ts -diff\n");
+        let base = repo.commit("base");
+        repo.git(&["rm", "-q", ".gitattributes"]);
+        repo.write("gen.ts", "export function f() {\n  return 2\n}\n");
+        let head = repo.commit("head");
+        repo.git(&["checkout", "-q", &base]);
+        let rules = Rules::load(None).expect("rules");
+        let got = changes(&Git::new(repo.path()), &rules, &base, &head).expect("changes");
+        let units: Vec<(&str, u32)> = got
+            .units
+            .iter()
+            .map(|u| (u.file.as_str(), u.start))
+            .collect();
+        assert_eq!(units, vec![("gen.ts", 2)]);
+    }
+
+    #[test]
+    fn removed_lines_are_test_code_only_where_they_sat_at_base() {
+        let repo = crate::testutil::TempRepo::new("removed-near-tests");
+        let tests = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n";
+        let prod = "pub fn transfer(balance: &mut i64) {\n    *balance -= 100;\n}\n";
+        repo.write("after.rs", &format!("pub fn keep() {{}}\n{tests}\n{prod}"));
+        repo.write("gone.rs", &format!("pub fn keep() {{}}\n{tests}"));
+        repo.write("replaced.rs", &format!("pub fn keep() {{}}\n{prod}"));
+        repo.commit("base");
+        repo.write("after.rs", &format!("pub fn keep() {{}}\n{tests}"));
+        repo.write("gone.rs", "pub fn keep() {}\n");
+        repo.write("replaced.rs", &format!("pub fn keep() {{}}\n{tests}"));
+        repo.commit("head");
+
+        let rules = Rules::load(None).expect("rules");
+        let got = changes(&Git::new(repo.path()), &rules, "HEAD~1", "HEAD").expect("changes");
+        let units: Vec<(&str, u32, u32)> = got
+            .units
+            .iter()
+            .map(|u| (u.file.as_str(), u.start, u.end))
+            .collect();
+        assert_eq!(
+            units,
+            vec![("after.rs", 6, 6), ("replaced.rs", 1, 1)],
+            "a removed transfer needs a stop, even when tests replace it; a removed test module does not"
+        );
     }
 
     #[test]

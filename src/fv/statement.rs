@@ -113,7 +113,9 @@ pub(super) struct Statement {
     pub end: usize,
     /// Lines `line` to `end` at head, copied exactly (indentation and blank lines may differ).
     pub code: String,
-    /// The table, or other shared store, it reads or writes.
+    /// The table, or other shared store, it reads or writes, without quotes, backslashes or control
+    /// characters.
+    #[schemars(pattern(r#"^[^"\\\u0000-\u001f\u007f-\u009f]+$"#))]
     pub table: String,
     pub operation: Operation,
     /// A lock the code takes explicitly, such as `for update`.
@@ -244,7 +246,7 @@ fn into_loaded(facts: Facts, changes: &HeadChanges) -> Loaded {
     for p in facts.processes {
         let mut steps = Vec::new();
         for (k, mut s) in p.statements.into_iter().enumerate() {
-            s.changed = (s.cite.line..=s.end).any(|l| changes.changed(&s.cite.path, l));
+            s.changed = changes.changed(&s.cite.path, s.cite.line, s.end);
             steps.push(Step {
                 statement: statements.len(),
                 transaction: s.transaction.clone(),
@@ -333,10 +335,8 @@ fn check(git: &Git, facts: &Facts, base: &str, head: &str) -> Vec<String> {
             match exists(&s.cite.path, s.cite.line, s.end) {
                 Err(e) => problems.push(format!("{what}: {e}")),
                 Ok(at_head) => {
-                    let want = crate::findings::normalized(s.code.lines());
-                    if want.is_empty()
-                        || want != crate::findings::normalized(at_head.iter().map(String::as_str))
-                    {
+                    let want = normalized(s.code.lines());
+                    if want.is_empty() || want != normalized(at_head.iter().map(String::as_str)) {
                         problems.push(format!(
                             "{what}: its code is not lines {}-{} of {} at head; copy them exactly",
                             s.cite.line, s.end, s.cite.path
@@ -346,6 +346,13 @@ fn check(git: &Git, facts: &Facts, base: &str, head: &str) -> Vec<String> {
             }
             if s.table.trim().is_empty() {
                 problems.push(format!("{what}: table is empty"));
+            }
+            if s.table
+                .contains(|c: char| c == '"' || c == '\\' || c.is_control())
+            {
+                problems.push(format!(
+                    "{what}: table must not hold \", \\ or a control character"
+                ));
             }
             if let Some(tx) = &s.transaction
                 && !tx_ids.contains(tx.as_str())
@@ -429,4 +436,9 @@ pub(super) fn carry(facts: &mut Facts, changes: &HeadChanges) {
     for t in &mut facts.timestamps {
         at(&mut t.cite);
     }
+}
+
+/// Lines trimmed, blank ones dropped: the code with its layout ignored.
+fn normalized<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    lines.map(str::trim).filter(|l| !l.is_empty()).collect()
 }

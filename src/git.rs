@@ -8,8 +8,12 @@ use std::sync::{Mutex, PoisonError};
 use anyhow::{Context, Result, anyhow};
 
 /// Settings that change output we parse; forced on every call.
-const IMMUNE_CONFIG: [&str; 6] = [
+const IMMUNE_CONFIG: [&str; 10] = [
     "core.quotePath=false",
+    "core.attributesFile=",
+    "diff.renameLimit=1000",
+    "diff.algorithm=myers",
+    "diff.indentHeuristic=true",
     "diff.noprefix=false",
     "diff.mnemonicPrefix=false",
     "diff.interHunkContext=0",
@@ -127,7 +131,10 @@ impl Git {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(&self.repo);
+        cmd.arg("-C")
+            .arg(&self.repo)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_ATTR_NOSYSTEM", "1");
         // Output must not depend on the user's config: plain paths, a/ b/ prefixes, no merged hunks.
         for setting in IMMUNE_CONFIG {
             cmd.args(["-c", setting]);
@@ -141,10 +148,14 @@ impl Git {
     /// # Errors
     /// When git cannot start or exits non-zero; the error carries git's stderr.
     pub fn run_bytes(&self, args: &[&str]) -> Result<Vec<u8>> {
-        self.output(&[], args)
+        self.run_bytes_env(&[], args)
     }
 
-    fn output(&self, envs: &[(&str, &str)], args: &[&str]) -> Result<Vec<u8>> {
+    /// Runs git with extra environment variables and returns raw stdout.
+    ///
+    /// # Errors
+    /// See [`Git::run_bytes`].
+    pub fn run_bytes_env(&self, envs: &[(&str, &str)], args: &[&str]) -> Result<Vec<u8>> {
         let out = self
             .command(args)
             .envs(envs.iter().copied())
@@ -161,7 +172,7 @@ impl Git {
     /// # Errors
     /// See [`Git::run_bytes`].
     pub fn run_env(&self, envs: &[(&str, &str)], args: &[&str]) -> Result<String> {
-        Ok(String::from_utf8_lossy(&self.output(envs, args)?).into_owned())
+        Ok(String::from_utf8_lossy(&self.run_bytes_env(envs, args)?).into_owned())
     }
 
     /// Runs git and returns stdout as text; invalid UTF-8 becomes U+FFFD instead of failing.

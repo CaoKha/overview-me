@@ -20,7 +20,7 @@ use crate::git::Git;
 use crate::map::{ChangeMap, Node, push_at, read_json, write_json_pretty};
 use crate::rules::{LANE_MAX, MAX_LANES, Rules};
 use crate::scope::Scope;
-use crate::symbols::{self, Ident, Parsed, Symbol};
+use crate::symbols::{self, Ident, Parsed, Role, Symbol};
 
 /// Boxes per row of an ungrouped lane: Before and After share the page width.
 const PER_ROW: usize = 3;
@@ -120,6 +120,37 @@ impl Graph {
         let at = self.at.entry((from.clone(), to.clone())).or_default();
         push_at(at, format!("{path}:{line}"));
         self.edges.insert((from, to));
+    }
+
+    fn keyed_at_head(self, moved: &HashMap<&str, &str>) -> Self {
+        let at_head: HashMap<String, String> = self
+            .existing
+            .iter()
+            .filter_map(|(k, (file, sym))| {
+                Some((
+                    k.clone(),
+                    format!("ex:{}#{}", moved.get(file.as_str())?, sym.name),
+                ))
+            })
+            .collect();
+        let key = |k: String| at_head.get(&k).cloned().unwrap_or(k);
+        Self {
+            edges: self
+                .edges
+                .into_iter()
+                .map(|(a, b)| (key(a), key(b)))
+                .collect(),
+            at: self
+                .at
+                .into_iter()
+                .map(|((a, b), at)| ((key(a), key(b)), at))
+                .collect(),
+            existing: self
+                .existing
+                .into_iter()
+                .map(|(k, e)| (key(k), e))
+                .collect(),
+        }
     }
 }
 
@@ -432,22 +463,22 @@ pub(crate) fn index_references<'a>(
     refs
 }
 
-/// Whether a reference to `sym` is a step in a flow: a call to a function, method, macro or
-/// constructor, or a read of a constant. Naming a type, trait, impl block or module is not.
-fn callable(sym: &Symbol) -> bool {
-    !matches!(sym.kind, "type" | "trait" | "impl" | "mod")
+/// Whether the reference `r` to `sym` is a step in a flow: a call to a function, method, macro
+/// or constructor, or a read of a constant. Naming a type, trait, impl block or module is not.
+pub(crate) fn step(sym: &Symbol, r: &Ident) -> bool {
+    r.role != Role::Type && !matches!(sym.kind, "type" | "trait" | "impl" | "mod")
 }
 
 /// Whether the identifier `name` at `line` is the declaration of a symbol, not a reference.
-fn is_declaration(p: &Parsed, name: &str, line: usize) -> bool {
+pub(crate) fn is_declaration(p: &Parsed, r: &Ident) -> bool {
     p.symbols.iter().any(|s| {
-        s.ident == name
-            && s.start <= line
-            && line <= s.end
+        s.ident == r.name
+            && s.start <= r.line
+            && r.line <= s.end
             && p.identifiers
                 .iter()
-                .find(|i| i.name == name && i.line >= s.start)
-                .is_some_and(|i| i.line == line)
+                .find(|i| i.name == r.name && i.line >= s.start)
+                .is_some_and(|i| i.byte == r.byte)
     })
 }
 
@@ -539,9 +570,9 @@ fn side(
     let mut g = Graph::default();
     // Into the boxes: every in-scope reference to a box's symbols.
     for (key, code) in boxes {
-        for (dfile, d) in code.decls.iter().filter(|(_, d)| callable(d)) {
+        for (dfile, d) in &code.decls {
             for &(path, p, r) in refs.get(d.ident.as_str()).into_iter().flatten() {
-                if !scope.reaches(path, p, r, dfile, d) || is_declaration(p, &d.ident, r.line) {
+                if !step(d, r) || !scope.reaches(path, p, r, dfile, d) || is_declaration(p, r) {
                     continue;
                 }
                 match owner(path, r.line) {
@@ -572,7 +603,7 @@ fn side(
                     .into_iter()
                     .flatten()
                     .filter(|(df, d)| {
-                        callable(d)
+                        step(d, r)
                             && scope.reaches(file, p, r, df, d)
                             && !in_box(df, d.start, d.end)
                     })
@@ -618,9 +649,7 @@ fn dangling(
             continue;
         }
         for &(path, p, r) in refs.get(sym.ident.as_str()).into_iter().flatten() {
-            if !p.in_tests(r.line)
-                && !is_declaration(p, &r.name, r.line)
-                && scope.reaches(path, p, r, file, sym)
+            if !p.in_tests(r.line) && !is_declaration(p, r) && scope.reaches(path, p, r, file, sym)
             {
                 out.push(Link {
                     symbol: sym.name.clone(),
@@ -934,6 +963,18 @@ pub(crate) fn build(
         &removed,
         &mut head_files,
     )?;
+    let moved: HashMap<&str, &str> = changes
+        .files
+        .iter()
+        .map(|f| (f.old_path.as_str(), f.path.as_str()))
+        .chain(
+            changes
+                .renames
+                .iter()
+                .map(|r| (r.from.as_str(), r.to.as_str())),
+        )
+        .filter(|(from, to)| from != to)
+        .collect();
     let mut base_graph = side(
         git,
         rules,
@@ -941,7 +982,8 @@ pub(crate) fn build(
         &base_scope,
         &boxes_at(false),
         &mut base_files,
-    )?;
+    )?
+    .keyed_at_head(&moved);
     // Pruning changes what is drawn, not whether a base call still exists at head.
     let unpruned_head = map.grouped.then(|| Graph {
         edges: head_graph.edges.clone(),
@@ -1034,23 +1076,7 @@ pub(crate) fn build(
     items.sort_by(|a, b| {
         (lane_index[&a.lane], a.order, &a.key).cmp(&(lane_index[&b.lane], b.order, &b.key))
     });
-    // Short keys: node ids stay, removed symbols are r1…, unchanged code x1….
-    let mut short: HashMap<String, String> = HashMap::new();
-    let (mut r, mut x) = (0, 0);
-    for i in &items {
-        let k = match i.kind {
-            Kind::Existing => {
-                x += 1;
-                format!("x{x}")
-            }
-            _ if i.key.starts_with("rm:") => {
-                r += 1;
-                format!("r{r}")
-            }
-            _ => i.key.clone(),
-        };
-        short.insert(i.key.clone(), k);
-    }
+    let short = short_keys(&items);
 
     let before_has_change = items
         .iter()
@@ -1207,6 +1233,27 @@ fn arrange_lanes(items: &mut [Item], graphs: [&Graph; 2]) -> HashMap<String, usi
         .collect()
 }
 
+fn short_keys(items: &[Item]) -> HashMap<String, String> {
+    let (mut r, mut x) = (0, 0);
+    items
+        .iter()
+        .map(|i| {
+            let k = match i.kind {
+                Kind::Existing => {
+                    x += 1;
+                    format!("x{x}")
+                }
+                _ if i.key.starts_with("rm:") => {
+                    r += 1;
+                    format!("r{r}")
+                }
+                _ => i.key.clone(),
+            };
+            (i.key.clone(), k)
+        })
+        .collect()
+}
+
 fn main_folder(item: &Item, after: bool) -> &Path {
     let paths = if after {
         &item.head_paths
@@ -1214,8 +1261,11 @@ fn main_folder(item: &Item, after: bool) -> &Path {
         &item.base_paths
     };
     let path = paths.first().map_or("", String::as_str);
-    // The line suffix is part of the filename, which parent discards.
-    Path::new(path).parent().unwrap_or_else(|| Path::new(""))
+    let file = path
+        .rsplit_once(':')
+        .filter(|(_, lines)| lines.split('-').all(|n| n.parse::<usize>().is_ok()))
+        .map_or(path, |(file, _)| file);
+    Path::new(file).parent().unwrap_or_else(|| Path::new(""))
 }
 
 /// One `flow` block: the boxes present at this side, in lanes grouped by folder or split into
@@ -1362,6 +1412,7 @@ fn diagram(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::EdgeKind;
     use crate::testutil::TempRepo;
 
     const FEE_BASE: &str = "export function fee(x: number) {\n  return x * 2\n}\n\nexport function oldFee(x: number) {\n  return x\n}\n";
@@ -1465,7 +1516,7 @@ mod tests {
         let items: Vec<Item> = [
             ("d", "x/d.rs:3"),
             ("a", "x/fees/a.rs:1-2"),
-            ("c", "x/codes/c.rs"),
+            ("c", "x/co:des/c.rs"),
             ("b", "x/fees/b.rs:1"),
         ]
         .into_iter()
@@ -1496,7 +1547,7 @@ mod tests {
             after["tiers"],
             json!([[{ "name": "x", "ids": ["a", "b", "c", "d"], "groups": [
                 { "name": "fees", "ids": ["a", "b"] },
-                { "name": "codes", "ids": ["c"] }
+                { "name": "co:des", "ids": ["c"] }
             ] }]])
         );
         let (before, _) = diagram(&items, &short, &graph, &graph, false);
@@ -2200,6 +2251,300 @@ mod tests {
             "keys are not calls: {:?}",
             flow.callers
         );
+    }
+
+    #[test]
+    fn naming_a_class_as_a_type_is_not_a_call() {
+        let repo = TempRepo::new("flow-type");
+        repo.write("src/b.ts", "export class Thing { a = 1 }\n");
+        let files = |n: u8| {
+            repo.write(
+                "src/a.ts",
+                &format!("import {{ Thing }} from './b'\nimport * as lib from './b'\nexport function f(x: Thing): number {{\n  return {n}\n}}\n\nexport function g() {{\n  return new Thing() || {n}\n}}\n\nexport function h(x: typeof Thing): number {{\n  return {n}\n}}\n\nexport function k(x: typeof lib.Thing): number {{\n  return {n}\n}}\n"),
+            );
+            repo.write(
+                "src/a.py",
+                &format!("class Thing:\n    pass\n\ndef f(x: Thing) -> int:\n    return {n}\n\ndef g():\n    return Thing() or {n}\n"),
+            );
+        };
+        files(1);
+        let base = repo.commit("base");
+        files(2);
+        let head = repo.commit("head");
+        let flow = flow_of(&repo, &draft(&repo, &base, &head));
+        let mut at: Vec<String> = flow.after["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .flat_map(|e| e[4].as_array().cloned().unwrap_or_default())
+            .filter_map(|a| a.as_str().map(str::to_owned))
+            .collect();
+        at.sort_unstable();
+        assert_eq!(at, ["src/a.py:8", "src/a.ts:8"]);
+    }
+
+    #[test]
+    fn a_python_keyword_argument_is_not_a_call() {
+        let repo = TempRepo::new("flow-kwarg");
+        let src = |n: u8| {
+            format!(
+                "def helper():\n    return 1\n\ndef kw():\n    return dict(helper={n})\n\ndef call():\n    return helper() + {n}\n"
+            )
+        };
+        repo.write("src/a.py", &src(1));
+        let base = repo.commit("base");
+        repo.write("src/a.py", &src(2));
+        let head = repo.commit("head");
+        let flow = flow_of(&repo, &draft(&repo, &base, &head));
+        let at: Vec<&Value> = flow.after["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .map(|e| &e[4])
+            .collect();
+        assert_eq!(at, [&json!(["src/a.py:8"])]);
+    }
+
+    #[test]
+    fn a_go_package_call_is_not_a_call_to_the_local_name() {
+        let repo = TempRepo::new("flow-go-pkg");
+        repo.write("go.mod", "module ex\n\ngo 1.21\n");
+        repo.write(
+            "util/u.go",
+            "package util\n\nfunc Helper() int { return 1 }\n",
+        );
+        let src = |n: u8| {
+            format!(
+                "package main\n\nimport \"ex/util\"\n\nfunc Helper() int {{ return {n} }}\n\nfunc call() int {{ return util.Helper() + {n} }}\n"
+            )
+        };
+        repo.write("main.go", &src(1));
+        let base = repo.commit("base");
+        repo.write("main.go", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let flow = flow_of(&repo, &map);
+        assert_eq!(
+            edges(&flow.after),
+            [format!("{}>x1", node_id(&map, "call"))]
+        );
+        assert_eq!(flow.after["nodes"]["x1"]["paths"], json!(["util/u.go:3"]));
+    }
+
+    #[test]
+    fn anonymous_default_exports_and_namespace_functions_are_boxes() {
+        let repo = TempRepo::new("flow-anon");
+        repo.write("lib.ts", "export function target() { return 1; }\n");
+        let files = |n: u8| {
+            let call = |op: char| format!("return target() {op} {n};");
+            repo.write("a.ts", &format!("import {{ target }} from './lib';\n\nexport default function () {{\n  {}\n}}\n", call('+')));
+            repo.write(
+                "b.ts",
+                &format!(
+                    "import {{ target }} from './lib';\n\nexport default () => {{\n  {}\n}};\n",
+                    call('-')
+                ),
+            );
+            repo.write("c.ts", &format!("import {{ target }} from './lib';\n\nnamespace NS {{\n  export function inner() {{\n    {}\n  }}\n}}\n", call('*')));
+            repo.write("d.ts", &format!("import {{ target }} from './lib';\n\nexport default (/* why */ function () {{\n  {}\n}});\n", call('/')));
+        };
+        files(1);
+        let base = repo.commit("base");
+        files(2);
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let mut symbols: Vec<&str> = map.nodes.iter().map(|n| n.symbol.as_str()).collect();
+        symbols.sort_unstable();
+        assert_eq!(symbols, ["NS.inner", "default", "default", "default"]);
+        let flow = flow_of(&repo, &map);
+        assert!(flow.before.is_some(), "all three files exist at base");
+        let mut at: Vec<String> = flow.after["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .flat_map(|e| e[4].as_array().cloned().unwrap_or_default())
+            .filter_map(|a| a.as_str().map(str::to_owned))
+            .collect();
+        at.sort_unstable();
+        assert_eq!(at, ["a.ts:4", "b.ts:4", "c.ts:5", "d.ts:4"]);
+    }
+
+    #[test]
+    fn a_call_inside_jsx_in_a_js_file_is_drawn() {
+        let repo = TempRepo::new("flow-js-jsx");
+        repo.write("lib.js", "export function target() { return 1; }\n");
+        let src = |n: u8| {
+            format!(
+                "import {{ target }} from './lib';\nexport function Other() {{\n  return <span id=\"s{n}\">{{target()}}</span>;\n}}\n"
+            )
+        };
+        repo.write("Other.js", &src(1));
+        let base = repo.commit("base");
+        repo.write("Other.js", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let flow = flow_of(&repo, &map);
+        assert_eq!(
+            edges(&flow.after),
+            [format!("{}>x1", node_id(&map, "Other"))]
+        );
+    }
+
+    #[test]
+    fn an_unchanged_call_in_a_moved_file_is_neither_added_nor_removed() {
+        let repo = TempRepo::new("flow-moved");
+        let src = |n: u8| {
+            format!(
+                "export function work() {{\n  return {n};\n}}\nexport function aux() {{\n  return work();\n}}\n"
+            )
+        };
+        repo.write("old.ts", &src(1));
+        let base = repo.commit("base");
+        std::fs::remove_file(repo.path().join("old.ts")).expect("remove old.ts");
+        repo.write("neu.ts", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let work = node_id(&map, "work");
+        let flow = flow_of(&repo, &map);
+        let before = flow.before.expect("before");
+        assert_eq!(edges(&before), [format!("x1>{work}")]);
+        assert_eq!(edges(&flow.after), [format!("x1>{work}")]);
+        assert_eq!(before["nodes"]["x1"]["paths"], json!(["old.ts:4-6"]));
+        assert_eq!(flow.after["nodes"]["x1"]["paths"], json!(["neu.ts:4-6"]));
+    }
+
+    #[test]
+    fn a_go_method_call_on_a_value_named_like_a_package_is_drawn() {
+        let repo = TempRepo::new("flow-go-shadow");
+        repo.write("go.mod", "module ex\n\ngo 1.21\n");
+        repo.write("util/u.go", "package util\n\nconst Retained = 100\n");
+        let src = |n: u8| {
+            format!(
+                "package main\n\nimport \"ex/util\"\n\nvar Saved = util.Retained\n\ntype worker struct{{}}\n\nfunc (worker) Helper() int {{ return 2 }}\n\nfunc Run() int {{\n\tutil := worker{{}}\n\treturn util.Helper() + {n}\n}}\n"
+            )
+        };
+        repo.write("main.go", &src(1));
+        let base = repo.commit("base");
+        repo.write("main.go", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let flow = flow_of(&repo, &map);
+        assert_eq!(edges(&flow.after), [format!("{}>x1", node_id(&map, "Run"))]);
+        assert_eq!(flow.after["nodes"]["x1"]["paths"], json!(["main.go:9"]));
+    }
+
+    #[test]
+    fn a_namespace_call_reaches_that_namespace_only() {
+        let repo = TempRepo::new("flow-namespaces");
+        let src = |n: u8| {
+            format!(
+                "namespace First {{\n  export function hello() {{\n    return {n};\n  }}\n}}\n\nnamespace Second {{\n  export function hello() {{\n    return {n} + 1;\n  }}\n}}\n\nexport function call() {{\n  return First.hello() + {n};\n}}\n"
+            )
+        };
+        repo.write("lib.ts", &src(1));
+        let base = repo.commit("base");
+        repo.write("lib.ts", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let calls: Vec<(&str, &str)> = map
+            .edges
+            .iter()
+            .map(|e| (symbol_of(&map, &e.from), symbol_of(&map, &e.to)))
+            .collect();
+        assert_eq!(calls, [("call", "First.hello")]);
+    }
+
+    #[test]
+    fn naming_a_changed_class_as_a_type_is_a_use_in_the_map() {
+        let repo = TempRepo::new("map-type-use");
+        let src = |n: u8| {
+            format!(
+                "export class Thing {{\n  a = {n}\n}}\n\nexport function f(x: Thing) {{\n  return {n}\n}}\n\nexport function g() {{\n  return new Thing() || {n}\n}}\n\nexport function h(x: Thing) {{\n  return new Thing() || x || {n}\n}}\n"
+            )
+        };
+        repo.write("a.ts", &src(1));
+        let base = repo.commit("base");
+        repo.write("a.ts", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let mut edges: Vec<(&str, &str, EdgeKind)> = map
+            .edges
+            .iter()
+            .map(|e| (symbol_of(&map, &e.from), symbol_of(&map, &e.to), e.kind))
+            .collect();
+        edges.sort_unstable_by_key(|e| (e.0, e.1));
+        assert_eq!(
+            edges,
+            [
+                ("f", "Thing", EdgeKind::Uses),
+                ("g", "Thing", EdgeKind::Calls),
+                ("h", "Thing", EdgeKind::Calls)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unchanged_private_method_in_a_moved_file_is_one_box() {
+        let repo = TempRepo::new("flow-moved-private");
+        let src = |n: u8| {
+            format!(
+                "export class Fee {{\n  work() {{\n    return {n};\n  }}\n  #aux() {{\n    return this.work();\n  }}\n}}\n"
+            )
+        };
+        repo.write("old.ts", &src(1));
+        let base = repo.commit("base");
+        std::fs::remove_file(repo.path().join("old.ts")).expect("remove old.ts");
+        repo.write("neu.ts", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let work = node_id(&map, "Fee.work");
+        let flow = flow_of(&repo, &map);
+        assert_eq!(edges(&flow.before.expect("before")), [format!("x1>{work}")]);
+        assert_eq!(edges(&flow.after), [format!("x1>{work}")]);
+    }
+
+    #[test]
+    fn a_call_on_the_line_of_a_same_named_declaration_is_kept() {
+        let repo = TempRepo::new("map-same-line");
+        let src = |n: u8| {
+            format!(
+                "export class A {{\n  m() {{\n    return {n};\n  }}\n}}\n\nexport class B {{\n  m() {{ return new A().m() + {n}; }}\n}}\n"
+            )
+        };
+        repo.write("a.ts", &src(1));
+        let base = repo.commit("base");
+        repo.write("a.ts", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let calls: Vec<(&str, &str)> = map
+            .edges
+            .iter()
+            .map(|e| (symbol_of(&map, &e.from), symbol_of(&map, &e.to)))
+            .collect();
+        assert_eq!(calls, [("B.m", "A.m")]);
+    }
+
+    #[test]
+    fn a_go_package_call_does_not_reach_a_local_method_of_that_name() {
+        let repo = TempRepo::new("flow-go-method");
+        repo.write("go.mod", "module ex\n\ngo 1.21\n");
+        repo.write(
+            "util/u.go",
+            "package util\n\nfunc Value() int { return 1 }\n",
+        );
+        let src = |n: u8| {
+            format!(
+                "package main\n\nimport \"ex/util\"\n\ntype worker struct{{}}\n\nfunc (worker) Value() int {{ return 2 }}\n\nfunc Run() int {{\n\treturn util.Value() + {n}\n}}\n"
+            )
+        };
+        repo.write("main.go", &src(1));
+        let base = repo.commit("base");
+        repo.write("main.go", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let flow = flow_of(&repo, &map);
+        assert_eq!(edges(&flow.after), [format!("{}>x1", node_id(&map, "Run"))]);
+        assert_eq!(flow.after["nodes"]["x1"]["paths"], json!(["util/u.go:3"]));
     }
 
     #[test]

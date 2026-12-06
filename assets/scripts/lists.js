@@ -6,6 +6,7 @@ function leadChip(block, kinds) {
   if (kind) first.replaceWith(el('span', `chip callout ${kind}`, first.textContent.trim()));
   return kind;
 }
+const SEVERITY_KIND = { critical: 'bad', high: 'bad', medium: 'warn', low: 'low' };
 // fv findings: a "Finding …" section is one card. Its leading **severity** becomes a chip that
 // colors the card's edge, and its numbered steps read as a compact trace.
 for (const sec of out.querySelectorAll('section')) {
@@ -17,7 +18,7 @@ for (const sec of out.querySelectorAll('section')) {
   if (kind) card.classList.add(kind);
 }
 // Lists: numbered lists are steps, except Read order; Entry points, Watch out, Open questions and Gaps are cards.
-const listKind = { 'entry points': 'cards', 'watch out': 'cards', 'open questions': 'cards', gaps: 'cards', findings: 'cards', 'read order': 'read', 'read first': 'read' };
+const listKind = { 'entry points': 'cards', 'watch out': 'cards', 'open questions': 'cards', gaps: 'cards', 'read order': 'read', 'read first': 'read' };
 for (const list of out.querySelectorAll('section ul, section ol')) {
   if (list.parentElement.closest('li')) continue;
   if (list.closest('.fv-finding')) {
@@ -34,7 +35,5 @@ for (const li of out.querySelectorAll('ol.steps > li, ol.read > li')) {
   li.append(d);
 }
 
-// Watch out and Findings: a leading **Tag** or **Severity** becomes a chip.
-const calloutKind = { breaking: 'bad', security: 'bad', migration: 'warn', race: 'warn', perf: 'warn', subtle: 'note' };
-for (const li of out.querySelectorAll('section[data-name="watch out"] ul.cards > li')) leadChip(li, calloutKind);
-for (const li of out.querySelectorAll('section[data-name="findings"] ul.cards > li')) leadChip(li, SEVERITY_KIND);
+const watchOutTagKind = { breaking: 'bad', security: 'bad', migration: 'warn', race: 'warn', perf: 'warn', subtle: 'note' };
+for (const li of out.querySelectorAll('section[data-name="watch out"] ul.cards > li')) leadChip(li, watchOutTagKind);
