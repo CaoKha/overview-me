@@ -754,7 +754,7 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestNode> {
     }
     if text(chain, src)
         .split('.')
-        .any(|p| matches!(p.trim(), "skip" | "todo" | "fixme"))
+        .any(|p| matches!(p.split_whitespace().last(), Some("skip" | "todo" | "fixme")))
     {
         return Some(TestNode::Skipped);
     }
@@ -1399,7 +1399,7 @@ export * as all from './w'
         let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(got, vec!["flaky"], "todo and skip never run");
 
-        let inside = "describe.skip('off', () => {\n  it('a', () => {})\n})\ntest.fixme('broken', () => {})\nxit('x', () => {})\nxdescribe('xd', () => { test('b', () => {}) })\ntest('on', () => {})\n";
+        let inside = "describe.skip('off', () => {\n  it('a', () => {})\n})\ntest.fixme('broken', () => {})\ntest. /* off */ skip('c', () => {})\nxit('x', () => {})\nxdescribe('xd', () => { test('b', () => {}) })\ntest('on', () => {})\n";
         let parsed = parse("c.test.ts", inside)
             .expect("parses")
             .expect("typescript");
