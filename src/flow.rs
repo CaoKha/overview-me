@@ -2321,6 +2321,27 @@ mod tests {
     }
 
     #[test]
+    fn a_call_inside_jsx_in_a_js_file_is_drawn() {
+        let repo = TempRepo::new("flow-js-jsx");
+        repo.write("lib.js", "export function target() { return 1; }\n");
+        let src = |n: u8| {
+            format!(
+                "import {{ target }} from './lib';\nexport function Other() {{\n  return <span id=\"s{n}\">{{target()}}</span>;\n}}\n"
+            )
+        };
+        repo.write("Other.js", &src(1));
+        let base = repo.commit("base");
+        repo.write("Other.js", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let flow = flow_of(&repo, &map);
+        assert_eq!(
+            edges(&flow.after),
+            [format!("{}>x1", node_id(&map, "Other"))]
+        );
+    }
+
+    #[test]
     fn rerunning_flow_keeps_hand_edits() {
         let repo = TempRepo::new("flow-keep-edits");
         repo.write("src/services/fee.ts", FEE_BASE);
