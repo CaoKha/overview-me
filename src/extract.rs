@@ -331,9 +331,16 @@ fn call_edges(
         targets.dedup();
         for (def_file, sym) in targets {
             for &(path, parsed, r) in refs.get(sym.ident.as_str()).into_iter().flatten() {
-                if !scope.reaches(path, parsed, r, def_file, sym) {
+                if !scope.reaches(path, parsed, r, def_file, sym)
+                    || crate::flow::is_declaration(parsed, &sym.ident, r.line)
+                {
                     continue;
                 }
+                let kind = if crate::flow::step(sym, r) {
+                    EdgeKind::Calls
+                } else {
+                    EdgeKind::Uses
+                };
                 let Some(caller) = enclosing(path, to_u32(r.line)) else {
                     continue;
                 };
@@ -352,6 +359,9 @@ fn call_edges(
                     }
                 } else if let Some(&i) = seen.get(&(from.clone(), to.clone())) {
                     push_at(&mut edges[i].at, site);
+                    if kind == EdgeKind::Calls {
+                        edges[i].kind = kind;
+                    }
                     continue;
                 } else {
                     seen.insert((from.clone(), to.clone()), edges.len());
@@ -359,7 +369,7 @@ fn call_edges(
                 edges.push(Edge {
                     from,
                     to,
-                    kind: EdgeKind::Calls,
+                    kind,
                     weight: None,
                     at: vec![site],
                 });

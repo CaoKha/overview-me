@@ -458,12 +458,12 @@ pub(crate) fn index_references<'a>(
 
 /// Whether the reference `r` to `sym` is a step in a flow: a call to a function, method, macro
 /// or constructor, or a read of a constant. Naming a type, trait, impl block or module is not.
-fn step(sym: &Symbol, r: &Ident) -> bool {
+pub(crate) fn step(sym: &Symbol, r: &Ident) -> bool {
     r.role != Role::Type && !matches!(sym.kind, "type" | "trait" | "impl" | "mod")
 }
 
 /// Whether the identifier `name` at `line` is the declaration of a symbol, not a reference.
-fn is_declaration(p: &Parsed, name: &str, line: usize) -> bool {
+pub(crate) fn is_declaration(p: &Parsed, name: &str, line: usize) -> bool {
     p.symbols.iter().any(|s| {
         s.ident == name
             && s.start <= line
@@ -1407,6 +1407,7 @@ fn diagram(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::EdgeKind;
     use crate::testutil::TempRepo;
 
     const FEE_BASE: &str = "export function fee(x: number) {\n  return x * 2\n}\n\nexport function oldFee(x: number) {\n  return x\n}\n";
@@ -2424,6 +2425,55 @@ mod tests {
         let flow = flow_of(&repo, &map);
         assert_eq!(edges(&flow.after), [format!("{}>x1", node_id(&map, "Run"))]);
         assert_eq!(flow.after["nodes"]["x1"]["paths"], json!(["main.go:9"]));
+    }
+
+    #[test]
+    fn a_namespace_call_reaches_that_namespace_only() {
+        let repo = TempRepo::new("flow-namespaces");
+        let src = |n: u8| {
+            format!(
+                "namespace First {{\n  export function hello() {{\n    return {n};\n  }}\n}}\n\nnamespace Second {{\n  export function hello() {{\n    return {n} + 1;\n  }}\n}}\n\nexport function call() {{\n  return First.hello() + {n};\n}}\n"
+            )
+        };
+        repo.write("lib.ts", &src(1));
+        let base = repo.commit("base");
+        repo.write("lib.ts", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let calls: Vec<(&str, &str)> = map
+            .edges
+            .iter()
+            .map(|e| (symbol_of(&map, &e.from), symbol_of(&map, &e.to)))
+            .collect();
+        assert_eq!(calls, [("call", "First.hello")]);
+    }
+
+    #[test]
+    fn naming_a_changed_class_as_a_type_is_a_use_in_the_map() {
+        let repo = TempRepo::new("map-type-use");
+        let src = |n: u8| {
+            format!(
+                "export class Thing {{\n  a = {n}\n}}\n\nexport function f(x: Thing) {{\n  return {n}\n}}\n\nexport function g() {{\n  return new Thing() || {n}\n}}\n"
+            )
+        };
+        repo.write("a.ts", &src(1));
+        let base = repo.commit("base");
+        repo.write("a.ts", &src(2));
+        let head = repo.commit("head");
+        let map = draft(&repo, &base, &head);
+        let mut edges: Vec<(&str, &str, EdgeKind)> = map
+            .edges
+            .iter()
+            .map(|e| (symbol_of(&map, &e.from), symbol_of(&map, &e.to), e.kind))
+            .collect();
+        edges.sort_unstable_by_key(|e| (e.0, e.1));
+        assert_eq!(
+            edges,
+            [
+                ("f", "Thing", EdgeKind::Uses),
+                ("g", "Thing", EdgeKind::Calls)
+            ]
+        );
     }
 
     #[test]
