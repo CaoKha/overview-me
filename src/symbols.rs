@@ -793,13 +793,13 @@ fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestNode> {
         "identifier" => chain,
         _ => member_root(chain)?,
     };
-    // `fooTest(` covers vitest fixtures made with `const fooTest = test.extend(…)`.
     let name = text(root, src);
     if let Some(off) = name.strip_prefix('x')
         && TEST_CALLS.contains(&off)
     {
         return Some(TestNode::Skipped);
     }
+    // `fooTest(` covers vitest fixtures made with `const fooTest = test.extend(…)`.
     if !TEST_CALLS.contains(&name.as_str()) && !name.ends_with("Test") {
         return None;
     }
