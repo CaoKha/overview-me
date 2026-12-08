@@ -1,5 +1,5 @@
 /* The clicked box: its files in a viewport side panel, or a bottom sheet on phones. */
-.detail { position: fixed; top: var(--panel-top, 16px); left: var(--panel-left, auto); right: 16px; max-height: calc(100vh - 32px); overflow-y: auto; width: min(var(--panel-width, 440px), calc(100vw - 32px)); z-index: 10; border: 1px solid var(--border); border-radius: var(--r-block); background: var(--popover); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.detail { position: fixed; top: var(--panel-top, 16px); left: var(--panel-left, auto); right: 16px; max-height: calc(100vh - 32px); overflow-y: auto; overscroll-behavior: contain; width: min(var(--panel-width, 440px), calc(100vw - 32px)); z-index: 10; border: 1px solid var(--border); border-radius: var(--r-block); background: var(--popover); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .detail.before { left: var(--panel-left, 16px); right: auto; }
 .detail[hidden] { display: none; }
 .panel-resize { position: absolute; z-index: 1; touch-action: none; user-select: none; }
@@ -25,7 +25,7 @@
 .detail-body { display: contents; }
 @media (min-width: 641px) {
   .detail { height: var(--panel-height, auto); max-height: min(calc(100vh - 32px), calc(100vh - var(--panel-top, 16px) - 16px)); overflow: hidden; }
-  .detail-body { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  .detail-body { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   .detail.panel-sized pre.code { resize: none; }
   .detail.panel-sized :is(.detail-body > pre.code, .file-pane pre.code) { flex: 1; min-height: 0; max-height: none; }
   .detail.panel-sized .detail-body > :is(.file-split, .file-pane) { flex: 1 0 240px; min-height: 0; }
@@ -40,6 +40,7 @@
 .detail ul.paths li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .detail ul.paths .ref { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .detail ul.paths li > pre.code { flex-basis: 100%; width: 0; max-height: 240px; }
+.detail pre.code { overscroll-behavior: contain; }
 /* A box's files: a folder tree beside the selected file's code. */
 .file-split { display: grid; grid-template-columns: clamp(120px, var(--tree-width, 190px), calc(100% - 252px)) 12px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex-shrink: 0; }
 /* The bar between the tree and the code: drag it (or arrow keys) to set the tree's width. */
