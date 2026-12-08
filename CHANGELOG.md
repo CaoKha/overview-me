@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.3](https://github.com/CaoKha/overview-me/compare/v0.38.2...v0.38.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* keep detail panel scroll from chaining to the page; bump serde_json ([#160](https://github.com/CaoKha/overview-me/issues/160)) ([72929e2](https://github.com/CaoKha/overview-me/commit/72929e2b85803afbc611ddd4cfa99537a4a49ec9))
+
 ## [0.38.2](https://github.com/CaoKha/overview-me/compare/v0.38.1...v0.38.2) (2026-12-06)
 
 
