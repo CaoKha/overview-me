@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.39.0](https://github.com/CaoKha/overview-me/compare/v0.38.3...v0.39.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* the fv-overview skill and `overview-me fv` are gone. The store cleanup skips folders, so old fv work folders stay; delete them with `rm -rf "$(git rev-parse --git-common-dir)"/overview-me/*.fv`.
+
+### Features
+
+* remove fv-overview and the `overview-me fv` command ([#162](https://github.com/CaoKha/overview-me/issues/162)) ([2e05de7](https://github.com/CaoKha/overview-me/commit/2e05de78c41be6d7739af43e90be5bdcfde2531d))
+
 ## [0.38.3](https://github.com/CaoKha/overview-me/compare/v0.38.2...v0.38.3) (2026-12-08)
 
 
