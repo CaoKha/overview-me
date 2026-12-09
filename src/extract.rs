@@ -675,30 +675,6 @@ fn head_scope<'a>(git: &'a Git, head: &str, changes: &Changes) -> Result<Scope<'
     Ok(scope)
 }
 
-/// The ungrouped draft map of `changes` (symbols and the calls between them, no labels, deletions
-/// or moves), for code that reads its nodes and edges: `fv extract`'s context.
-pub(crate) fn draft_map(git: &Git, changes: &Changes, base: &str, head: &str) -> Result<ChangeMap> {
-    let drafts = numbered_drafts(changes);
-    let scope = head_scope(git, head, changes)?;
-    let edges = call_edges(changes, &drafts, &scope, None);
-    let nodes: Vec<Node> = drafts.into_iter().map(|d| d.node).collect();
-    let ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
-    Ok(ChangeMap {
-        version: 1,
-        grouped: false,
-        grouping: None,
-        path: None,
-        base: base.to_owned(),
-        head: head.to_owned(),
-        spec: None,
-        criteria: Vec::new(),
-        tour: tour(&ids, &edges),
-        nodes,
-        edges,
-        callouts: Vec::new(),
-    })
-}
-
 /// Writes `<store>/<head>.facts.json` (or `out`) and keeps a map only for the same base, head,
 /// path and grouping unless `fresh` is set. Otherwise writes the draft. Returns the map path.
 ///

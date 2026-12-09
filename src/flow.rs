@@ -328,7 +328,7 @@ pub(crate) fn span_path(file: &str, a: usize, b: usize) -> String {
 }
 
 /// Keeps the end of a long name: `Class.method` reads better than `Class.me…`.
-pub(crate) fn label(name: &str) -> String {
+fn label(name: &str) -> String {
     let chars: Vec<char> = name.chars().collect();
     if chars.len() <= LABEL_MAX {
         return name.to_owned();

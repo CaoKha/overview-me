@@ -5,7 +5,6 @@ mod base;
 mod extract;
 mod facts;
 mod flow;
-mod fv;
 mod git;
 mod highlight;
 mod map;
@@ -116,9 +115,6 @@ enum Command {
     },
     #[command(hide = true)]
     ServeDetached { html: PathBuf },
-    /// Model-check a PR with the TLA+ catalogue and everystate.
-    #[command(subcommand)]
-    Fv(fv::Command),
     /// Print a commit holding HEAD plus all uncommitted and untracked files (HEAD when clean),
     /// made without touching the branch, the index or the files.
     Snapshot,
@@ -187,12 +183,6 @@ fn main() -> Result<ExitCode> {
             println!("{}", html.display());
             if serve {
                 println!("{}", serve::start(&html)?);
-            }
-        }
-        Command::Fv(command) => {
-            let rules = Rules::load(cli.rules.as_deref())?;
-            if !fv::run(&git, &rules, command)? {
-                return Ok(ExitCode::FAILURE);
             }
         }
         Command::ServeDetached { html } => serve::run(&html)?,
