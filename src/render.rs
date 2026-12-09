@@ -30,7 +30,7 @@ const MAX_MODULE_STEPS: usize = 20;
 /// The marker `overview-me page` looks for.
 pub const SLOT: &str = "<!-- fill:";
 
-pub(crate) fn slot(hint: &str) -> String {
+fn slot(hint: &str) -> String {
     format!("{SLOT} {hint} -->")
 }
 
@@ -84,12 +84,12 @@ pub fn run(
     Ok(out)
 }
 
-pub(crate) fn plural(n: usize, word: &str) -> String {
+fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
 /// Text that stays in one markdown table cell.
-pub(crate) fn cell(value: &str) -> String {
+fn cell(value: &str) -> String {
     value.replace('|', "\\|").replace(['\r', '\n'], " ")
 }
 

@@ -254,66 +254,6 @@ const DIFF_FLAGS: &[&str] = &[
     "--dst-prefix=b/",
 ];
 
-/// Zero-context changes for checking or carrying citations between heads.
-pub(crate) struct HeadChanges(Vec<FileDiff>);
-
-impl HeadChanges {
-    pub(crate) fn changed(&self, path: &str, from: usize, to: usize) -> bool {
-        self.0.iter().any(|f| {
-            f.path == path
-                && (f.deleted
-                    || f.binary
-                    || f.hunks.iter().any(|h| {
-                        let start = h.new_start as usize;
-                        if h.new_count == 0 {
-                            (from..to).contains(&start)
-                        } else {
-                            start <= to && from < start + h.new_count as usize
-                        }
-                    }))
-        })
-    }
-
-    pub(crate) fn carry(&self, path: &mut String, line: &mut usize) -> bool {
-        let Some(f) = self.0.iter().find(|f| &f.old_path == path) else {
-            return false;
-        };
-        if f.deleted || f.binary || f.bad_path || f.submodule {
-            return true;
-        }
-        let mut shifted = *line;
-        for h in &f.hunks {
-            let start = h.old_start as usize;
-            let removed = h.lines.iter().filter(|l| l.starts_with('-')).count();
-            if *line < start || (removed == 0 && *line == start) {
-                break;
-            }
-            if *line < start + removed {
-                return true;
-            }
-            shifted = shifted - removed + h.new_count as usize;
-        }
-        path.clone_from(&f.path);
-        *line = shifted;
-        false
-    }
-}
-
-pub(crate) fn changed_head_lines(git: &Git, previous: &str, head: &str) -> Result<HeadChanges> {
-    let mut args = DIFF_FLAGS.to_vec();
-    args.extend([
-        "--diff-algorithm=myers",
-        "--no-indent-heuristic",
-        "--end-of-options",
-        previous,
-        head,
-        "--",
-    ]);
-    Ok(HeadChanges(parse_diff(&diff_with_head_attributes(
-        git, head, &args,
-    )?)))
-}
-
 /// `GIT_ATTR_SOURCE` needs git 2.40+.
 fn diff_with_head_attributes(git: &Git, head: &str, args: &[&str]) -> Result<Vec<u8>> {
     git.run_bytes_env(&[("GIT_ATTR_SOURCE", head)], args)
@@ -1002,22 +942,6 @@ mod tests {
             ranges(&pieces(&h, parsed.as_ref(), None)),
             vec![(1, 1, vec![1])]
         );
-    }
-
-    #[test]
-    fn a_range_that_only_lost_a_line_is_changed() {
-        let repo = crate::testutil::TempRepo::new("head-changes-removal");
-        repo.write("q.ts", "a\nb\nc\nd\nFOR UPDATE\ne\n");
-        let base = repo.commit("base");
-        repo.write("q.ts", "a\nb\nc\nd\ne\n");
-        let head = repo.commit("head");
-        let changes = changed_head_lines(&Git::new(repo.path()), &base, &head).expect("diff");
-        assert!(
-            changes.changed("q.ts", 3, 5),
-            "the removal sits inside 3..=5"
-        );
-        assert!(!changes.changed("q.ts", 1, 3));
-        assert!(!changes.changed("q.ts", 5, 5));
     }
 
     #[test]
