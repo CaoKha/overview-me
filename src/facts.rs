@@ -591,7 +591,7 @@ pub fn changes_in(
 }
 
 /// Which of `paths` have the `diff` attribute unset.
-pub(crate) fn generated_paths(git: &Git, head: &str, paths: &[&str]) -> Result<HashSet<String>> {
+fn generated_paths(git: &Git, head: &str, paths: &[&str]) -> Result<HashSet<String>> {
     if paths.is_empty() {
         return Ok(HashSet::new());
     }
