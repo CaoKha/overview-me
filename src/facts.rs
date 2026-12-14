@@ -1,40 +1,27 @@
 //! Deterministic facts about `base...head`: changed hunks outside tests, split at symbol boundaries.
 
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use anyhow::{Context, Result};
-use serde::Serialize;
 
 use crate::git::Git;
-use crate::map::{Rename, Risk, TestRef};
-use crate::rules::{Lanes, Rules};
+use crate::map::{Rename, TestRef};
+use crate::rules::Rules;
 use crate::symbols::{self, Parsed, Symbol, TestDecl};
 
 /// One changed hunk inside one enclosing symbol. Lines are head-side, 1-based, inclusive.
 /// A deletion-only hunk is anchored on the line before the removed lines.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct Unit {
     pub file: String,
     pub start: u32,
     pub end: u32,
     pub symbol: String,
-    #[serde(skip)]
     pub ident: Option<String>,
-    #[serde(skip)]
-    pub span: Option<(u32, u32)>,
-    #[serde(skip)]
     pub exported: bool,
-    #[serde(skip)]
-    pub lane: String,
-    pub risk: Risk,
-    pub risk_why: String,
     pub comment_only: bool,
     /// Added head lines; empty for a deletion-only unit.
-    #[serde(skip)]
     pub added: Vec<u32>,
-    pub diff: Vec<String>,
 }
 
 impl Unit {
@@ -47,34 +34,15 @@ impl Unit {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Skipped {
-    pub file: String,
-    pub reason: &'static str,
-}
-
-/// A changed, parsed, non-test file.
-#[derive(Debug)]
-pub struct ChangedFile {
-    pub path: String,
-    /// Path at the base: differs from `path` for a moved file.
-    pub old_path: String,
-    pub parsed: Option<Rc<Parsed>>,
-}
-
 #[derive(Debug, Default)]
 pub struct Changes {
-    pub(crate) merge_base: String,
     pub units: Vec<Unit>,
     pub test_files: Vec<String>,
-    pub skipped: Vec<Skipped>,
     /// Deleted non-test files: each must be in one node's `deletions`.
     pub deleted: Vec<String>,
     /// Pure renames touching non-test paths, and moves of non-test files into test paths:
     /// each must be in one node's `renames`.
     pub renames: Vec<Rename>,
-    pub files: Vec<ChangedFile>,
-    pub lanes: Lanes,
 }
 
 impl Changes {
@@ -275,7 +243,6 @@ struct Piece<'p> {
     sym: Option<&'p Symbol>,
     start: u32,
     end: u32,
-    diff: Vec<String>,
     /// Added lines (head side).
     added: Vec<u32>,
     /// Removed lines (base side).
@@ -315,22 +282,18 @@ fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>, base: Option<&Parsed>) ->
             parsed.and_then(|p| p.symbol_at(line))
         }
     };
-    let mut dels: Vec<(u32, String)> = Vec::new();
+    let mut dels: Vec<u32> = Vec::new();
     let mut open = false;
-    let flush = |dels: &mut Vec<(u32, String)>, out: &mut Vec<Piece<'p>>, anchor: u32| {
+    let flush = |dels: &mut Vec<u32>, out: &mut Vec<Piece<'p>>, anchor: u32| {
         if dels.is_empty() {
             return;
         }
-        let mut diff = vec![format!("  {anchor:>4} ^ (lines removed below)")];
-        let removed = dels.iter().map(|d| d.0).collect();
-        diff.extend(dels.drain(..).map(|d| d.1));
         out.push(Piece {
             sym: at(anchor),
             start: anchor,
             end: anchor,
-            diff,
             added: Vec::new(),
-            removed,
+            removed: std::mem::take(dels),
         });
     };
     for raw in &hunk.lines {
@@ -338,7 +301,7 @@ fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>, base: Option<&Parsed>) ->
         match sign {
             "-" => {
                 if !was_in_tests(old_line) {
-                    dels.push((old_line, format!("-      | {code}")));
+                    dels.push(old_line);
                 }
                 old_line += 1;
             }
@@ -350,23 +313,18 @@ fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>, base: Option<&Parsed>) ->
                         Some(last) if open && code.trim().is_empty() => last.sym,
                         _ => at(new_line),
                     };
-                    let removed: Vec<u32> = dels.iter().map(|d| d.0).collect();
-                    let mut text: Vec<String> = dels.drain(..).map(|d| d.1).collect();
-                    text.push(format!("+ {new_line:>4} | {code}"));
                     match out.last_mut() {
                         Some(last) if open && last.sym.map(|s| s.start) == sym.map(|s| s.start) => {
                             last.end = new_line;
-                            last.diff.extend(text);
                             last.added.push(new_line);
-                            last.removed.extend(removed);
+                            last.removed.append(&mut dels);
                         }
                         _ => out.push(Piece {
                             sym,
                             start: new_line,
                             end: new_line,
-                            diff: text,
                             added: vec![new_line],
-                            removed,
+                            removed: std::mem::take(&mut dels),
                         }),
                     }
                     open = true;
@@ -387,8 +345,7 @@ fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>, base: Option<&Parsed>) ->
     }
     match out.last_mut() {
         Some(last) if open && !dels.is_empty() => {
-            last.removed.extend(dels.iter().map(|d| d.0));
-            last.diff.extend(dels.drain(..).map(|d| d.1));
+            last.removed.append(&mut dels);
         }
         _ => flush(&mut dels, &mut out, above.max(1)),
     }
@@ -449,30 +406,9 @@ pub fn changes_in(
         .map(|f| f.path.as_str())
         .collect();
     let generated = generated_paths(git, head, &paths)?;
-    let mut out = Changes {
-        merge_base,
-        // Lanes are looked up by head path, so only head paths build them.
-        lanes: Lanes::new(
-            files
-                .iter()
-                .filter(|f| !f.bad_path && !f.submodule && !rules.is_test(&f.path))
-                .map(|f| f.path.as_str()),
-        ),
-        ..Changes::default()
-    };
+    let mut out = Changes::default();
     for mut f in files {
-        if f.bad_path {
-            out.skipped.push(Skipped {
-                file: f.path,
-                reason: "path is not valid UTF-8",
-            });
-            continue;
-        }
-        if f.submodule {
-            out.skipped.push(Skipped {
-                file: f.path,
-                reason: "submodule",
-            });
+        if f.bad_path || f.submodule {
             continue;
         }
         // A move across the test boundary is listed even with edits, and code moved out of a
@@ -499,10 +435,6 @@ pub fn changes_in(
             continue;
         }
         if f.binary || generated.contains(&f.path) {
-            out.skipped.push(Skipped {
-                file: f.path,
-                reason: "generated or binary",
-            });
             continue;
         }
         let source = git
@@ -524,7 +456,7 @@ pub fn changes_in(
             .flat_map(|h| &h.lines)
             .any(|l| l.starts_with('-'));
         let base_source = if judges_removed_lines {
-            git.show(&out.merge_base, &f.old_path).unwrap_or_default()
+            git.show(&merge_base, &f.old_path).unwrap_or_default()
         } else {
             String::new()
         };
@@ -535,14 +467,8 @@ pub fn changes_in(
             .iter()
             .flat_map(|h| pieces(h, parsed.as_ref(), base_parsed.as_ref()))
             .collect();
-        let lane = out.lanes.lane(&f.path);
         let code = symbols::is_code(&f.path);
         for p in all_pieces {
-            let changed: Vec<&str> = p
-                .diff
-                .iter()
-                .filter_map(|d| d.split_once("| ").map(|(_, c)| c.trim()))
-                .collect();
             let comment_only = code
                 && comment_only(
                     parsed.as_ref(),
@@ -551,17 +477,6 @@ pub fn changes_in(
                     &base_lines,
                     &p,
                 );
-            let body = match p.sym {
-                Some(s) => {
-                    lines
-                        .get(s.start - 1..s.end.min(lines.len()))
-                        .unwrap_or_default()
-                        .join("\n")
-                        + &changed.join("\n")
-                }
-                None => changed.join("\n"),
-            };
-            let (risk, risk_why) = rules.risk(&f.path, comment_only, &body);
             let fallback = if code { "(top-level)" } else { "(file)" };
             out.units.push(Unit {
                 file: f.path.clone(),
@@ -571,21 +486,11 @@ pub fn changes_in(
                     .sym
                     .map_or_else(|| fallback.to_owned(), |s| s.name.clone()),
                 ident: p.sym.map(|s| s.ident.clone()),
-                span: p.sym.map(|s| (to_u32(s.start), to_u32(s.end))),
                 exported: p.sym.is_some_and(|s| s.exported),
-                lane: lane.clone(),
-                risk,
-                risk_why,
                 comment_only,
                 added: p.added,
-                diff: p.diff,
             });
         }
-        out.files.push(ChangedFile {
-            path: f.path,
-            old_path: f.old_path,
-            parsed: parsed.map(Rc::new),
-        });
     }
     Ok(out)
 }
@@ -644,26 +549,6 @@ pub fn declarations_in(source: &str, file: &str) -> Result<Vec<TestRef>> {
     Ok(parsed.map_or_else(Vec::new, |p| {
         p.tests.iter().map(|t| test_ref(file, t)).collect()
     }))
-}
-
-/// Test declarations in the changed test files and in inline Rust test modules of changed files.
-///
-/// # Errors
-/// When git fails or a file cannot be parsed.
-pub fn test_declarations(git: &Git, head: &str, changes: &Changes) -> Result<Vec<TestRef>> {
-    let mut out = Vec::new();
-    for file in &changes.test_files {
-        let source = git
-            .show(head, file)
-            .with_context(|| format!("reading {file} at {head}"))?;
-        out.extend(declarations_in(&source, file)?);
-    }
-    for f in &changes.files {
-        if let Some(p) = &f.parsed {
-            out.extend(p.tests.iter().map(|t| test_ref(&f.path, t)));
-        }
-    }
-    Ok(out)
 }
 
 /// Exported identifiers referenced as whole words in changed test files at `head`.
@@ -1073,7 +958,6 @@ mod tests {
             sym: None,
             start: 1,
             end: 1,
-            diff: Vec::new(),
             added,
             removed,
         };
@@ -1165,13 +1049,8 @@ mod tests {
         let rules = Rules::load(None).expect("rules");
         let got = changes(&Git::new(repo.path()), &rules, &base, "HEAD")
             .expect("a gitlink must not abort");
-        let skipped: Vec<(&str, &str)> = got
-            .skipped
-            .iter()
-            .map(|s| (s.file.as_str(), s.reason))
-            .collect();
-        assert_eq!(skipped, vec![("vendor/lib", "submodule")]);
         assert_eq!(got.units.len(), 1, "other files still count");
+        assert_eq!(got.units[0].file, "a.ts");
     }
 
     #[test]

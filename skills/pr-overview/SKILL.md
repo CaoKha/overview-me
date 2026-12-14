@@ -5,80 +5,92 @@ description: 'One-page overview of a PR, a branch diff or uncommitted work: a ch
 
 # PR overview
 
-Two parts. The change map says *what changed*: every changed line belongs to one captioned stop, each claim names the tests that prove it, and `overview-me validate` rejects any label that disagrees with git. The overview page says *how the feature works*: how it is triggered, what runs before and after, what data it touches, and what to read first.
+**Goal:** a developer who does not know this codebase opens one page and can review the change: what it does, how the code ran before and runs after, what to read first, and what could bite.
 
-The CLI does the mechanical work. It finds the base, drafts the map, draws the Before and After flows from the code, and writes the page with every section that the map and the code can give. You write only what needs judgement: the labels in the map and the text in the page's `<!-- fill: … -->` slots.
+You read the code and write everything. The CLI only checks your work against git and renders it. Explore the way you would for any review: `git diff`, `git show <sha>:<path>`, `git grep`, `rg`, reading callers and tests.
 
-`<root>` is the overview-me plugin root: `${CLAUDE_SKILL_DIR}/../..` in Claude Code, and in other agents the folder two levels above the folder holding this SKILL.md. The steps run its CLI, `overview-me`. Read `<root>/references/cli.md` first: it says where the CLI is, what to do if it is missing, and what each command does.
+`<root>` is the plugin root: `${CLAUDE_SKILL_DIR}/../..` in Claude Code, else two folders above this file. Read `<root>/references/cli.md` once for where the CLI is.
 
-## Terms
+## The two files
 
-- **base**, **head**: the two commits the change sits between. `base...head` is the diff.
-- **`<store>`**: `$(dirname "$(overview-me path)")`, the folder that holds maps and pages. It is never committed and is shared by all worktrees.
-- **change map** (or map): the JSON file `<store>/<head>.json` that lists the criteria and nodes of one change.
-- **criterion**: one thing the change claims to do, with its status and the tests that prove it.
-- **node**: one changed place in the map, with an id like `N3`. The page calls a node a **stop**.
-- **site**: a range of changed lines in a node, on the head side. The first site is the main site.
-- **tour**: every node id once, in reading order.
-- **slot**: a `<!-- fill: <hint> -->` in the page. Replace it with the text the hint asks for.
+- **Change map** `<store>/<head>.json`, where `<store>` is `$(dirname "$(overview-me path --head <head>)")`. JSON per `<root>/schema/change-map.schema.json`; field rules in `<root>/references/change-map.md`. Every changed line, deleted file and move belongs to exactly one **stop** (node). `overview-me validate <map>` checks it against git and prints what is missing or wrong; it also prints the values of computed fields such as `touchedByTest`. Iterate until it prints `ok`.
+- **Page** `<store>/<head>.review.md`, in the format below. `overview-me page <md>` renders it and rejects a `path:line` that points at no line (at `<base>` under `### Before`, else at `<head>`), a node id the map lacks, an invalid `flow` block, or an open question that cites nothing.
 
 ## Steps
 
-1. **Find the change.** Run `overview-me base [<PR number or link>]`. Pass a PR only when the user names one. It prints `base`, `head`, `mode` and, for a PR, `pr`. A PR that is not checked out is fetched, never checked out.
-   - If `base` prints `local` or `stale <sha>`, do as `<root>/references/cli.md` says under "When `base` prints `local` or `stale`".
-   - `mode uncommitted`, or the user asks about work they have not committed: tell the user, and follow [Uncommitted work](#uncommitted-work) instead.
-   - If it fails, or the user names another base (for example the PR below a stacked PR), use the base the user gives, or ask.
-2. **Draft the map.** Run `overview-me extract --base <base> --head <head> [--spec <spec file>]`. It writes the draft map to `<store>/<head>.json` and prints:
-   - the codebase overview, if one exists. Read it, and use its module names and terms;
-   - every draft node with its diff, and the tests in the changed test files.
-   
-   The draft already folds import-only hunks into their function, groups the same edit at several places, and sets the tour. If it says it kept a map for the same base, head, path and grouping, go to step 4, unless the user asked to rebuild it (`--fresh`).
-   **Large PRs (>300 draft nodes):** extract automatically groups folders and prints totals instead of every diff. Tell the user a modules-only page usually takes 5–10 minutes (estimate; more for detailed criteria). Offer either `extract --path <prefix> --map <scoped.json>` for one area, or a modules-only page for the whole change. Reuse the folder groups; do not hand-write a grouping script. `--path` requires `--map`; facts go beside the custom map unless `--out` is set. Labels are kept for the same base, head, path and grouping; changed grouping settings write a new draft. Tune with `--depth N` and repeatable `--split <prefix>` (first match wins). Read a group with `overview-me node N3 --map <map>`. Captions need one sentence per group; group calls are weighted and pruned automatically. The page caps module step slots at 20 and reports the rest.
-3. **Label the map** as `<root>/references/change-map.md` says: criteria and their tests, a caption for every node, lane names, callouts, and any grouping the draft missed. Take the criteria from the PR description (`gh pr view <pr> --json body`) and the spec. Run `overview-me validate <map>` until it prints `ok`.
-4. **Render.** Run `overview-me render <map>`. It validates the map, draws the flows into `<store>/<head>.flow.json`, and writes `<store>/<head>.review.md`. It prints the entry points, the unchanged code that calls or is called by the change, and what it could not draw.
-5. **Fill the slots** in `<store>/<head>.review.md`. Read code only where a slot needs it:
-   - **Entry points:** search for each symbol's registration to find what reaches it: a route, command, job, event or UI action.
-   - **Steps:** read the cited lines. Before steps cite the base: read them with `git show <base>:<path>`.
-   - **Data and state:** the types, tables, columns, config keys and messages that the nodes add, change or remove.
-   - **Where it plugs in:** fill the last cell of each row. Under "Affected by the change", delete a row when nothing changes for that code, for example a caller that only calls new code. Under "Used by the change", delete a row when the change does not use it, for example a sibling the changed lines only list. Delete a table and its heading when you delete its last row. If both go, write "None." under the section heading.
-   
-   Leave the rest of the page as rendered. Do not redraw the flows, rewrite the tables, or repeat the map in prose. To label an arrow or add a note to a box, edit `<store>/<head>.flow.json`. To remove a wrong arrow between two stops, delete its edge from the map's `edges` and run `overview-me flow <map>`. It redraws the flow file and keeps your box and arrow label edits.
-6. **Check your open questions.** The questions the page already lists come from facts. Test each question you add against the code before you keep it:
-   - Look for the answer: read the code it cites, `git grep -n` its symbols at `<head>` and at `<base>`, and read the tests, the PR description, the spec and the codebase overview.
-   - If you find the answer, drop the question. If the answer helps the reader, put it in the section it belongs to.
-   - If the question says the code looks wrong, read the cited code again with its callers and callees. Keep it only if the problem is still there, and say exactly what the code does.
-   - Keep a question only when the code in this repo cannot answer it: a value set outside the repo, an intent the PR does not state, or behaviour only a run shows. Each one cites the `path:line` it is about.
-7. **Check the diagrams.** Do this on every run, also when step 2 kept an earlier map or the page already exists: a reused page carries the earlier run's mistakes.
-   - Each Before box names code that exists at `<base>`: look for its label in `git show <base>:<path>` for each of its paths.
-   - No Before box shows After text: the name of a symbol the change adds, or the caption of the change.
-   - Each After arrow between two lanes has an import or a call behind it: read the references in the edge's `at` in the map (also on the arrow in the flow file). Treat a `validate` warning about an edge as a wrong arrow until the code says otherwise.
-
-   Fix a box in `<store>/<head>.flow.json`. Remove a wrong arrow as step 5 says.
-8. **Show the page** as `<root>/references/show-page.md` says, for `<store>/<head>.review.md`.
-9. **Hand off.** Give the artifact link (or the HTML path), the markdown and map paths, the stop count, the one-paragraph summary, the Watch out callouts, and the gaps (missing, partial or untested criteria, and open questions). Tell the user that clicking a box in a flow diagram lists its files to copy into their editor.
+1. **Find the change.** `overview-me base [<pr>]` prints `base`, `head`, `mode`, `pr`. Pass a PR only when the user names one; use the base and head the user gives if they give them. `local`/`stale`: see `cli.md`.
+2. **Understand it.** Read the PR description (`gh pr view <pr> --json title,body`), `<store>/codebase.md` if it exists (reuse its module names), the diff, and enough surrounding code to know how the feature is reached and what it calls.
+3. **Write the map.** Create the store directory with `mkdir -p "$store"`, where `$store` is the directory found above. Use one stop per reason to change. Aim for 8–15 stops on a ~20-file PR, fewer on small ones, and module-level stops on huge ones. Edges only for a call or import you saw, with `at` citing it. Run `validate` until `ok`.
+4. **Write the page,** including both flow diagrams, as `<root>/references/flow-blocks.md` says for a PR overview. Every Before box must exist at `<base>`; every After box at `<head>`; every arrow is a call, import, event or request you read, with `at`. If the flow is new, write `### Before: none` and one line instead of a Before diagram.
+5. **Prove it.** Before rendering, re-open the code behind each arrow and each Watch out item. Drop what you cannot confirm or move it to Open questions.
+6. **Render** with `overview-me page <md>` and fix what it reports. Then show it as `<root>/references/show-page.md` says.
+7. **Hand off:** the link (or HTML path), map and page paths, stop count, the summary paragraph, Watch out items and gaps.
 
 ## Uncommitted work
 
-The steps above for work that is not committed yet. The change is `<base>...<head>`, where `<base>` is HEAD and `<head>` is a snapshot of the files `git status` shows: staged, unstaged and untracked (not ignored). Commits are not part of it unless the user asks for them.
+When `base` prints `mode uncommitted` or the user asks about work they have not committed:
 
-1. **Find the base.** This replaces step 1.
-   - By default the base is `git rev-parse HEAD`, so the page shows only uncommitted work. If there is no commit yet, say so and stop.
-   - If the user asks to include the branch's commits too ("everything on this branch", "my commits and my changes"), take the `base` that `overview-me base` prints instead.
-   - If `base` prints `local`, tell the user the pushed PR head differs, and use `local-base` as the base: the snapshot holds the local HEAD. If they asked for local commits alone, follow the steps above from step 2 with `extract --base <local-base> --head <local>`. If it prints `stale <sha>`, do as `<root>/references/cli.md` says.
-   - Run `git status --porcelain --untracked-files=all`. If it is empty, nothing is uncommitted: say so, offer an overview of the branch's commits, and stop.
-2. **Snapshot the working tree.** Run `overview-me snapshot`. It prints `<head>`, a commit that holds HEAD plus every uncommitted and untracked file. It does not touch the branch, the index or the files. The same files always give the same sha, so a second run with no new edits reuses the map.
-3. **Do steps 2 to 9**, with these changes:
-   - **Large changes.** Follow step 2's >300-node branch: give the time estimate and offer a scoped area or modules-only page.
-   - **No PR.** Skip `gh pr view`. Uncommitted work has no message: take the criteria from a spec if the user names one, from what the user said they are working on, and from the diff.
-   - **Render.** Run `overview-me render <map> --change --scope "<scope>"`, where `<scope>` is `uncommitted files`, or `branch and uncommitted files` when the base is the merge-base.
-   - **Code.** Read files at `<head>` with `git show <head>:<path>`; it equals the working tree. This includes step 7: check the diagrams on every run, also when the snapshot sha reused a map or page.
-   - **Page.** Run `overview-me page <store>/<head>.review.md --unpushed`. The snapshot is not on the remote, so only `path:line` under Before link to the forge (at HEAD). If `git branch -r --contains HEAD` prints nothing, HEAD is not pushed either and those links will not resolve: say so at hand-off. Clicking a box still lists its files to copy.
-   - **Hand off.** Also say how many files were included, and that the snapshot is not a commit on the branch: nothing was committed, staged or changed. If the base is HEAD and the branch has commits that are not on the default branch, say they were left out, and that asking to include the branch's commits puts them on the same page.
+- **Base** is `git rev-parse HEAD`, or the `base` that `overview-me base` prints when the user wants the branch's commits too. If `git status --porcelain --untracked-files=all` is empty, say nothing is uncommitted and stop.
+- **Head** is the sha `overview-me snapshot` prints: a commit holding HEAD plus every staged, unstaged and untracked file. It touches no branch, index or file, and the same files give the same sha.
+- No PR description: take the criteria from what the user said they are working on, a spec they name, and the diff.
+- The title says `change overview`. Run `page --unpushed`. At hand-off, say how many files were included, that nothing was committed, and, when base is HEAD, that the branch's own commits were left out.
+
+## Format
+
+````markdown
+# <feature name> · PR overview
+
+<base 10>...<head 10> · <n> stops · <n> criteria · spec: <path or none>
+
+## In one paragraph
+What the change does for its user and the approach the code takes, 3 to 5 sentences.
+
+## Where it sits
+Modules touched as `module (lane)` and the main flow it joins; or "No codebase overview."
+
+## Entry points
+- <route, command, job, event or UI action> → `symbol` `path:line` (N1)
+
+## Flow
+### Before: <how it worked at base, in one line>
+```flow
+{ … boxes at base … }
+```
+1. <what this step did> `path:line` (base, N3)
+
+### After: <how it works now, in one line>
+```flow
+{ … boxes at head … }
+```
+1. <what this step does> `path:line` (N1)
+
+## Data and state
+| Thing | Kind | Written by | Read by |
+| --- | --- | --- | --- |
+| <table, cache or queue> | <kind> | <writer> | <reader> |
+
+## Where it plugs in
+Unchanged code that calls the change or that the change calls, and what is now different for it. "None." if nothing.
+
+## Claims and proof
+| Criterion | Status | Code | Tests |
+| --- | --- | --- | --- |
+| <criterion> | <status> | <node ids> | <tests> |
+
+## Read order
+1. N2 `path:line`: why this first.
+
+Skim: <stops that are mechanical>.
+
+## Watch out
+- **<Breaking|Security|Migration|Race|Perf|Subtle>** N2 `path:line`: what a careful reader could miss.
+
+## Open questions
+- Only what the code in this repo cannot answer, each citing `path:line`.
+````
 
 ## Writing rules
 
-- Use simple technical English. No marketing words.
-- Only state what the code shows. If you could not confirm something, put it under Open questions instead of guessing.
-- Cite repo-relative `path:line` for every claim about code, and node ids (`N3`) for changed code. Say "new", "changed" or "existing" when it is not obvious.
-- A slot takes one phrase or sentence, except "In one paragraph" (3 to 5 sentences) and "Data and state" (a table, or "None.").
-- Once the page is written from the map, do not change the map to fit the page. If the map looks wrong, fix it, validate it, and run `overview-me render <map> --fresh`.
+- Simple technical English. State only what the code shows; cite `path:line` for every claim and node ids for changed code.
+- Small beats complete: at most ~15 arrows per flow, 5 Watch out items, and no section padded to look full.
+- If the change has no data or state to describe, write `None.` under Data and state.

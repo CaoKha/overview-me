@@ -20,7 +20,7 @@ pub fn run(git: &Git, rules: &Rules, path: &Path) -> Result<bool> {
         .is_some_and(|(map, changes)| check_loaded(git, rules, path, &map, &changes)))
 }
 
-pub(crate) fn load(git: &Git, rules: &Rules, path: &Path) -> Result<Option<(ChangeMap, Changes)>> {
+fn load(git: &Git, rules: &Rules, path: &Path) -> Result<Option<(ChangeMap, Changes)>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let map: ChangeMap = match serde_json::from_str(&text) {
@@ -40,17 +40,14 @@ pub(crate) fn load(git: &Git, rules: &Rules, path: &Path) -> Result<Option<(Chan
             return Ok(None);
         }
     }
+    if let Ok(store) = git.store() {
+        prune_store(&store, &map.head, path);
+    }
     let changes = facts::changes_in(git, rules, &map.base, &map.head, map.path.as_deref())?;
     Ok(Some((map, changes)))
 }
 
-pub(crate) fn check_loaded(
-    git: &Git,
-    rules: &Rules,
-    path: &Path,
-    map: &ChangeMap,
-    changes: &Changes,
-) -> bool {
+fn check_loaded(git: &Git, rules: &Rules, path: &Path, map: &ChangeMap, changes: &Changes) -> bool {
     let exported = changes.exported();
     let tested = facts::tested_names(git, &map.head, &changes.test_files, &exported);
     let read_spec = |p: &Path| std::fs::read_to_string(p).ok();
@@ -76,6 +73,43 @@ pub(crate) fn check_loaded(
         eprintln!("  - {p}");
     }
     false
+}
+
+/// Remove stale per-SHA store files, preserving the map's head and the selected map.
+fn prune_store(store: &Path, keep_head: &str, keep_map: &Path) {
+    const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+    let Ok(entries) = std::fs::read_dir(store) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let keep_map = std::fs::canonicalize(keep_map).ok();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((sha, _)) = name.to_str().and_then(|name| name.split_once('.')) else {
+            continue;
+        };
+        if sha == keep_head
+            || !matches!(sha.len(), 40 | 64)
+            || !sha
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let age = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok());
+        if age.is_some_and(|age| age > MAX_AGE)
+            && std::fs::canonicalize(entry.path()).ok() != keep_map
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Callouts lose their signal when there are many.
@@ -202,9 +236,7 @@ pub fn weak_edges(map: &ChangeMap, read_head: &dyn Fn(&str) -> Option<String>) -
             Role::Key => false,
             Role::Name | Role::Type => !p.shadowed(r),
             Role::Package => true,
-            Role::Member(q) => {
-                declared[r.name.as_str()] || p.import_from.get(q).is_some_and(|i| i.name.is_none())
-            }
+            Role::Member(q) => declared[r.name.as_str()] || p.namespaces.contains(q),
         };
         let strong = sites.iter().any(|(file, line)| {
             parsed.get(file).is_some_and(|p| {
@@ -586,7 +618,38 @@ pub fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map::{Callout, CalloutTag, Criterion, Deletion, Node, Rename, Risk, Site, TestRef};
+    use crate::map::{Callout, CalloutTag, Criterion, Deletion, Node, Rename, Site, TestRef};
+
+    #[test]
+    fn store_pruning_preserves_recent_and_non_sha_files() {
+        let repo = crate::testutil::TempRepo::new("prune-store");
+        let store = repo.path().join("store");
+        std::fs::create_dir(&store).expect("create store");
+        let keep_head = "a".repeat(40);
+        let old = format!("{}.facts.json", "b".repeat(40));
+        let fresh = format!("{}.json", "c".repeat(64));
+        let kept = format!("{keep_head}.review.md");
+        let map = format!("{}.json", "d".repeat(40));
+        let old_time =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 24 * 60 * 60);
+        for name in [&old, &fresh, "codebase.md", &kept, &map, "notes.txt"] {
+            let path = store.join(name);
+            std::fs::write(&path, "test").expect("write store file");
+            if name != fresh {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .expect("open store file")
+                    .set_modified(old_time)
+                    .expect("set old mtime");
+            }
+        }
+        prune_store(&store, &keep_head, &store.join(&map));
+        assert!(!store.join(old).exists());
+        for name in [&fresh, "codebase.md", &kept, &map, "notes.txt"] {
+            assert!(store.join(name).exists(), "{name} should be kept");
+        }
+    }
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     const SPEC: &str = "# Spec\n\n## 01 The offer\n\ntext\n";
@@ -599,14 +662,9 @@ mod tests {
             end,
             symbol: ident.into(),
             ident: Some(ident.into()),
-            span: Some((start, end)),
             exported: true,
-            lane: "services".into(),
-            risk: Risk::Read,
-            risk_why: String::new(),
             comment_only,
             added: (start..=end).collect(),
-            diff: Vec::new(),
         }
     }
 
@@ -647,8 +705,6 @@ mod tests {
         };
         let map = ChangeMap {
             version: 1,
-            grouped: false,
-            grouping: None,
             path: None,
             base: SHA.into(),
             head: SHA.into(),
@@ -783,7 +839,6 @@ mod tests {
                 from: "N1".into(),
                 to: "N2".into(),
                 kind: crate::map::EdgeKind::Calls,
-                weight: None,
                 at: at.iter().map(|&a| a.to_owned()).collect(),
             }];
             !weak_edges(&map, &read_head).is_empty()
@@ -803,7 +858,6 @@ mod tests {
             to: "N5".into(),
             kind: crate::map::EdgeKind::Calls,
             at: Vec::new(),
-            weight: None,
         });
         let got = problems(&map, &changes, &tested);
         assert_eq!(

@@ -16,12 +16,6 @@ pub struct ChangeMap {
     /// Always 1.
     #[schemars(range(min = 1, max = 1))]
     pub version: u32,
-    /// Folder-level draft: flows and page slots stay at module granularity.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub grouped: bool,
-    /// The folder grouping a grouped draft used, so a rerun with other settings writes a new draft.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grouping: Option<Grouping>,
     /// Only this repo-relative path is covered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -43,13 +37,6 @@ pub struct ChangeMap {
     #[serde(default)]
     #[schemars(length(max = 5))]
     pub callouts: Vec<Callout>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Grouping {
-    pub depth: u32,
-    pub split: Vec<String>,
 }
 
 /// One thing a careful reader could miss, at a place inside one node's sites.
@@ -135,8 +122,7 @@ pub struct Node {
     #[schemars(length(min = 1))]
     pub symbol: String,
     /// The flow section this node is drawn in: a short name for its part of the system, such as
-    /// `api`, `db` or `billing`. Draft lanes are folders of the change; the Label step renames
-    /// them to what that part of the system is and may regroup them.
+    /// `api`, `db` or `billing`.
     #[schemars(length(min = 1, max = 24))]
     pub lane: String,
     pub risk: Risk,
@@ -193,22 +179,9 @@ pub struct Edge {
     pub from: String,
     pub to: String,
     pub kind: EdgeKind,
-    /// Number of reference sites reaching declarations in the target module.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub weight: Option<usize>,
     /// The first references behind the edge, as `path:line` at head.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub at: Vec<String>,
-}
-
-/// Reference sites kept per edge.
-pub const MAX_AT: usize = 3;
-
-/// Adds a reference site unless `at` is full or already has it.
-pub(crate) fn push_at(at: &mut Vec<String>, site: String) {
-    if at.len() < MAX_AT && !at.contains(&site) {
-        at.push(site);
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -227,24 +200,9 @@ pub enum Risk {
     Skim,
 }
 
-impl Risk {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Skim => "skim",
-        }
-    }
-}
-
 pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     serde_json::from_slice(&data).with_context(|| format!("parsing {}", path.display()))
-}
-
-/// Writes pretty JSON with a final newline, keeping the struct's key order.
-pub(crate) fn write_json_pretty(path: &Path, data: &impl Serialize) -> Result<()> {
-    std::fs::write(path, serde_json::to_string_pretty(data)? + "\n")
-        .with_context(|| format!("writing {}", path.display()))
 }
 
 #[cfg(test)]

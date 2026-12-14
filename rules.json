@@ -1,9 +1,3 @@
 {
-  "testGlobs": ["**/*.test.*", "**/*.spec.*", "**/*_test.*", "**/test_*.py", "**/conftest.py", "**/__test__/**", "**/__tests__/**", "**/test/**", "**/tests/**", "**/e2e/**", "**/fixtures/**", "**/__snapshots__/**", "**/*.stories.*", "**/*.story.*"],
-  "storeGlobs": ["**/migrations/**", "**/db/**", "**/database/**", "**/prisma/**", "**/*.sql"],
-  "risk": {
-    "skimGlobs": ["**/*.md", "**/*.mdx", "**/docs/**", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/yarn.lock"],
-    "readGlobs": ["**/migrations/**", "**/auth/**", "**/security/**", "**/permissions/**"],
-    "readKeywords": ["password", "secret", "auth", "permission", "migration", "transaction", "for update", "for no key update", "delete from", "drop table", "unsafe", "payment", "balance", "refund"]
-  }
+  "testGlobs": ["**/*.test.*", "**/*.spec.*", "**/*_test.*", "**/test_*.py", "**/conftest.py", "**/__test__/**", "**/__tests__/**", "**/test/**", "**/tests/**", "**/e2e/**", "**/fixtures/**", "**/__snapshots__/**", "**/*.stories.*", "**/*.story.*"]
 }

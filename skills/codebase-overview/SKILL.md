@@ -27,7 +27,7 @@ The overview lives at `<store>/codebase.md`, where `<store>` is `$(dirname "$(ov
    - The README, docs index, and contributor or agent notes (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, `docs/`).
    - The manifests and workspace files (`package.json`, `pnpm-workspace.yaml`, `Cargo.toml`, `go.mod`, `pyproject.toml`, …) for the module list, the scripts and the main dependencies.
    - The directory tree to depth 2 or 3 (`git ls-tree -d`), and file counts per top-level folder to see where the weight is.
-   - Lanes: group modules by their top folders, skipping generic folders such as `src`, `apps` and `packages`. Name each lane for what that part of the system is, such as `analysis` or `storage`, and regroup modules where that makes the system clearer: at most 5 lanes in all, each 1–24 characters. Change maps draft lanes from the folders of the change; their Label step renames and may regroup them, reusing these names so the overview and every change map speak the same words.
+   - Lanes: group modules by their top folders, skipping generic folders such as `src`, `apps` and `packages`. Name each lane for what that part of the system is, such as `analysis` or `storage`, and regroup modules where that makes the system clearer: at most 5 lanes in all, each 1–24 characters. Reuse these names when writing change maps for this codebase.
    - For a repo with more than about 6 modules, you may survey modules in parallel with subagents, one per module, each returning: purpose, entry points, key types, what it imports from other modules. Keep the writing to yourself.
 4. **Dig** into what a reviewer needs, per module:
    - **Entry points**: routes, CLI commands, job schedules, queue consumers, UI roots, exported public APIs. Find where they are registered.

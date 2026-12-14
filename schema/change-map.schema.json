@@ -30,21 +30,6 @@
         "$ref": "#/$defs/Edge"
       }
     },
-    "grouped": {
-      "description": "Folder-level draft: flows and page slots stay at module granularity.",
-      "type": "boolean"
-    },
-    "grouping": {
-      "description": "The folder grouping a grouped draft used, so a rerun with other settings writes a new draft.",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Grouping"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "head": {
       "description": "Full sha of the head commit.",
       "type": "string",
@@ -237,15 +222,6 @@
         },
         "to": {
           "type": "string"
-        },
-        "weight": {
-          "description": "Number of reference sites reaching declarations in the target module.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 0
         }
       },
       "additionalProperties": false,
@@ -261,27 +237,6 @@
         "calls",
         "implements",
         "uses"
-      ]
-    },
-    "Grouping": {
-      "type": "object",
-      "properties": {
-        "depth": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "split": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "depth",
-        "split"
       ]
     },
     "Node": {
@@ -312,7 +267,7 @@
           "pattern": "^N[0-9]+$"
         },
         "lane": {
-          "description": "The flow section this node is drawn in: a short name for its part of the system, such as\n`api`, `db` or `billing`. Draft lanes are folders of the change; the Label step renames\nthem to what that part of the system is and may regroup them.",
+          "description": "The flow section this node is drawn in: a short name for its part of the system, such as\n`api`, `db` or `billing`.",
           "type": "string",
           "maxLength": 24,
           "minLength": 1
