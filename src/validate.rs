@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 
 use crate::facts::{self, Changes, Unit};
 use crate::git::Git;
-use crate::map::{ChangeMap, Status};
+use crate::map::{ChangeMap, Node, Status, TestRef};
 use crate::rules::{LANE_MAX, MAX_LANES, Rules};
 use crate::symbols::{self, Parsed, Role};
 
@@ -54,8 +54,8 @@ fn check_loaded(git: &Git, rules: &Rules, path: &Path, map: &ChangeMap, changes:
     let read_head = |file: &str| git.show(&map.head, file);
     // Inline Rust test modules live in ordinary .rs files.
     let is_test_file = |file: &str| rules.is_test(file) || symbols::holds_inline_tests(file);
-    let problems = check(map, changes, &tested, &read_spec, &read_head, &is_test_file);
-    for w in weak_edges(map, &read_head) {
+    let (problems, warnings) = check(map, changes, &tested, &read_spec, &read_head, &is_test_file);
+    for w in warnings.into_iter().chain(weak_edges(map, &read_head)) {
         eprintln!("warning: {w}");
     }
     if problems.is_empty() {
@@ -66,13 +66,19 @@ fn check_loaded(git: &Git, rules: &Rules, path: &Path, map: &ChangeMap, changes:
             map.criteria.len(),
             changes.units.len()
         );
-        return true;
+        for line in changes.omitted() {
+            println!("not in the map: {line}");
+        }
+    } else {
+        eprintln!("{}: {} problem(s)", path.display(), problems.len());
+        for p in &problems {
+            eprintln!("  - {p}");
+        }
+        for line in changes.omitted() {
+            eprintln!("not in the map: {line}");
+        }
     }
-    eprintln!("{}: {} problem(s)", path.display(), problems.len());
-    for p in &problems {
-        eprintln!("  - {p}");
-    }
-    false
+    problems.is_empty()
 }
 
 /// Remove stale per-SHA store files, preserving the map's head and the selected map.
@@ -146,6 +152,27 @@ fn runs(lines: &[u32]) -> Vec<(u32, u32)> {
 fn duplicates<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     let mut seen = HashSet::new();
     ids.filter(|id| !seen.insert(*id)).collect()
+}
+
+fn node_names<'a>(
+    node: &'a Node,
+    owned: &'a HashMap<&str, Vec<&Unit>>,
+    include_symbol: bool,
+) -> impl Iterator<Item = &'a str> {
+    let symbol = node
+        .symbol
+        .trim()
+        .trim_end_matches('/')
+        .rsplit(['.', '/'])
+        .next()
+        .and_then(|part| part.rsplit("::").next())
+        .filter(|s| include_symbol && !s.is_empty());
+    owned
+        .get(node.id.as_str())
+        .into_iter()
+        .flatten()
+        .filter_map(|u| u.ident.as_deref())
+        .chain(symbol)
 }
 
 /// GitHub-style heading anchor: lowercase, spaces to `-`, other punctuation dropped.
@@ -258,6 +285,152 @@ pub fn weak_edges(map: &ChangeMap, read_head: &dyn Fn(&str) -> Option<String>) -
     out
 }
 
+type OwnedUnits<'a> = HashMap<&'a str, Vec<&'a Unit>>;
+
+pub(crate) fn site_coverage<'a>(
+    map: &'a ChangeMap,
+    changes: &'a Changes,
+) -> (OwnedUnits<'a>, Vec<String>) {
+    let mut problems = Vec::new();
+    let mut sites_by_file: HashMap<&str, Vec<(&str, u32, u32)>> = HashMap::new();
+    for n in &map.nodes {
+        for s in &n.sites {
+            sites_by_file
+                .entry(&s.file)
+                .or_default()
+                .push((&n.id, s.start, s.end));
+        }
+    }
+    // Coverage, per line: every added head line of a non-test unit (or the anchor of a
+    // deletion-only unit) lies in exactly one node's sites.
+    let mut owned = OwnedUnits::new();
+    for u in &changes.units {
+        let lines = if u.added.is_empty() {
+            vec![u.start]
+        } else {
+            u.added.clone()
+        };
+        let mut uncovered: Vec<u32> = Vec::new();
+        let mut twice: Vec<(u32, Vec<&str>)> = Vec::new();
+        let mut unit_owners = HashSet::new();
+        for line in lines {
+            let mut seen = HashSet::new();
+            let owners: Vec<&str> = sites_by_file
+                .get(u.file.as_str())
+                .into_iter()
+                .flatten()
+                .filter(|(_, a, b)| *a <= line && line <= *b)
+                .map(|(id, _, _)| *id)
+                .filter(|id| seen.insert(*id))
+                .collect();
+            match owners.as_slice() {
+                [] => uncovered.push(line),
+                [one] => {
+                    if unit_owners.insert(*one) {
+                        owned.entry(one).or_default().push(u);
+                    }
+                }
+                _ => twice.push((line, owners)),
+            }
+        }
+        for (a, b) in runs(&uncovered) {
+            problems.push(format!(
+                "not covered: {}:{a}-{b} ({}) belongs to no node",
+                u.file, u.symbol
+            ));
+        }
+        let twice_lines: Vec<u32> = twice.iter().map(|t| t.0).collect();
+        for (a, b) in runs(&twice_lines) {
+            let ids = twice
+                .iter()
+                .find(|t| t.0 == a)
+                .map(|t| t.1.join(", "))
+                .unwrap_or_default();
+            problems.push(format!(
+                "covered twice: {}:{a}-{b} ({}) is in {ids}",
+                u.file, u.symbol
+            ));
+        }
+    }
+    (owned, problems)
+}
+
+pub(crate) type TestFiles<'a> = HashMap<&'a str, Option<Result<(String, Vec<TestRef>)>>>;
+
+/// Check each citation and return the linked names when proof is indirect.
+pub(crate) fn check_criterion_tests<'a>(
+    tests: &'a [TestRef],
+    linked: &[&Node],
+    owned: &OwnedUnits<'_>,
+    test_decls: &mut TestFiles<'a>,
+    read_head: &dyn Fn(&str) -> Option<String>,
+    is_test_file: &dyn Fn(&str) -> bool,
+) -> Vec<Result<Option<String>, String>> {
+    let linked_names: BTreeSet<_> = linked
+        .iter()
+        .flat_map(|n| {
+            let has_code = n.sites.iter().any(|s| symbols::is_code(&s.file))
+                || n.deletions.iter().any(|d| symbols::is_code(&d.file))
+                || n.renames.iter().any(|r| symbols::is_code(&r.to));
+            node_names(n, owned, has_code)
+        })
+        .collect();
+    tests
+        .iter()
+        .map(|t| {
+            if !is_test_file(&t.file) {
+                return Err("not a test file".into());
+            }
+            // Only a file that was read is cached: a failed read is retried for the next test.
+            if !matches!(test_decls.get(t.file.as_str()), Some(Some(_))) {
+                let read = read_head(&t.file)
+                    .map(|src| facts::declarations_in(&src, &t.file).map(|decls| (src, decls)));
+                test_decls.insert(t.file.as_str(), read);
+            }
+            let (src, decls) = test_decls[t.file.as_str()]
+                .as_ref()
+                .ok_or("file not found at head")?
+                .as_ref()
+                .map_err(|err| format!("cannot parse: {err}"))?;
+            // Several tests can share a line; any of them may be the one meant.
+            let here: Vec<&str> = decls
+                .iter()
+                .filter(|d| d.line == t.line)
+                .map(|d| d.name.as_str())
+                .collect();
+            if here.is_empty() {
+                return Err(
+                    "no test declaration (test(, it(, describe( or #[test]) on that line".into(),
+                );
+            }
+            if !here.contains(&t.name.as_str()) {
+                let names: Vec<String> = here.iter().map(|n| format!("{n:?}")).collect();
+                return Err(format!(
+                    "the test there is named {}, not {:?}",
+                    names.join(" or "),
+                    t.name
+                ));
+            }
+            if linked_names.is_empty() {
+                return Ok(None);
+            }
+            let start = t.line as usize - 1;
+            let end = decls.iter().map(|d| d.line).filter(|&l| l > t.line).min();
+            let mut body = src
+                .lines()
+                .skip(start)
+                .take(end.map_or(usize::MAX, |l| (l - t.line) as usize));
+            let names_linked_code = body.any(|line| {
+                linked_names
+                    .iter()
+                    .any(|name| facts::contains_word(line, name))
+            });
+            Ok((!names_linked_code)
+                .then(|| linked_names.iter().copied().collect::<Vec<_>>().join(", ")))
+        })
+        .collect()
+}
+
 /// Semantic checks. `tested` holds the exported names that changed test files reference;
 /// `read_spec` reads a spec file and `read_head` a repo file at the map's head.
 pub fn check(
@@ -267,8 +440,9 @@ pub fn check(
     read_spec: &dyn Fn(&Path) -> Option<String>,
     read_head: &dyn Fn(&str) -> Option<String>,
     is_test_file: &dyn Fn(&str) -> bool,
-) -> Vec<String> {
-    let mut problems: Vec<String> = Vec::new();
+) -> (Vec<String>, Vec<String>) {
+    let mut problems = Vec::new();
+    let mut warnings = Vec::new();
     if map.version != 1 {
         problems.push(format!("version must be 1, got {}", map.version));
     }
@@ -298,15 +472,6 @@ pub fn check(
             .get(file)
             .is_some_and(|units| units.iter().any(|u| u.contains(line)))
     };
-    let mut sites_by_file: HashMap<&str, Vec<(&str, u32, u32)>> = HashMap::new();
-    for n in &map.nodes {
-        for s in &n.sites {
-            sites_by_file
-                .entry(&s.file)
-                .or_default()
-                .push((&n.id, s.start, s.end));
-        }
-    }
     let lanes: BTreeSet<&str> = map.nodes.iter().map(|n| n.lane.as_str()).collect();
     if lanes.len() > MAX_LANES {
         problems.push(format!(
@@ -369,57 +534,8 @@ pub fn check(
         }
     }
 
-    // Coverage, per line: every added head line of a non-test unit (or the anchor of a
-    // deletion-only unit) lies in exactly one node's sites.
-    let mut owned: HashMap<&str, Vec<&Unit>> = HashMap::new();
-    for u in &changes.units {
-        let lines = if u.added.is_empty() {
-            vec![u.start]
-        } else {
-            u.added.clone()
-        };
-        let mut uncovered: Vec<u32> = Vec::new();
-        let mut twice: Vec<(u32, Vec<&str>)> = Vec::new();
-        let mut unit_owners = HashSet::new();
-        for line in lines {
-            let mut seen = HashSet::new();
-            let owners: Vec<&str> = sites_by_file
-                .get(u.file.as_str())
-                .into_iter()
-                .flatten()
-                .filter(|(_, a, b)| *a <= line && line <= *b)
-                .map(|(id, _, _)| *id)
-                .filter(|id| seen.insert(*id))
-                .collect();
-            match owners.as_slice() {
-                [] => uncovered.push(line),
-                [one] => {
-                    if unit_owners.insert(*one) {
-                        owned.entry(one).or_default().push(u);
-                    }
-                }
-                _ => twice.push((line, owners)),
-            }
-        }
-        for (a, b) in runs(&uncovered) {
-            problems.push(format!(
-                "not covered: {}:{a}-{b} ({}) belongs to no node",
-                u.file, u.symbol
-            ));
-        }
-        let twice_lines: Vec<u32> = twice.iter().map(|t| t.0).collect();
-        for (a, b) in runs(&twice_lines) {
-            let ids = twice
-                .iter()
-                .find(|t| t.0 == a)
-                .map(|t| t.1.join(", "))
-                .unwrap_or_default();
-            problems.push(format!(
-                "covered twice: {}:{a}-{b} ({}) is in {ids}",
-                u.file, u.symbol
-            ));
-        }
-    }
+    let (owned, coverage_problems) = site_coverage(map, changes);
+    problems.extend(coverage_problems);
     let mut check_owners = |subject: std::fmt::Arguments<'_>, owners: &[&str]| match owners {
         [] => problems.push(format!("not covered: {subject} belongs to no node")),
         [_] => {}
@@ -466,11 +582,54 @@ pub fn check(
         }
     }
     for e in &map.edges {
+        let edge = format!("edge {}->{}", e.from, e.to);
         for end in [&e.from, &e.to]
             .into_iter()
             .filter(|id| !node_ids.contains(id.as_str()))
         {
-            problems.push(format!("edge {}->{}: unknown node {end}", e.from, e.to));
+            problems.push(format!("{edge}: unknown node {end}"));
+        }
+        if e.at.is_empty() {
+            problems.push(format!("{edge}: needs at least one at line"));
+            continue;
+        }
+        let target = map.nodes.iter().find(|n| n.id == e.to);
+        let target_names: BTreeSet<_> = target
+            .into_iter()
+            .flat_map(|n| node_names(n, &owned, true))
+            .collect();
+        let mut names_target = false;
+        for at in &e.at {
+            let names_on_line = (|| {
+                let (file, line) = at.rsplit_once(':')?;
+                if file.is_empty() || !line.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let index = line.parse::<usize>().ok()?.checked_sub(1)?;
+                let source = read_head(file)?;
+                let line = source.lines().nth(index)?;
+                Some(
+                    target_names
+                        .iter()
+                        .any(|name| facts::contains_word(line, name)),
+                )
+            })();
+            if let Some(found) = names_on_line {
+                names_target |= found;
+            } else {
+                problems.push(format!(
+                    "{edge}: at {at:?} must be a path:line that exists at head"
+                ));
+            }
+        }
+        if !names_target && let Some(target) = target {
+            let names = target_names.into_iter().collect::<Vec<_>>().join(", ");
+            let names = if names.is_empty() {
+                &target.symbol
+            } else {
+                &names
+            };
+            warnings.push(format!("{edge}: no at line names {names}"));
         }
     }
 
@@ -526,47 +685,24 @@ pub fn check(
         if c.text.trim().is_empty() {
             problems.push(format!("{}: text is empty", c.id));
         }
-        let linked: Vec<&str> = map
+        let linked: Vec<_> = map
             .nodes
             .iter()
             .filter(|n| n.criteria.contains(&c.id))
-            .map(|n| n.id.as_str())
             .collect();
-        for t in &c.tests {
+        for (t, result) in c.tests.iter().zip(check_criterion_tests(
+            &c.tests,
+            &linked,
+            &owned,
+            &mut test_decls,
+            read_head,
+            is_test_file,
+        )) {
             let at = format!("{}: test {}:{}", c.id, t.file, t.line);
-            if !is_test_file(&t.file) {
-                problems.push(format!("{at}: not a test file"));
-                continue;
-            }
-            // Only a file that was read is cached: a failed read is retried for the next test.
-            if !matches!(test_decls.get(t.file.as_str()), Some(Some(_))) {
-                let read = read_head(&t.file).map(|src| facts::declarations_in(&src, &t.file));
-                test_decls.insert(t.file.as_str(), read);
-            }
-            let decls = &test_decls[t.file.as_str()];
-            match decls {
-                None => problems.push(format!("{at}: file not found at head")),
-                Some(Err(err)) => problems.push(format!("{at}: cannot parse: {err}")),
-                Some(Ok(decls)) => {
-                    // Several tests can share a line; any of them may be the one meant.
-                    let here: Vec<&str> = decls
-                        .iter()
-                        .filter(|d| d.line == t.line)
-                        .map(|d| d.name.as_str())
-                        .collect();
-                    if here.is_empty() {
-                        problems.push(format!(
-                            "{at}: no test declaration (test(, it(, describe( or #[test]) on that line"
-                        ));
-                    } else if !here.contains(&t.name.as_str()) {
-                        let names: Vec<String> = here.iter().map(|n| format!("{n:?}")).collect();
-                        problems.push(format!(
-                            "{at}: the test there is named {}, not {:?}",
-                            names.join(" or "),
-                            t.name
-                        ));
-                    }
-                }
+            match result {
+                Err(problem) => problems.push(format!("{at}: {problem}")),
+                Ok(Some(names)) => warnings.push(format!("{at} {} names none of {names}", t.name)),
+                Ok(None) => {}
             }
         }
         match c.status {
@@ -574,7 +710,11 @@ pub fn check(
                 problems.push(format!(
                     "{}: status missing but {} link it",
                     c.id,
-                    linked.join(", ")
+                    linked
+                        .iter()
+                        .map(|n| n.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ));
             }
             Status::Implemented if linked.is_empty() => {
@@ -612,7 +752,7 @@ pub fn check(
             }
         }
     }
-    problems
+    (problems, warnings)
 }
 
 #[cfg(test)]
@@ -653,7 +793,7 @@ mod tests {
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     const SPEC: &str = "# Spec\n\n## 01 The offer\n\ntext\n";
-    const TEST_FILE: &str = "describe('fee', () => {\n  test('charges the fee', () => {})\n})\ntest('first', () => {}); test('second', () => {})\n";
+    const TEST_FILE: &str = "describe('fee', () => {\n  test('charges the fee', () => {})\n})\ntest('first', () => fee()); test('second', () => {})\n";
 
     fn unit(file: &str, start: u32, end: u32, ident: &str, comment_only: bool) -> Unit {
         Unit {
@@ -746,7 +886,7 @@ mod tests {
         let read_spec = |p: &Path| (p == Path::new("/spec.md")).then(|| SPEC.to_owned());
         let read_head = |f: &str| (f == "a.test.ts").then(|| TEST_FILE.to_owned());
         let is_test_file = |f: &str| f.ends_with(".test.ts");
-        check(map, changes, tested, &read_spec, &read_head, &is_test_file)
+        check(map, changes, tested, &read_spec, &read_head, &is_test_file).0
     }
 
     #[test]
@@ -850,6 +990,56 @@ mod tests {
     }
 
     #[test]
+    fn edges_require_head_lines_and_warn_when_the_target_is_unnamed() {
+        let (mut map, changes, tested) = fixture();
+        map.nodes[1].symbol = "app/db::save".into();
+        for (at, want_problems, want_warnings) in [
+            (
+                vec![],
+                vec!["edge N1->N2: needs at least one at line"],
+                vec![],
+            ),
+            (
+                vec!["a.test.ts:99", "a.test.ts:2"],
+                vec!["edge N1->N2: at \"a.test.ts:99\" must be a path:line that exists at head"],
+                vec![],
+            ),
+            (
+                vec!["a.test.ts:1"],
+                vec![],
+                vec!["edge N1->N2: no at line names note, save"],
+            ),
+            (vec!["a.test.ts:3"], vec![], vec![]),
+            (vec!["a.test.ts:2"], vec![], vec![]),
+        ] {
+            map.edges = vec![crate::map::Edge {
+                from: "N1".into(),
+                to: "N2".into(),
+                kind: crate::map::EdgeKind::Calls,
+                at: at.into_iter().map(str::to_owned).collect(),
+            }];
+            let read_head = |file: &str| {
+                (file == "a.test.ts")
+                    .then(|| "fee()\n  test('charges the fee', () => save())\nnote()".into())
+            };
+            assert_eq!(
+                check(
+                    &map,
+                    &changes,
+                    &tested,
+                    &|_| Some(SPEC.into()),
+                    &read_head,
+                    &|_| true
+                ),
+                (
+                    want_problems.into_iter().map(str::to_owned).collect(),
+                    want_warnings.into_iter().map(str::to_owned).collect()
+                )
+            );
+        }
+    }
+
+    #[test]
     fn unknown_criterion_and_edge_ends_fail() {
         let (mut map, changes, tested) = fixture();
         map.nodes[0].criteria.push("REF-7".into());
@@ -864,7 +1054,8 @@ mod tests {
             got,
             vec![
                 "N1: unknown criterion REF-7",
-                "edge N1->N5: unknown node N5"
+                "edge N1->N5: unknown node N5",
+                "edge N1->N5: needs at least one at line"
             ]
         );
     }
@@ -1035,6 +1226,49 @@ mod tests {
     }
 
     #[test]
+    fn criterion_test_warns_if_it_does_not_name_linked_code_before_the_next_test() {
+        let (mut map, mut changes, tested) = fixture();
+        let source = "test('smoke', () => other_fee());\ntest('charges', () => {\n  fee();\n});\n";
+        let check_test = |map: &ChangeMap, changes: &Changes, tested: &HashSet<String>| {
+            check(
+                map,
+                changes,
+                tested,
+                &|_| Some(SPEC.into()),
+                &|_| Some(source.into()),
+                &|_| true,
+            )
+        };
+        let test = &mut map.criteria[0].tests[0];
+        test.line = 1;
+        test.name = "smoke".into();
+        assert_eq!(
+            check_test(&map, &changes, &tested),
+            (
+                vec![],
+                vec!["REF-1: test a.test.ts:1 smoke names none of N1, fee".into()]
+            )
+        );
+        map.criteria[0].tests[0].line = 2;
+        map.criteria[0].tests[0].name = "charges".into();
+        assert_eq!(check_test(&map, &changes, &tested), (vec![], vec![]));
+
+        map.criteria[0].tests[0].line = 1;
+        map.criteria[0].tests[0].name = "smoke".into();
+        map.nodes[0].symbol = "settings.yaml".into();
+        map.nodes[0].touched_by_test = false;
+        for site in &mut map.nodes[0].sites {
+            site.file = "settings.yaml".into();
+        }
+        for u in &mut changes.units[..2] {
+            u.file = "settings.yaml".into();
+            u.ident = None;
+        }
+        map.callouts.clear();
+        assert_eq!(check_test(&map, &changes, &tested), (vec![], vec![]));
+    }
+
+    #[test]
     fn criteria_sharing_a_test_file_read_it_once() {
         let (mut map, changes, tested) = fixture();
         let mut second = map.criteria[0].clone();
@@ -1050,7 +1284,7 @@ mod tests {
             reads.set(reads.get() + 1);
             Some(TEST_FILE.to_owned())
         };
-        let problems = check(
+        let (problems, warnings) = check(
             &map,
             &changes,
             &tested,
@@ -1059,6 +1293,7 @@ mod tests {
             &|_| true,
         );
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(reads.get(), 1);
     }
 

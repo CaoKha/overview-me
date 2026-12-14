@@ -11,6 +11,7 @@ The map follows `<root>/schema/change-map.schema.json`. You write it; `overview-
 - **tests**: per criterion, the tests whose assertions prove it, as `{ file, line, name }` from the changed or existing test files.
   - Read the test before you list it.
   - A test that only calls the code does not count.
+  - From its declaration to the next test declaration or the end of the file, a direct test names a changed code identifier or the last segment of the symbol of a node linked to the criterion. A test can prove the criterion end to end without naming the linked code. In that case, `validate` warns and Claims and proof labels the test `(indirect)`. This check is skipped when the linked nodes have no code identifiers, as in a docs-only change.
   - If no test checks the claim, leave `tests` empty. The criterion then shows as untested, which is the point.
 
 ## Nodes
@@ -26,7 +27,7 @@ The map follows `<root>/schema/change-map.schema.json`. You write it; `overview-
 
 ## Edges
 
-- **edges**: a node calls, imports or sends to another node. Add one only for a reference you read, and cite it in `at` as `path:line` at head. `validate` warns when none of the `at` lines can name the target's code (a property, key or local of the same name): treat that as a wrong edge until the code says otherwise.
+- **edges**: a node calls, imports or sends to another node. Add one only for a reference you read. Give at least one `at` citation as `path:line`, and make sure every cited line exists at head. `validate` warns if no line names a changed identifier owned by the target node or the last segment of its symbol (after `::`, `.` or `/`). An HTTP request, event or CLI call can reach the target without naming it. `validate` also warns when none of the `at` lines can name the target's code, for example when they cite a property, key or local of the same name. Check the code to confirm the edge.
 - A map with `path` covers only the changes under that path; use it to split a huge change into areas.
 
 ## Tour

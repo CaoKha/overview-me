@@ -84,6 +84,8 @@ enum Command {
         #[arg(long, default_value = "HEAD")]
         head: String,
     },
+    /// Read stdin and save it under the given name in the store.
+    Save { name: String },
 }
 
 fn main() -> Result<ExitCode> {
@@ -106,7 +108,8 @@ fn main() -> Result<ExitCode> {
             serve,
             open,
         } => {
-            let html = page::run(&git, &md, out, unpushed, &themes)?;
+            let rules = Rules::load(cli.rules.as_deref())?;
+            let html = page::run(&git, &rules, &md, out, unpushed, &themes)?;
             if open && page::open(&html) {
                 println!("opened {}", html.display());
             } else {
@@ -131,6 +134,7 @@ fn main() -> Result<ExitCode> {
             }
             println!("{}", path.display());
         }
+        Command::Save { name } => println!("{}", git.save(&name)?.display()),
     }
     Ok(ExitCode::SUCCESS)
 }

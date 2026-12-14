@@ -17,9 +17,12 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
+use crate::facts::{self, Changes};
 use crate::git::Git;
 use crate::map::{ChangeMap, Risk, Site, Status, read_json};
-use crate::validate::{is_numbered, is_sha};
+use crate::rules::Rules;
+use crate::symbols;
+use crate::validate::{check_criterion_tests, is_numbered, is_sha, site_coverage};
 
 const PREVIEW_BUDGET: usize = 8 * 1024 * 1024;
 const TEMPLATE: &str = include_str!("../assets/overview.html");
@@ -98,6 +101,7 @@ pub(crate) fn open(html: &Path) -> bool {
 /// `</style`, or a file cannot be read or written.
 pub fn run(
     git: &Git,
+    rules: &Rules,
     md: &Path,
     out: Option<PathBuf>,
     unpushed: bool,
@@ -172,22 +176,33 @@ pub fn run(
         &lines_at,
         &mut |at, span| citations.push((at.to_owned(), span.to_owned())),
     );
-    let sections = pr_map.as_ref().zip(head).map(|(map, at)| {
-        map_sections(map, &mut |file, line| {
-            let span = format!("{file}:{line}");
-            match citation_problem(&span, at, &lines_at) {
-                Some(problem) => page_errs.push(format!("map citation {problem}")),
-                None => citations.push((at.to_owned(), span.clone())),
-            }
-            if span.contains('`') {
-                let longest = span.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
-                let fence = "`".repeat(longest + 1);
-                format!("{fence} {span} {fence}")
-            } else {
-                format!("`{span}`")
-            }
-        })
-    });
+    let sections = if let Some((map, at)) = pr_map.as_ref().zip(head) {
+        let changes = facts::changes_in(git, rules, &map.base, at, map.path.as_deref())?;
+        let read_head = |file: &str| git.show(at, file);
+        let is_test_file = |file: &str| rules.is_test(file) || symbols::holds_inline_tests(file);
+        Some(map_sections(
+            map,
+            &changes,
+            &read_head,
+            &is_test_file,
+            &mut |file, line| {
+                let span = format!("{file}:{line}");
+                match citation_problem(&span, at, &lines_at) {
+                    Some(problem) => page_errs.push(format!("map citation {problem}")),
+                    None => citations.push((at.to_owned(), span.clone())),
+                }
+                if span.contains('`') {
+                    let longest = span.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+                    let fence = "`".repeat(longest + 1);
+                    format!("{fence} {span} {fence}")
+                } else {
+                    format!("`{span}`")
+                }
+            },
+        ))
+    } else {
+        None
+    };
     let mut flow_errs = Vec::new();
     let mut errs = walk_flows(&text, &mut |side, spec| {
         if let Some(known) = &known {
@@ -347,30 +362,54 @@ fn map_section_position(text: &str) -> Result<usize> {
     Ok(insert_at)
 }
 
-fn map_sections(map: &ChangeMap, cite: &mut dyn FnMut(&str, u32) -> String) -> String {
+fn map_sections(
+    map: &ChangeMap,
+    changes: &Changes,
+    read_head: &dyn Fn(&str) -> Option<String>,
+    is_test_file: &dyn Fn(&str) -> bool,
+    cite: &mut dyn FnMut(&str, u32) -> String,
+) -> String {
     let [claims, order, watch] = MAP_SECTIONS;
     let mut md = format!(
         "## {claims}\n\n| Criterion | Status | Code | Tests |\n| --- | --- | --- | --- |\n"
     );
+    let (owned, _) = site_coverage(map, changes);
+    let mut test_decls = HashMap::new();
     for criterion in &map.criteria {
         let status = match criterion.status {
             Status::Implemented => "implemented",
             Status::Partial => "partial",
             Status::Missing => "missing",
         };
-        let nodes = map
+        let linked: Vec<_> = map
             .nodes
             .iter()
             .filter(|node| node.criteria.contains(&criterion.id))
+            .collect();
+        let nodes = linked
+            .iter()
             .map(|node| node.id.as_str())
             .collect::<Vec<_>>()
             .join(", ");
         let tests = criterion
             .tests
             .iter()
-            .map(|test| {
+            .zip(check_criterion_tests(
+                &criterion.tests,
+                &linked,
+                &owned,
+                &mut test_decls,
+                read_head,
+                is_test_file,
+            ))
+            .map(|(test, result)| {
+                let proof = if matches!(result, Ok(Some(_))) {
+                    " (indirect)"
+                } else {
+                    ""
+                };
                 format!(
-                    "{} {}",
+                    "{} {}{proof}",
                     cite(&test.file, test.line).replace('|', "\\|"),
                     map_prose(&test.name)
                 )
@@ -413,9 +452,13 @@ fn map_sections(map: &ChangeMap, cite: &mut dyn FnMut(&str, u32) -> String) -> S
         .join(", ");
     let _ = writeln!(
         md,
-        "\nSkim: {}.\n\n## {watch}\n",
+        "\nSkim: {}.",
         if skim.is_empty() { "None" } else { &skim }
     );
+    for line in changes.omitted() {
+        let _ = writeln!(md, "\nNot in the map: {}", map_prose(&line));
+    }
+    let _ = writeln!(md, "\n## {watch}\n");
     for callout in &map.callouts {
         let _ = writeln!(
             md,
@@ -1048,11 +1091,19 @@ mod tests {
     use super::*;
     use crate::testutil::TempRepo;
 
+    fn render_page(git: &Git, md: &Path, unpushed: bool) -> Result<PathBuf> {
+        let rules = Rules::load(None).expect("rules");
+        run(git, &rules, md, None, unpushed, &[])
+    }
+
     fn pr_fixture(repo: &TempRepo) -> PathBuf {
         repo.write("src/app.rs", "old\nold\n");
         let base = repo.commit("base");
         repo.write("src/app.rs", "old\nnew\n");
-        repo.write("app.test.js", "test('adds a line', () => {});\n");
+        repo.write(
+            "app.test.js",
+            "test('adds a line', () => {});\ntest('direct check', () => app());\n",
+        );
         let head = repo.commit("head");
         repo.write(
             &format!("{head}.json"),
@@ -1061,7 +1112,10 @@ mod tests {
                 "criteria": [
                     {"id": "REF-1", "text": "Add a new path", "status": "partial", "tests": []},
                     {"id": "REF-2", "text": "Keep the first line", "status": "implemented",
-                     "tests": [{"file": "app.test.js", "line": 1, "name": "adds a line"}]}
+                     "tests": [
+                         {"file": "app.test.js", "line": 1, "name": "adds a line"},
+                         {"file": "app.test.js", "line": 2, "name": "direct check"}
+                     ]}
                 ],
                 "nodes": [{
                     "id": "N1", "symbol": "app", "lane": "code", "risk": "skim",
@@ -1089,7 +1143,7 @@ mod tests {
                 format!("# T\n\n## {heading}\nImplemented and tested.\n"),
             )
             .expect("write overview");
-            let err = run(&git, &md, None, false, &[]).expect_err("hand-written heading");
+            let err = render_page(&git, &md, false).expect_err("hand-written heading");
             assert_eq!(
                 err.to_string(),
                 format!("## {heading} is written by the CLI from the map; remove it")
@@ -1103,7 +1157,7 @@ mod tests {
         let md = pr_fixture(&repo);
         let source = "# T\n\n```md\n## Claims and proof\n```\n\n## Open questions\n- None.\n";
         std::fs::write(&md, source).expect("write overview");
-        let html = run(&Git::new(repo.path()), &md, None, false, &[]).expect("render page");
+        let html = render_page(&Git::new(repo.path()), &md, false).expect("render page");
         let html = std::fs::read_to_string(html).expect("read page");
         let after_example = html
             .split_once("```md\n## Claims and proof\n```")
@@ -1115,12 +1169,12 @@ mod tests {
         assert!(sections.contains("| Add a new path | partial | N1 | untested |"));
         assert!(
             sections.contains(
-                "| Keep the first line | implemented | N1 | `app.test.js:1` adds a line |"
+                "| Keep the first line | implemented | N1 | `app.test.js:1` adds a line (indirect), `app.test.js:2` direct check |"
             )
         );
         assert!(
             sections.contains(
-                "## Read order\n\n1. N1 `src/app.rs:2`: Add the second line\n\nSkim: N1."
+                "## Read order\n\n1. N1 `src/app.rs:2`: Add the second line\n\nSkim: N1.\n\nNot in the map: 1 test file (app.test.js)"
             )
         );
         assert!(
@@ -1152,14 +1206,14 @@ mod tests {
             .expect("write overview");
         };
         write("src/app.rs:1");
-        let err = run(&git, &md, None, false, &[]).expect_err("After box misses the site's lines");
+        let err = render_page(&git, &md, false).expect_err("After box misses the site's lines");
         assert!(
             err.to_string()
                 .contains("After flow box box-a (N1) has no path overlapping a site")
         );
         for path in ["src/app.rs:1-2", "src/"] {
             write(path);
-            run(&git, &md, None, false, &[]).expect("After box overlaps the site");
+            render_page(&git, &md, false).expect("After box overlaps the site");
         }
     }
 
@@ -1180,13 +1234,13 @@ mod tests {
             .expect("write overview");
         };
         write_flow("removed store");
-        run(&git, &md, None, false, &[]).expect("removed box needs no overlap");
+        render_page(&git, &md, false).expect("removed box needs no overlap");
 
         map["nodes"][0]["sites"] = serde_json::json!([]);
         map["callouts"] = serde_json::json!([]);
         std::fs::write(map_file, map.to_string()).expect("write map");
         write_flow("existing");
-        run(&git, &md, None, false, &[]).expect("node without sites needs no overlap");
+        render_page(&git, &md, false).expect("node without sites needs no overlap");
     }
 
     #[test]
@@ -1301,7 +1355,7 @@ mod tests {
             &format!("{head}.json"),
             &serde_json::json!({"base": base}).to_string(),
         );
-        let out = run(&Git::new(repo.path()), &md, None, true, &[]).expect("render page");
+        let out = render_page(&Git::new(repo.path()), &md, true).expect("render page");
         let page = std::fs::read_to_string(out).expect("read page");
         let json = page
             .split_once("id=\"code\">")
@@ -1387,7 +1441,7 @@ mod tests {
             &format!("{head}.json"),
             &serde_json::json!({"base": base}).to_string(),
         );
-        let out = run(&Git::new(repo.path()), &md, None, true, &[]).expect("render page");
+        let out = render_page(&Git::new(repo.path()), &md, true).expect("render page");
         let page = std::fs::read_to_string(out).expect("read page");
         let json = page
             .split_once("id=\"code\">")
@@ -1443,7 +1497,7 @@ mod tests {
             &format!("{head}.json"),
             &serde_json::json!({"base": base, "nodes": [{"id": "N1"}]}).to_string(),
         );
-        let err = run(&Git::new(repo.path()), &md, None, true, &[]).expect_err("bad boxes");
+        let err = render_page(&Git::new(repo.path()), &md, true).expect_err("bad boxes");
         let short = &head[..10];
         let got = err.to_string();
         for want in [
@@ -1475,7 +1529,7 @@ mod tests {
             &format!("{head}.json"),
             &serde_json::json!({"base": base, "nodes": [{"id": "N1"}]}).to_string(),
         );
-        run(&Git::new(repo.path()), &md, None, true, &[]).expect("a path with a space is a file");
+        render_page(&Git::new(repo.path()), &md, true).expect("a path with a space is a file");
     }
 
     #[test]
@@ -1502,7 +1556,7 @@ mod tests {
             ),
         )
         .expect("write overview");
-        run(&Git::new(repo.path()), &md, None, true, &[]).expect("the base is unknown");
+        render_page(&Git::new(repo.path()), &md, true).expect("the base is unknown");
     }
 
     #[test]

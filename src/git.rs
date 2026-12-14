@@ -1,11 +1,12 @@
 //! Thin wrapper over the `git` CLI.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 
 /// Settings that change output we parse; forced on every call.
 const IMMUNE_CONFIG: [&str; 10] = [
@@ -221,6 +222,60 @@ impl Git {
     /// See [`Git::store`] and [`Git::rev`].
     pub fn map_path(&self, head: &str) -> Result<PathBuf> {
         Ok(self.store()?.join(format!("{}.json", self.rev(head)?)))
+    }
+
+    /// Save a complete store file from stdin.
+    pub fn save(&self, name: &str) -> Result<PathBuf> {
+        let feature = name
+            .strip_prefix("features/")
+            .and_then(|slug| slug.strip_suffix(".md"))
+            .is_some_and(|slug| {
+                slug.split('-').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                })
+            });
+        let per_commit = name.split_once('.').is_some_and(|(sha, suffix)| {
+            crate::validate::is_sha(sha) && matches!(suffix, "json" | "review.md")
+        });
+        ensure!(
+            name == "codebase.md" || feature || per_commit,
+            "invalid store name {name:?}"
+        );
+
+        let store = self.store()?;
+        let features = store.join("features");
+        let dirs = if feature {
+            &[&store, &features][..]
+        } else {
+            &[&store][..]
+        };
+        for dir in dirs {
+            match fs::create_dir(dir) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    if !fs::symlink_metadata(dir)?.is_dir() {
+                        bail!("{} must be a directory", dir.display());
+                    }
+                }
+                Err(err) => return Err(err).with_context(|| format!("creating {}", dir.display())),
+            }
+        }
+
+        let path = store.join(name);
+        let dir = if feature { &features } else { &store };
+        let temp = dir.join(format!(".save-{}", std::process::id()));
+        let mut file =
+            fs::File::create_new(&temp).with_context(|| format!("creating {}", temp.display()))?;
+        let copied = io::copy(&mut io::stdin().lock(), &mut file);
+        drop(file);
+        if let Err(err) = copied.and_then(|_| fs::rename(&temp, &path)) {
+            let _ = fs::remove_file(&temp);
+            return Err(err).with_context(|| format!("saving {}", path.display()));
+        }
+        Ok(path)
     }
 }
 
