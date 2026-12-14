@@ -8,16 +8,17 @@ use anyhow::{Context, Result};
 
 use crate::git::Git;
 
-/// Returns the snapshot commit, or HEAD when nothing is uncommitted.
+/// Returns the snapshot commit and file count, or `None` when nothing is uncommitted.
 ///
 /// # Errors
 /// When HEAD does not exist (no commit yet) or a git command fails.
-pub fn run(git: &Git) -> Result<String> {
-    let head = git.rev("HEAD")?;
+pub fn run(git: &Git) -> Result<Option<(String, usize)>> {
     let status = git.run(&["status", "--porcelain", "--untracked-files=all"])?;
-    if status.trim().is_empty() {
-        return Ok(head);
+    let files = status.lines().count();
+    if files == 0 {
+        return Ok(None);
     }
+    let head = git.rev("HEAD")?;
     let git_dir = git.run(&["rev-parse", "--path-format=absolute", "--git-dir"])?;
     let git_dir = std::path::Path::new(git_dir.trim());
     let index = git_dir.join(format!("overview-me-snapshot-{}.index", std::process::id()));
@@ -28,7 +29,7 @@ pub fn run(git: &Git) -> Result<String> {
     }
     let result = commit(git, &head, &index.to_string_lossy());
     let _ = std::fs::remove_file(&index);
-    result
+    result.map(|sha| Some((sha, files)))
 }
 
 fn commit(git: &Git, head: &str, index: &str) -> Result<String> {
@@ -72,7 +73,7 @@ mod tests {
         repo.write(".gitignore", "ignored.txt\n");
         let head = repo.commit("base");
         let git = Git::new(repo.path());
-        assert_eq!(run(&git).expect("clean"), head, "clean tree gives HEAD");
+        assert_eq!(run(&git).expect("clean"), None);
 
         repo.write("a.txt", "two\n");
         repo.write("staged.txt", "s\n");
@@ -88,7 +89,8 @@ mod tests {
         let index = || std::fs::read(repo.path().join(".git/index")).expect("index");
         let index_before = index();
 
-        let snap = run(&git).expect("snapshot");
+        let (snap, count) = run(&git).expect("snapshot").expect("dirty tree");
+        assert_eq!(count, 3);
         assert_eq!(index(), index_before, "index file untouched");
         assert_ne!(snap, head);
         assert_eq!(repo.git(&["rev-parse", &format!("{snap}^")]), head);
@@ -107,6 +109,10 @@ mod tests {
             status_before,
             "index untouched"
         );
-        assert_eq!(run(&git).expect("again"), snap, "same files, same sha");
+        assert_eq!(
+            run(&git).expect("again"),
+            Some((snap, 3)),
+            "same files, same sha"
+        );
     }
 }

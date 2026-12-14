@@ -33,9 +33,10 @@ The Release workflow also runs when you push a `v*` tag by hand; the tag must ma
 ```sh
 overview-me base [<pr>]                             # base and head of the PR or branch
 overview-me validate <map.json>                     # exit 1 on any problem
-overview-me page <file.md> [--out page.html] [--unpushed] [--theme theme.css] [--serve]
-overview-me snapshot                                # commit of HEAD + uncommitted files, branch untouched
-overview-me path                                    # where the map for HEAD lives
+overview-me page <file.md> [--out page.html] [--unpushed] [--theme theme.css] [--open | --serve]
+overview-me snapshot                                # snapshot head and file count, exit 1 if clean
+overview-me path                                    # create the store and print the map path for HEAD
+overview-me ref [--file <md>]                       # default branch, sha and optional update status
 ```
 
 ## How it works

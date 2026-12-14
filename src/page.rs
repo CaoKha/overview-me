@@ -9,13 +9,16 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::git::Git;
-use crate::map::read_json;
+use crate::map::{ChangeMap, Risk, Site, Status, read_json};
 use crate::validate::{is_numbered, is_sha};
 
 const PREVIEW_BUDGET: usize = 8 * 1024 * 1024;
@@ -67,6 +70,25 @@ pub(crate) fn header_sha(text: &str) -> Option<&str> {
     text.split_whitespace().skip_while(|w| *w != "sha").nth(1)
 }
 
+pub(crate) fn open(html: &Path) -> bool {
+    if std::env::var_os("SSH_CONNECTION").is_some() {
+        return false;
+    }
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::path::absolute(html).is_ok_and(|path| {
+        Command::new(opener)
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
+
 /// Writes the page for `md` to `out` (default: `md` with an `.html` extension) and returns it.
 /// With `unpushed`, the head is not on the remote, so only references under Before (at the
 /// map's base) link to the forge.
@@ -85,9 +107,23 @@ pub fn run(
     let text = std::fs::read_to_string(md).with_context(|| format!("reading {}", md.display()))?;
     let name = md.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let head = name.split('.').next().filter(|s| is_sha(s));
+    let is_pr = head.is_some_and(|sha| name.strip_prefix(sha) == Some(".review.md"));
     // `<head>.review.md`, `<head>.md`: references point at head; Before ones at the map's base.
-    let map: Option<Value> =
-        head.and_then(|s| read_json(&md.with_file_name(format!("{s}.json"))).ok());
+    let map: Option<Value> = match head {
+        Some(sha) => match read_json(&md.with_file_name(format!("{sha}.json"))) {
+            Ok(map) => Some(map),
+            Err(err)
+                if is_pr
+                    && !err
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|err| err.kind() == ErrorKind::NotFound) =>
+            {
+                return Err(err);
+            }
+            Err(_) => None,
+        },
+        None => None,
+    };
     let base = map
         .as_ref()
         .and_then(|v| v.get("base")?.as_str().map(str::to_owned));
@@ -105,6 +141,15 @@ pub fn run(
             criteria: ids("criteria"),
         }
     });
+    let pr_map: Option<ChangeMap> = map
+        .filter(|_| is_pr)
+        .map(serde_json::from_value)
+        .transpose()
+        .with_context(|| format!("reading the map for {name}"))?;
+    let insert_at = pr_map
+        .as_ref()
+        .map(|_| map_section_position(&text))
+        .transpose()?;
     // A codebase or feature overview names its commit in the header: "sha <40 hex>".
     let cited_at = head
         .or_else(|| header_sha(&text).filter(|s| is_sha(s)))
@@ -119,7 +164,7 @@ pub fn run(
             .map(|t| t.lines().count())
     };
     let mut citations = Vec::new();
-    let page_errs = check_page(
+    let mut page_errs = check_page(
         &text,
         known.as_ref(),
         cited_at.as_deref(),
@@ -127,20 +172,53 @@ pub fn run(
         &lines_at,
         &mut |at, span| citations.push((at.to_owned(), span.to_owned())),
     );
+    let sections = pr_map.as_ref().zip(head).map(|(map, at)| {
+        map_sections(map, &mut |file, line| {
+            let span = format!("{file}:{line}");
+            match citation_problem(&span, at, &lines_at) {
+                Some(problem) => page_errs.push(format!("map citation {problem}")),
+                None => citations.push((at.to_owned(), span.clone())),
+            }
+            if span.contains('`') {
+                let longest = span.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+                let fence = "`".repeat(longest + 1);
+                format!("{fence} {span} {fence}")
+            } else {
+                format!("`{span}`")
+            }
+        })
+    });
     let mut flow_errs = Vec::new();
-    let mut errs = walk_flows(&text, &mut |in_before, spec| {
+    let mut errs = walk_flows(&text, &mut |side, spec| {
         if let Some(known) = &known {
-            let boxes = spec["nodes"]
-                .as_object()
-                .into_iter()
-                .flat_map(|n| n.values());
-            for id in boxes.filter_map(|n| n["n"].as_str()) {
+            let boxes = spec["nodes"].as_object().into_iter().flat_map(|n| n.iter());
+            for (key, node) in boxes {
+                let Some(id) = node["n"].as_str() else {
+                    continue;
+                };
                 if !known.nodes.contains(id) {
                     flow_errs.push(format!("flow box {id} is not a node in the map"));
+                } else if side == FlowSide::After
+                    && let Some(map) = &pr_map
+                    && let Some(stop) = map.nodes.iter().find(|stop| stop.id == id)
+                    && !stop.sites.is_empty()
+                    && !node["kind"]
+                        .as_str()
+                        .is_some_and(|kind| kind.split_whitespace().any(|kind| kind == "removed"))
+                    && !node["paths"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .any(|path| stop.sites.iter().any(|site| overlaps_site(path, site)))
+                {
+                    flow_errs.push(format!(
+                        "After flow box {key} ({id}) has no path overlapping a site of {id}"
+                    ));
                 }
             }
         }
-        let at = if in_before {
+        let at = if side == FlowSide::Before {
             base.as_deref()
         } else {
             cited_at.as_deref()
@@ -215,6 +293,11 @@ pub fn run(
         _ => Value::Null,
     };
     let out = out.unwrap_or_else(|| md.with_extension("html"));
+    let text = if let Some((pos, sections)) = insert_at.zip(sections) {
+        format!("{}\n\n{sections}\n{}", text[..pos].trim_end(), &text[pos..])
+    } else {
+        text
+    };
     let page = render(
         &title,
         &text,
@@ -228,6 +311,146 @@ pub fn run(
     );
     std::fs::write(&out, page).with_context(|| format!("writing {}", out.display()))?;
     Ok(out)
+}
+
+const MAP_SECTIONS: [&str; 3] = ["Claims and proof", "Read order", "Watch out"];
+
+fn map_section_position(text: &str) -> Result<usize> {
+    let mut fences = Fences::default();
+    let mut pos = 0;
+    let mut insert_at = text.len();
+    for line in text.split_inclusive('\n') {
+        let heading = line.trim_start_matches(' ');
+        if !fences.fenced(line)
+            && line.len() - heading.len() < 4
+            && let Some(title) = heading
+                .strip_prefix("## ")
+                .or_else(|| heading.strip_prefix("##\t"))
+        {
+            let title = title.trim_end();
+            let stem = title.trim_end_matches('#');
+            let title = if stem.ends_with([' ', '\t']) {
+                stem
+            } else {
+                title
+            }
+            .trim();
+            if let Some(section) = MAP_SECTIONS.iter().find(|s| title.eq_ignore_ascii_case(s)) {
+                bail!("## {section} is written by the CLI from the map; remove it");
+            }
+            if title.eq_ignore_ascii_case("Open questions") {
+                insert_at = insert_at.min(pos);
+            }
+        }
+        pos += line.len();
+    }
+    Ok(insert_at)
+}
+
+fn map_sections(map: &ChangeMap, cite: &mut dyn FnMut(&str, u32) -> String) -> String {
+    let [claims, order, watch] = MAP_SECTIONS;
+    let mut md = format!(
+        "## {claims}\n\n| Criterion | Status | Code | Tests |\n| --- | --- | --- | --- |\n"
+    );
+    for criterion in &map.criteria {
+        let status = match criterion.status {
+            Status::Implemented => "implemented",
+            Status::Partial => "partial",
+            Status::Missing => "missing",
+        };
+        let nodes = map
+            .nodes
+            .iter()
+            .filter(|node| node.criteria.contains(&criterion.id))
+            .map(|node| node.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let tests = criterion
+            .tests
+            .iter()
+            .map(|test| {
+                format!(
+                    "{} {}",
+                    cite(&test.file, test.line).replace('|', "\\|"),
+                    map_prose(&test.name)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let nodes = if nodes.is_empty() { "—" } else { &nodes };
+        let tests = if tests.is_empty() { "untested" } else { &tests };
+        let _ = writeln!(
+            md,
+            "| {} | {status} | {nodes} | {tests} |",
+            map_prose(&criterion.text)
+        );
+    }
+
+    let _ = writeln!(md, "\n## {order}\n");
+    for (i, node) in map
+        .tour
+        .iter()
+        .filter_map(|id| map.nodes.iter().find(|node| node.id == *id))
+        .enumerate()
+    {
+        let site = node.sites.first().map_or_else(String::new, |site| {
+            format!(" {}", cite(&site.file, site.start))
+        });
+        let _ = writeln!(
+            md,
+            "{}. {}{site}: {}",
+            i + 1,
+            node.id,
+            map_prose(&node.caption)
+        );
+    }
+    let skim = map
+        .nodes
+        .iter()
+        .filter(|node| node.risk == Risk::Skim)
+        .map(|node| node.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(
+        md,
+        "\nSkim: {}.\n\n## {watch}\n",
+        if skim.is_empty() { "None" } else { &skim }
+    );
+    for callout in &map.callouts {
+        let _ = writeln!(
+            md,
+            "- **{:?}** {} {}: {}",
+            callout.tag,
+            callout.node,
+            cite(&callout.file, callout.line),
+            map_prose(&callout.note)
+        );
+    }
+    if map.callouts.is_empty() {
+        md.push_str("None.\n");
+    }
+    md
+}
+
+fn map_prose(text: &str) -> String {
+    let text = escape(&text.replace(['\n', '\r'], " "));
+    let mut plain = String::new();
+    for ch in text.chars() {
+        if matches!(ch, '\\' | '`' | '*' | '_' | '[' | ']' | '~' | '|') {
+            plain.push('\\');
+        }
+        plain.push(ch);
+    }
+    plain
+}
+
+fn overlaps_site(path: &str, site: &Site) -> bool {
+    if path.ends_with('/') {
+        return site.file.starts_with(path);
+    }
+    path_lines(path).is_some_and(|(file, start, end)| {
+        file == site.file && start <= site.end as usize && end >= site.start as usize
+    })
 }
 
 /// The files `base...head` changes, as `[status, path]`, or `[status, new, old]` for a rename or
@@ -628,8 +851,15 @@ pub fn check_flows(md: &str) -> Vec<String> {
     walk_flows(md, &mut |_, _| {})
 }
 
-fn walk_flows(md: &str, on_flow: &mut dyn FnMut(bool, &Value)) -> Vec<String> {
-    let (mut in_before, mut fences) = (false, Fences::default());
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlowSide {
+    Before,
+    After,
+    Neither,
+}
+
+fn walk_flows(md: &str, on_flow: &mut dyn FnMut(FlowSide, &Value)) -> Vec<String> {
+    let (mut side, mut fences) = (FlowSide::Neither, Fences::default());
     let mut errs = Vec::new();
     let mut block: Option<(usize, Vec<&str>)> = None;
     for (i, line) in md.lines().enumerate() {
@@ -637,7 +867,7 @@ fn walk_flows(md: &str, on_flow: &mut dyn FnMut(bool, &Value)) -> Vec<String> {
             Some((start, lines)) => {
                 if line.trim_end() == "```" {
                     if let Some(spec) = check_flow(&lines.join("\n"), *start, &mut errs) {
-                        on_flow(in_before, &spec);
+                        on_flow(side, &spec);
                     }
                     block = None;
                 } else {
@@ -650,13 +880,20 @@ fn walk_flows(md: &str, on_flow: &mut dyn FnMut(bool, &Value)) -> Vec<String> {
             None => {
                 if !fences.fenced(line) {
                     if line.starts_with("# ") || line.starts_with("## ") {
-                        in_before = false;
+                        side = FlowSide::Neither;
                     } else if let Some(h) = line.strip_prefix("### ") {
-                        in_before = h
+                        let word = h
                             .trim_start()
                             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                             .next()
-                            .is_some_and(|word| word.eq_ignore_ascii_case("before"));
+                            .unwrap_or_default();
+                        side = if word.eq_ignore_ascii_case("before") {
+                            FlowSide::Before
+                        } else if word.eq_ignore_ascii_case("after") {
+                            FlowSide::After
+                        } else {
+                            FlowSide::Neither
+                        };
                     }
                 }
             }
@@ -809,6 +1046,148 @@ fn forge_url(remote: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::TempRepo;
+
+    fn pr_fixture(repo: &TempRepo) -> PathBuf {
+        repo.write("src/app.rs", "old\nold\n");
+        let base = repo.commit("base");
+        repo.write("src/app.rs", "old\nnew\n");
+        repo.write("app.test.js", "test('adds a line', () => {});\n");
+        let head = repo.commit("head");
+        repo.write(
+            &format!("{head}.json"),
+            &serde_json::json!({
+                "version": 1, "base": base, "head": head,
+                "criteria": [
+                    {"id": "REF-1", "text": "Add a new path", "status": "partial", "tests": []},
+                    {"id": "REF-2", "text": "Keep the first line", "status": "implemented",
+                     "tests": [{"file": "app.test.js", "line": 1, "name": "adds a line"}]}
+                ],
+                "nodes": [{
+                    "id": "N1", "symbol": "app", "lane": "code", "risk": "skim",
+                    "caption": "Add the second line", "criteria": ["REF-1", "REF-2"], "touchedByTest": false,
+                    "sites": [{"file": "src/app.rs", "start": 2, "end": 2}]
+                }],
+                "edges": [], "tour": ["N1"],
+                "callouts": [{
+                    "tag": "subtle", "node": "N1", "file": "src/app.rs", "line": 2, "note": "The first line stays"
+                }]
+            })
+            .to_string(),
+        );
+        repo.path().join(format!("{head}.review.md"))
+    }
+
+    #[test]
+    fn pr_page_rejects_hand_written_map_sections() {
+        let repo = TempRepo::new("page-map-heading");
+        let md = pr_fixture(&repo);
+        let git = Git::new(repo.path());
+        for heading in MAP_SECTIONS {
+            std::fs::write(
+                &md,
+                format!("# T\n\n## {heading}\nImplemented and tested.\n"),
+            )
+            .expect("write overview");
+            let err = run(&git, &md, None, false, &[]).expect_err("hand-written heading");
+            assert_eq!(
+                err.to_string(),
+                format!("## {heading} is written by the CLI from the map; remove it")
+            );
+        }
+    }
+
+    #[test]
+    fn pr_page_renders_map_sections_before_open_questions() {
+        let repo = TempRepo::new("page-map-sections");
+        let md = pr_fixture(&repo);
+        let source = "# T\n\n```md\n## Claims and proof\n```\n\n## Open questions\n- None.\n";
+        std::fs::write(&md, source).expect("write overview");
+        let html = run(&Git::new(repo.path()), &md, None, false, &[]).expect("render page");
+        let html = std::fs::read_to_string(html).expect("read page");
+        let after_example = html
+            .split_once("```md\n## Claims and proof\n```")
+            .expect("example")
+            .1;
+        let (sections, _) = after_example
+            .split_once("## Open questions")
+            .expect("open questions");
+        assert!(sections.contains("| Add a new path | partial | N1 | untested |"));
+        assert!(
+            sections.contains(
+                "| Keep the first line | implemented | N1 | `app.test.js:1` adds a line |"
+            )
+        );
+        assert!(
+            sections.contains(
+                "## Read order\n\n1. N1 `src/app.rs:2`: Add the second line\n\nSkim: N1."
+            )
+        );
+        assert!(
+            sections
+                .contains("## Watch out\n\n- **Subtle** N1 `src/app.rs:2`: The first line stays")
+        );
+        assert_eq!(std::fs::read_to_string(md).expect("read overview"), source);
+    }
+
+    #[test]
+    fn after_boxes_must_cite_a_node_site() {
+        let repo = TempRepo::new("page-map-flow");
+        let md = pr_fixture(&repo);
+        let git = Git::new(repo.path());
+        let flow = |path| {
+            format!(
+                "```flow\n{{\"nodes\":{{\"box-a\":{{\"label\":\"A\",\"n\":\"N1\",\"paths\":[\"{path}\"]}}}},\"tiers\":[[{{\"name\":\"code\",\"ids\":[\"box-a\"]}}]],\"edges\":[]}}\n```"
+            )
+        };
+        let write = |path| {
+            std::fs::write(
+                &md,
+                format!(
+                    "# T\n\n## Flow\n### Before\n{}\n\n### After\n{}\n",
+                    flow("src/app.rs:1"),
+                    flow(path)
+                ),
+            )
+            .expect("write overview");
+        };
+        write("src/app.rs:1");
+        let err = run(&git, &md, None, false, &[]).expect_err("After box misses the site's lines");
+        assert!(
+            err.to_string()
+                .contains("After flow box box-a (N1) has no path overlapping a site")
+        );
+        for path in ["src/app.rs:1-2", "src/"] {
+            write(path);
+            run(&git, &md, None, false, &[]).expect("After box overlaps the site");
+        }
+    }
+
+    #[test]
+    fn after_boxes_for_deleted_or_moved_code_need_no_site_overlap() {
+        let repo = TempRepo::new("page-map-removed");
+        let md = pr_fixture(&repo);
+        let git = Git::new(repo.path());
+        let map_file = md.with_extension("").with_extension("json");
+        let mut map: Value = read_json(&map_file).expect("read map");
+        let write_flow = |kind| {
+            std::fs::write(
+                &md,
+                format!(
+                    "# T\n\n## Flow\n### After\n```flow\n{{\"nodes\":{{\"box-a\":{{\"label\":\"A\",\"n\":\"N1\",\"kind\":\"{kind}\",\"paths\":[\"src/app.rs:1\"]}}}},\"tiers\":[[{{\"name\":\"code\",\"ids\":[\"box-a\"]}}]],\"edges\":[]}}\n```\n"
+                ),
+            )
+            .expect("write overview");
+        };
+        write_flow("removed store");
+        run(&git, &md, None, false, &[]).expect("removed box needs no overlap");
+
+        map["nodes"][0]["sites"] = serde_json::json!([]);
+        map["callouts"] = serde_json::json!([]);
+        std::fs::write(map_file, map.to_string()).expect("write map");
+        write_flow("existing");
+        run(&git, &md, None, false, &[]).expect("node without sites needs no overlap");
+    }
 
     #[test]
     fn forge_urls() {

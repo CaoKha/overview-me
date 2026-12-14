@@ -45,7 +45,7 @@ Name the skill in your request, or run its command. A skill runs only when you n
 | "use codebase-overview" | `/overview-me:codebase-overview` | `/skill:codebase-overview` | a map of the repo; PR overviews use it to place a change |
 | "use feature-overview: how does the flow diagram feature work?" | `/overview-me:feature-overview` | `/skill:feature-overview` | one feature traced from its entry points in a single flow |
 
-In Claude Code the overview opens as a private Claude artifact; in pi and other agents it opens as an HTML file in your browser. In SSH sessions, `overview-me page <md> --serve` gives you a tailnet link that expires after 30 minutes.
+In Claude Code the overview opens as a private Claude artifact. In pi and other agents, `overview-me page <md> --open` opens the HTML in your browser. In SSH sessions or when the local browser command fails, it gives you a tailnet link that expires after 30 minutes.
 
 The page follows your light or dark mode. A picker in its header switches the color palette: Catppuccin (Mocha, Macchiato, Frappé), Gruvbox, Rosé Pine (Main, Moon) and Solarized, each with a light variant. To add your own, see [palettes](DESIGN.md#palettes).
 
