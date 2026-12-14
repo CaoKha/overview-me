@@ -14,7 +14,7 @@ Reviewing code is hard. It is harder when you don't know the codebase.
 
 **A big PR doesn't fit in your head.** Halfway through, you forget where you came from and how the parts connect. The flow keeps the whole change on screen: how the code ran before, how it runs now, and which box the code you are reading belongs to.
 
-**The facts must be right.** A CLI reads git and parses the code, so the same diff always gives the same map. Claude only writes the labels, and the CLI rejects the map until every changed line is in it and every cited test exists.
+**The facts must be right.** Claude reads the diff and the code to write the change map and flow diagrams. The CLI checks them against git and rejects the map until it covers every changed line and every cited line and test exists.
 
 The [tutorial](docs/tutorial.md) walks through every feature with screenshots.
 

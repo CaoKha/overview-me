@@ -1,6 +1,6 @@
-//! Declarations, imports and identifiers of a source file, from tree-sitter.
+//! Declarations and identifiers of a source file, from tree-sitter.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 use tree_sitter::{Language, Node, Parser};
@@ -12,7 +12,6 @@ pub struct Symbol {
     pub name: String,
     /// The bare identifier, for name matching.
     pub ident: String,
-    pub kind: &'static str,
     pub start: usize,
     pub end: usize,
     pub exported: bool,
@@ -23,17 +22,13 @@ pub struct Parsed {
     pub symbols: Vec<Symbol>,
     /// Line ranges of inline test modules (`mod tests`); hunks there are tests.
     pub test_ranges: Vec<(usize, usize)>,
-    /// Names brought in by `import` / `use`, including names accessed through them.
-    pub imports: HashSet<String>,
     /// Every identifier with its line and role.
     pub identifiers: Vec<Ident>,
     /// Local variable and parameter bindings with end-exclusive byte ranges for their scope.
     /// Top-level bindings are not locals.
     pub locals: Vec<(String, usize, usize)>,
-    /// Where each imported name comes from, by local name (TypeScript and JavaScript).
-    pub import_from: HashMap<String, Import>,
-    /// `export … from` statements (TypeScript and JavaScript).
-    pub reexports: Vec<ReExport>,
+    /// Local names from TypeScript and JavaScript namespace imports.
+    pub namespaces: HashSet<String>,
     /// Test declarations: `test(`/`it(`/`describe(` calls, or `#[test]` functions.
     pub tests: Vec<TestDecl>,
     /// Comment nodes as (start row, start byte, end row, end byte), 0-based, end exclusive.
@@ -64,25 +59,6 @@ pub enum Role {
     Type,
     /// A name read through an imported Go package: `Helper` in `util.Helper`.
     Package,
-}
-
-/// One imported name: `import { name as local } from 'module'`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Import {
-    /// The module specifier as written: `./schema.js`, `@scope/pkg/sub`.
-    pub module: String,
-    /// The name in that module: `Some("default")` for a default import, `None` for `* as ns`.
-    pub name: Option<String>,
-}
-
-/// One `export … from 'module'` statement entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReExport {
-    /// The name this file exports; `None` for `export * from`.
-    pub exported: Option<String>,
-    /// The name in `module`; `None` for `export *` and `export * as ns`.
-    pub name: Option<String>,
-    pub module: String,
 }
 
 /// A test declaration: its name and the line of `test(` or `#[test]`.
@@ -167,10 +143,6 @@ const CODE_GLOBS: &[(&str, Lang)] = &[
     ("*.go", Lang::Go),
 ];
 
-pub(crate) fn code_globs<'a>() -> impl Iterator<Item = &'a str> {
-    CODE_GLOBS.iter().map(|&(glob, _)| glob)
-}
-
 impl Lang {
     pub(crate) fn of(path: &str) -> Option<Self> {
         let ext = path.rsplit_once('.').map(|(_, e)| e)?;
@@ -216,20 +188,6 @@ pub fn is_code(path: &str) -> bool {
     Lang::of(path).is_some()
 }
 
-/// Whether imports in `path` are recorded with their module (TypeScript and JavaScript).
-pub fn tracks_imports(path: &str) -> bool {
-    matches!(Lang::of(path), Some(Lang::TypeScript | Lang::Tsx))
-}
-
-/// Two Go files in one directory share a package: they use each other's names without imports.
-pub fn same_go_package(a: &str, b: &str) -> bool {
-    Lang::of(a) == Some(Lang::Go) && Lang::of(b) == Some(Lang::Go) && dir(a) == dir(b)
-}
-
-pub(crate) fn dir(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(d, _)| d)
-}
-
 /// The last segment of a `/` path.
 pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, f)| f)
@@ -253,14 +211,12 @@ pub fn parse(path: &str, source: &str) -> Result<Option<Parsed>> {
     let src = source.as_bytes();
     let mut parsed = Parsed::default();
     collect_symbols(lang, tree.root_node(), src, "", &mut parsed);
-    collect_identifiers(lang, tree.root_node(), src, false, &mut parsed);
+    collect_identifiers(lang, tree.root_node(), src, &mut parsed);
     if matches!(lang, Lang::TypeScript | Lang::Tsx) {
-        collect_module_links(tree.root_node(), src, &mut parsed);
+        collect_namespace_imports(tree.root_node(), src, &mut parsed);
     }
     if lang == Lang::Go {
         collect_go_package_refs(tree.root_node(), src, &mut parsed);
-    } else {
-        collect_qualified_refs(lang, tree.root_node(), src, &mut parsed.imports);
     }
     if lang.collects_tests(path) {
         collect_tests(lang, tree.root_node(), src, &mut parsed.tests);
@@ -296,14 +252,7 @@ fn declaration<'t>(
         (Lang::Rust, "mod_item") => (name("name")?, "mod", body),
         (Lang::Rust, "impl_item") => (name("type")?, "impl", body),
         (Lang::Rust, _) => return None,
-        (Lang::Python, "function_definition") => {
-            let kind = if in_python_class(node) {
-                "method"
-            } else {
-                "function"
-            };
-            (name("name")?, kind, None)
-        }
+        (Lang::Python, "function_definition") => (name("name")?, "function", None),
         (Lang::Python, "class_definition") => (name("name")?, "class", body),
         (Lang::Python, "decorated_definition") => {
             return declaration(lang, node.child_by_field_name("definition")?, src);
@@ -356,18 +305,6 @@ fn declaration<'t>(
     Some(found)
 }
 
-/// A `def` directly in a class body, decorated or not.
-fn in_python_class(def: Node<'_>) -> bool {
-    let mut parent = def.parent();
-    if parent.is_some_and(|p| p.kind() == "decorated_definition") {
-        parent = parent.and_then(|p| p.parent());
-    }
-    parent
-        .filter(|b| b.kind() == "block")
-        .and_then(|b| b.parent())
-        .is_some_and(|c| c.kind() == "class_definition")
-}
-
 /// The first `kinds` child of a Go declaration, looking inside `( … )` spec lists.
 fn first_go_spec<'t>(node: Node<'t>, kinds: &[&str]) -> Option<Node<'t>> {
     let mut cursor = node.walk();
@@ -406,39 +343,8 @@ fn walk<'t>(node: Node<'t>, visit: &mut impl FnMut(Node<'t>)) {
     }
 }
 
-/// Adds names accessed through imported qualifiers or explicit Rust module paths.
-fn collect_qualified_refs(lang: Lang, root: Node<'_>, src: &[u8], imports: &mut HashSet<String>) {
-    let imported = imports.clone();
-    walk(root, &mut |n| {
-        let (qualifier, name) = match (lang, n.kind()) {
-            (Lang::Rust, "scoped_identifier" | "scoped_type_identifier") => ("path", "name"),
-            (Lang::Python, "attribute") => ("object", "attribute"),
-            (Lang::TypeScript | Lang::Tsx, "member_expression") => ("object", "property"),
-            (Lang::TypeScript | Lang::Tsx, "nested_type_identifier") => ("module", "name"),
-            _ => return,
-        };
-        let (Some(q), Some(name)) = (
-            n.child_by_field_name(qualifier),
-            n.child_by_field_name(name),
-        ) else {
-            return;
-        };
-        let qualifier = text(q, src);
-        let in_scope = if lang == Lang::Rust {
-            let last = qualifier.rsplit("::").next().unwrap_or_default().trim();
-            let first = qualifier.split("::").next().unwrap_or_default().trim();
-            imported.contains(last) || matches!(first, "crate" | "self" | "super")
-        } else {
-            q.kind() == "identifier" && imported.contains(&qualifier)
-        };
-        if in_scope {
-            imports.insert(text(name, src));
-        }
-    });
-}
-
 /// Go calls another package's names as `pkg.Name`, and imports the package, not the name.
-/// Adds each `Name` used through an imported package to `imports`, with the role `Package`.
+/// Marks each `Name` used through an imported package with the role `Package`.
 fn collect_go_package_refs(root: Node<'_>, src: &[u8], out: &mut Parsed) {
     let mut packages = HashSet::new();
     walk(root, &mut |n| {
@@ -472,15 +378,12 @@ fn collect_go_package_refs(root: Node<'_>, src: &[u8], out: &mut Parsed) {
         if let (Some(p), Some(m)) = (n.child_by_field_name(package), n.child_by_field_name(name))
             && packages.contains(&text(p, src))
             && !go_local_before(p, src)
-        {
-            out.imports.insert(text(m, src));
-            if let Some(i) = out
+            && let Some(i) = out
                 .identifiers
                 .iter_mut()
                 .find(|i| i.byte == m.start_byte())
-            {
-                i.role = Role::Package;
-            }
+        {
+            i.role = Role::Package;
         }
     });
 }
@@ -606,7 +509,6 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
         out.symbols.push(Symbol {
             name,
             ident,
-            kind,
             start,
             end,
             exported,
@@ -881,7 +783,7 @@ fn collect_bindings(pattern: Node<'_>, scope: Node<'_>, src: &[u8], out: &mut Pa
     }
 }
 
-fn collect_identifiers(lang: Lang, node: Node<'_>, src: &[u8], in_import: bool, out: &mut Parsed) {
+fn collect_identifiers(lang: Lang, node: Node<'_>, src: &[u8], out: &mut Parsed) {
     if matches!(lang, Lang::TypeScript | Lang::Tsx) {
         let parameter = matches!(node.kind(), "required_parameter" | "optional_parameter");
         let binding = match node.kind() {
@@ -947,18 +849,9 @@ fn collect_identifiers(lang: Lang, node: Node<'_>, src: &[u8], in_import: bool, 
             }
         }
     }
-    let in_import = in_import
-        || matches!(
-            node.kind(),
-            "import_statement" | "import_from_statement" | "import_declaration" | "use_declaration"
-        );
     if node.kind().ends_with("identifier") && node.named_child_count() == 0 {
-        let name = text(node, src);
-        if in_import {
-            out.imports.insert(name.clone());
-        }
         out.identifiers.push(Ident {
-            name,
+            name: text(node, src),
             line: line(node.start_position().row),
             byte: node.start_byte(),
             role: role(lang, node, src),
@@ -967,7 +860,7 @@ fn collect_identifiers(lang: Lang, node: Node<'_>, src: &[u8], in_import: bool, 
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        collect_identifiers(lang, child, src, in_import, out);
+        collect_identifiers(lang, child, src, out);
     }
 }
 
@@ -1026,100 +919,38 @@ fn role(lang: Lang, node: Node<'_>, src: &[u8]) -> Role {
 }
 
 /// The module specifier of an import or export statement, without quotes.
-fn source(node: Node<'_>, src: &[u8]) -> Option<String> {
-    let s = node.child_by_field_name("source")?;
-    Some(text(s, src).trim_matches(['"', '\'', '`']).to_owned())
-}
-
-/// TypeScript imports with their modules, and `export … from` re-exports.
-fn collect_module_links(root: Node<'_>, src: &[u8], out: &mut Parsed) {
+/// TypeScript and JavaScript imports whose local names can qualify a reference.
+fn collect_namespace_imports(root: Node<'_>, src: &[u8], out: &mut Parsed) {
     let mut cursor = root.walk();
-    let statements: Vec<_> = root.named_children(&mut cursor).collect();
-    for stmt in statements {
-        let Some(module) = source(stmt, src) else {
+    for stmt in root.named_children(&mut cursor) {
+        if stmt.kind() != "import_statement" || stmt.child_by_field_name("source").is_none() {
             continue;
-        };
-        let mut c = stmt.walk();
-        let children: Vec<_> = stmt.named_children(&mut c).collect();
-        match stmt.kind() {
-            "import_statement" => {
-                for clause in children.iter().filter(|n| n.kind() == "import_clause") {
-                    let mut cc = clause.walk();
-                    for part in clause.named_children(&mut cc) {
-                        collect_import_part(part, src, &module, out);
-                    }
-                }
+        }
+        let mut children = stmt.walk();
+        for clause in stmt
+            .named_children(&mut children)
+            .filter(|n| n.kind() == "import_clause")
+        {
+            let mut parts = clause.walk();
+            for part in clause.named_children(&mut parts) {
+                collect_import_part(part, src, out);
             }
-            "export_statement" => {
-                let mut listed = false;
-                for part in &children {
-                    match part.kind() {
-                        "export_clause" => {
-                            listed = true;
-                            let mut sc = part.walk();
-                            for spec in part
-                                .named_children(&mut sc)
-                                .filter(|n| n.kind() == "export_specifier")
-                            {
-                                let Some(name) = spec.child_by_field_name("name") else {
-                                    continue;
-                                };
-                                let name = text(name, src);
-                                let exported = spec
-                                    .child_by_field_name("alias")
-                                    .map_or_else(|| name.clone(), |a| text(a, src));
-                                out.reexports.push(ReExport {
-                                    exported: Some(exported),
-                                    name: Some(name),
-                                    module: module.clone(),
-                                });
-                            }
-                        }
-                        "namespace_export" => {
-                            listed = true;
-                            let mut nc = part.walk();
-                            let alias = part.named_children(&mut nc).next().map(|n| text(n, src));
-                            out.reexports.push(ReExport {
-                                exported: alias,
-                                name: None,
-                                module: module.clone(),
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-                if !listed {
-                    out.reexports.push(ReExport {
-                        exported: None,
-                        name: None,
-                        module,
-                    });
-                }
-            }
-            _ => {}
         }
     }
 }
 
-fn collect_import_part(part: Node<'_>, src: &[u8], module: &str, out: &mut Parsed) {
-    let mut add = |local: String, name: Option<String>| {
-        out.import_from.insert(
-            local,
-            Import {
-                module: module.to_owned(),
-                name,
-            },
-        );
-    };
+fn collect_import_part(part: Node<'_>, src: &[u8], out: &mut Parsed) {
     match part.kind() {
-        "identifier" => add(text(part, src), Some("default".to_owned())),
+        "identifier" => {
+            out.namespaces.remove(&text(part, src));
+        }
         "namespace_import" => {
             let mut c = part.walk();
             if let Some(local) = part
                 .named_children(&mut c)
                 .find(|n| n.kind() == "identifier")
             {
-                add(text(local, src), None);
+                out.namespaces.insert(text(local, src));
             }
         }
         "named_imports" => {
@@ -1135,7 +966,7 @@ fn collect_import_part(part: Node<'_>, src: &[u8], module: &str, out: &mut Parse
                 let local = spec
                     .child_by_field_name("alias")
                     .map_or_else(|| name.clone(), |a| text(a, src));
-                add(local, Some(name));
+                out.namespaces.remove(&local);
             }
         }
         _ => {}
@@ -1264,7 +1095,6 @@ mod tests {
             Some("C.m"),
             "innermost wins"
         );
-        assert!(parsed.imports.contains("a"));
     }
 
     #[test]
@@ -1278,60 +1108,6 @@ mod tests {
             vec![("S", 3, 3, true), ("S", 5, 7, false), ("S::go", 6, 6, true)]
         );
         assert!(parsed.in_tests(11));
-        assert!(parsed.imports.contains("fmt"));
-    }
-
-    #[test]
-    fn rust_qualified_refs_use_imported_or_local_module_paths() {
-        let src = r#"
-use crate::render;
-use external::b;
-impl Worker {
-    fn call(&self, obj: Worker) {
-        render::run();
-        let _: render::Config;
-        a::b::nested();
-        crate::other::direct();
-        self::other::local();
-        super::other::parent();
-        obj.method();
-        self.field;
-        unknown::missing();
-        run::leaked();
-    }
-}
-"#;
-        let parsed = parse("lib.rs", src).expect("parses").expect("rust");
-        for name in ["run", "Config", "nested", "direct", "local", "parent"] {
-            assert!(parsed.imports.contains(name), "{name} is qualified");
-        }
-        for name in ["method", "field", "missing", "leaked"] {
-            assert!(!parsed.imports.contains(name), "{name} is not imported");
-        }
-    }
-
-    #[test]
-    fn python_qualified_refs_use_imported_modules() {
-        let src = r#"
-import mod
-from pkg import other
-import package as alias
-
-def call(self, obj):
-    mod.run()
-    other.load()
-    alias.save()
-    self.method()
-    obj.field
-    run.leaked()
-"#;
-        let parsed = parse("app.py", src).expect("parses").expect("python");
-        for name in ["run", "load", "save"] {
-            assert!(parsed.imports.contains(name), "{name} is qualified");
-        }
-        for name in ["method", "field", "leaked"] {
-            assert!(!parsed.imports.contains(name), "{name} is not imported");
-        }
     }
 
     #[test]
@@ -1352,57 +1128,24 @@ function call(obj: Local) {
             let parsed = parse(path, src)
                 .expect("parses")
                 .expect("typescript or tsx");
-            for name in ["run", "Config"] {
-                assert!(parsed.imports.contains(name), "{path}: {name} is qualified");
-            }
-            for name in ["method", "field", "leaked", "Missing"] {
-                assert!(
-                    !parsed.imports.contains(name),
-                    "{path}: {name} is not imported"
-                );
+            assert_eq!(
+                parsed.namespaces,
+                HashSet::from(["ns".to_owned()]),
+                "{path}"
+            );
+
+            for replacement in [
+                "import { ns } from './y';",
+                "import { other as ns } from './y';",
+                "import ns from './y';",
+            ] {
+                let src = format!("{src}\n{replacement}");
+                let parsed = parse(path, &src)
+                    .expect("parses")
+                    .expect("typescript or tsx");
+                assert!(parsed.namespaces.is_empty(), "{path}: {replacement}");
             }
         }
-    }
-
-    #[test]
-    fn typescript_imports_keep_their_module() {
-        let src = r#"
-import def, { a, b as c } from './x.js'
-import * as ns from '@scope/pkg/sub'
-import type { T } from "../types"
-export { d, e as f } from './y'
-export * from './z'
-export * as all from './w'
-"#;
-        let parsed = parse("src/app.ts", src)
-            .expect("parses")
-            .expect("typescript");
-        let got = |local: &str| {
-            parsed
-                .import_from
-                .get(local)
-                .map(|i| (i.module.as_str(), i.name.as_deref()))
-        };
-        assert_eq!(got("def"), Some(("./x.js", Some("default"))));
-        assert_eq!(got("a"), Some(("./x.js", Some("a"))));
-        assert_eq!(got("c"), Some(("./x.js", Some("b"))));
-        assert_eq!(got("b"), None, "the local name is the alias");
-        assert_eq!(got("ns"), Some(("@scope/pkg/sub", None)));
-        assert_eq!(got("T"), Some(("../types", Some("T"))));
-        let re: Vec<_> = parsed
-            .reexports
-            .iter()
-            .map(|r| (r.exported.as_deref(), r.name.as_deref(), r.module.as_str()))
-            .collect();
-        assert_eq!(
-            re,
-            vec![
-                (Some("d"), Some("d"), "./y"),
-                (Some("f"), Some("e"), "./y"),
-                (None, None, "./z"),
-                (Some("all"), None, "./w"),
-            ]
-        );
     }
 
     #[test]
@@ -1575,14 +1318,6 @@ export * as all from './w'
                 ("_helper", 18, 20, false),
             ]
         );
-        let kinds: Vec<_> = parsed
-            .symbols
-            .iter()
-            .map(|s| (s.ident.as_str(), s.kind))
-            .collect();
-        assert!(kinds.contains(&("size", "method")));
-        assert!(kinds.contains(&("run", "function")));
-        assert!(parsed.imports.contains("path"));
         assert!(parsed.is_comment_line(9, "    \"\"\"Stores rows.\"\"\""));
         assert!(!parsed.is_comment_line(3, "LIMIT = 3"));
         assert!(parsed.tests.is_empty(), "not a pytest file");
@@ -1618,15 +1353,18 @@ export * as all from './w'
         );
         for name in ["Errorf", "Conn"] {
             assert!(
-                parsed.imports.contains(name),
-                "{name} is used through a package"
+                parsed
+                    .identifiers
+                    .iter()
+                    .any(|i| i.name == name && i.role == Role::Package)
             );
         }
-        assert!(!parsed.imports.contains("conn"), "a field is not an import");
-        assert!(parsed.tests.is_empty(), "not a _test.go file");
-        assert!(same_go_package("store/repo.go", "store/cache.go"));
-        assert!(!same_go_package("store/repo.go", "api/repo.go"));
-        assert!(!same_go_package("store/repo.py", "store/cache.py"));
+        assert!(
+            !parsed
+                .identifiers
+                .iter()
+                .any(|i| i.name == "conn" && i.role == Role::Package)
+        );
     }
 
     #[test]

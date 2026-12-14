@@ -85,9 +85,6 @@ pub fn run(
     let text = std::fs::read_to_string(md).with_context(|| format!("reading {}", md.display()))?;
     let name = md.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let head = name.split('.').next().filter(|s| is_sha(s));
-    let flows: Option<Value> =
-        head.and_then(|s| read_json(&md.with_file_name(format!("{s}.flow.json"))).ok());
-    let (text, mut errs) = expand_flows(&text, flows.as_ref());
     // `<head>.review.md`, `<head>.md`: references point at head; Before ones at the map's base.
     let map: Option<Value> =
         head.and_then(|s| read_json(&md.with_file_name(format!("{s}.json"))).ok());
@@ -131,7 +128,7 @@ pub fn run(
         &mut |at, span| citations.push((at.to_owned(), span.to_owned())),
     );
     let mut flow_errs = Vec::new();
-    errs.extend(walk_flows(&text, &mut |in_before, spec| {
+    let mut errs = walk_flows(&text, &mut |in_before, spec| {
         if let Some(known) = &known {
             let boxes = spec["nodes"]
                 .as_object()
@@ -177,7 +174,7 @@ pub fn run(
                 }
             }
         }
-    }));
+    });
     errs.extend(flow_errs);
     errs.extend(page_errs);
     if !errs.is_empty() {
@@ -549,7 +546,7 @@ impl Fences {
     }
 }
 
-/// What a reader would trip over on the page: slots left to fill, `path:line` references that
+/// What a reader would trip over on the page: `path:line` references that
 /// point at no line (at `base` under "### Before", else at `head`), node ids the map does not
 /// have, and open questions that cite neither code nor a criterion. `lines_at(sha, path)` gives
 /// a file's line count, or `None` when the file is not there.
@@ -574,15 +571,6 @@ pub fn check_page(
             in_before = false;
         } else if let Some(h) = line.strip_prefix("### ") {
             in_before = h.trim_start().to_lowercase().starts_with("before");
-        }
-        if let Some(j) = line.find(crate::render::SLOT) {
-            let hint = line[j + crate::render::SLOT.len()..]
-                .split("-->")
-                .next()
-                .unwrap_or_default()
-                .trim();
-            errs.push(format!("{at}: slot left to fill: {hint}"));
-            continue;
         }
         let (code, prose) = spans(line);
         let sha = if in_before { base } else { head };
@@ -632,54 +620,6 @@ fn list_item(line: &str) -> Option<&str> {
     (digits > 0)
         .then(|| rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")))
         .flatten()
-}
-
-/// Replaces each ```` ```flow ```` block that holds only `@before` or `@after` with that
-/// diagram from the `overview-me flow` file, and lists the blocks it could not fill.
-pub fn expand_flows(md: &str, flows: Option<&Value>) -> (String, Vec<String>) {
-    let mut out = String::with_capacity(md.len());
-    let mut errs = Vec::new();
-    let lines: Vec<&str> = md.lines().collect();
-    let mut fences = Fences::default();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        let outside = fences.0.is_none();
-        fences.fenced(line);
-        let directive = lines
-            .get(i + 1)
-            .map(|l| l.trim())
-            .filter(|l| matches!(*l, "@before" | "@after"));
-        if outside
-            && line.trim_end() == "```flow"
-            && let Some(which) = directive
-            && lines.get(i + 2).is_some_and(|l| l.trim_end() == "```")
-        {
-            let side = &which[1..];
-            match flows.map(|f| f.get(side)) {
-                None => errs.push(format!(
-                    "line {}: {which} needs the flow file: run `overview-me flow <map>` first",
-                    i + 1
-                )),
-                Some(None | Some(Value::Null)) => errs.push(format!(
-                    "line {}: the flow file has no {side} diagram (the flow is new)",
-                    i + 1
-                )),
-                Some(Some(spec)) => {
-                    out.push_str("```flow\n");
-                    out.push_str(&spec.to_string());
-                    out.push_str("\n```\n");
-                    fences = Fences::default();
-                    i += 3;
-                    continue;
-                }
-            }
-        }
-        out.push_str(line);
-        out.push('\n');
-        i += 1;
-    }
-    (out, errs)
 }
 
 /// Problems in the ```` ```flow ```` blocks of `md` (empty when all are valid).
@@ -1187,26 +1127,8 @@ mod tests {
     }
 
     #[test]
-    fn expands_flow_directives() {
-        let flows =
-            serde_json::json!({"before": null, "after": {"nodes": {}, "tiers": [], "edges": []}});
-        let (out, errs) = expand_flows("a\n```flow\n@after\n```\nb\n", Some(&flows));
-        assert!(errs.is_empty(), "{errs:?}");
-        assert_eq!(
-            out,
-            "a\n```flow\n{\"edges\":[],\"nodes\":{},\"tiers\":[]}\n```\nb\n"
-        );
-        let (_, errs) = expand_flows("```flow\n@before\n```\n", Some(&flows));
-        assert!(errs[0].contains("no before diagram"), "{errs:?}");
-        let (_, errs) = expand_flows("```flow\n@after\n```\n", None);
-        assert!(errs[0].contains("run `overview-me flow"), "{errs:?}");
-        let example = "~~~~md\n```flow\n@after\n```\n~~~~\n";
-        assert_eq!(expand_flows(example, None), (example.to_owned(), vec![]));
-    }
-
-    #[test]
     fn page_checks() {
-        let md = "# T\n\n## Flow\n### Before: x\n1. old `src/a.ts:9` (base)\n### After: y\n1. new `src/a.ts:9` (N1) and N7\n```flow\n{\"x\": \"N9 `src/zz.ts:1`\"}\n```\n## Open questions\n- REF-1 has no test.\n- does it scale?\n- `src/gone.ts:3` and `src/a.ts:0`\n- None.\n<!-- fill: feature name -->\n- Is `ready` set?\n- Is REF-9 done?\n1. Is this ready?\n2. ``src/a.ts:6`` and `src/a.ts:3-2`\n````md\n```\nexample\n````\n<!-- fill: after a fence -->\n+ Does this retry?\n  - a detail under it\n";
+        let md = "# T\n\n## Flow\n### Before: x\n1. old `src/a.ts:9` (base)\n### After: y\n1. new `src/a.ts:9` (N1) and N7\n```flow\n{\"x\": \"N9 `src/zz.ts:1`\"}\n```\n## Open questions\n- REF-1 has no test.\n- does it scale?\n- `src/gone.ts:3` and `src/a.ts:0`\n- None.\n- Is `ready` set?\n- Is REF-9 done?\n1. Is this ready?\n2. ``src/a.ts:6`` and `src/a.ts:3-2`\n````md\n```\nexample\n````\n+ Does this retry?\n  - a detail under it\n";
         let ids = Known {
             nodes: ["N1".to_owned()].into(),
             criteria: ["REF-1".to_owned()].into(),
@@ -1232,14 +1154,12 @@ mod tests {
                 "line 13: an open question must cite `path:line`, a file, a node or a criterion: does it scale?",
                 "line 14: `src/gone.ts:3`: no such file at head",
                 "line 14: `src/a.ts:0`: the file has 5 lines at head",
-                "line 16: slot left to fill: feature name",
-                "line 17: an open question must cite `path:line`, a file, a node or a criterion: Is `ready` set?",
-                "line 18: an open question must cite `path:line`, a file, a node or a criterion: Is REF-9 done?",
-                "line 19: an open question must cite `path:line`, a file, a node or a criterion: Is this ready?",
-                "line 20: `src/a.ts:6`: the file has 5 lines at head",
-                "line 20: `src/a.ts:3-2`: the range is reversed",
-                "line 25: slot left to fill: after a fence",
-                "line 26: an open question must cite `path:line`, a file, a node or a criterion: Does this retry?",
+                "line 16: an open question must cite `path:line`, a file, a node or a criterion: Is `ready` set?",
+                "line 17: an open question must cite `path:line`, a file, a node or a criterion: Is REF-9 done?",
+                "line 18: an open question must cite `path:line`, a file, a node or a criterion: Is this ready?",
+                "line 19: `src/a.ts:6`: the file has 5 lines at head",
+                "line 19: `src/a.ts:3-2`: the range is reversed",
+                "line 24: an open question must cite `path:line`, a file, a node or a criterion: Does this retry?",
             ]
         );
         assert_eq!(cited("http://x.io:80"), None);

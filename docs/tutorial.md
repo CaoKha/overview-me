@@ -12,7 +12,7 @@ In Claude Code, on the branch you want to understand, name the skill ("use pr-ov
 
 The same command maps uncommitted work. Use `/overview-me:codebase-overview` for a map of the whole repo, or `/overview-me:feature-overview` to trace one feature. In pi, the commands are `/skill:pr-overview`, `/skill:codebase-overview` and `/skill:feature-overview`.
 
-Claude runs the overview-me CLI, which reads git and the code and writes the page skeleton. Claude then fills in the parts that need judgment. In Claude Code the page opens as a private Claude artifact; in pi and other agents it opens as an HTML file in your browser.
+Claude reads the diff and the code, then writes the change map, the flow diagrams, and the rest of the overview. The overview-me CLI checks the map and citations against git and renders the page. In Claude Code the page opens as a private Claude artifact; in pi and other agents it opens as an HTML file in your browser.
 
 ## 2. Find your way
 
@@ -24,7 +24,7 @@ On a wide screen, **On this page** on the left lists every section and marks the
 
 ## 3. Read the flow
 
-The Flow section draws how the code ran before the change and how it runs now, side by side on a wide screen. Each box is a piece of code, in a lane. Draft lanes come from the folders of the change; the Label step renames them to what that part of the system is, such as `billing`, and may regroup them. Its `N1`-style chip is the stop's id, used everywhere on the page.
+The Flow section draws how the code ran before the change and how it runs now, side by side on a wide screen. Each box is a piece of code, in a lane. Each lane is named for a part of the system, such as `billing`. A changed box shows a chip such as `N1`, the stop's id throughout the page.
 
 - A box with a solid border is changed by the branch, a green one is new, a red dashed one is removed, and a grey dashed one is unchanged code the change calls or is called by.
 - Hover a box (or tab to it) to trace its links: its arrows and the boxes at their other end light up, and the rest fades.

@@ -183,20 +183,6 @@ impl Git {
         Ok(String::from_utf8_lossy(&self.run_bytes(args)?).into_owned())
     }
 
-    /// Runs a git command whose exit code 1 means "nothing found" (like `grep`): returns empty
-    /// output then.
-    ///
-    /// # Errors
-    /// When git cannot start or exits with a code other than 0 or 1.
-    pub fn run_or_empty(&self, args: &[&str]) -> Result<String> {
-        let out = self.command(args).output().context("running git")?;
-        match out.status.code() {
-            Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
-            Some(1) => Ok(String::new()),
-            _ => Err(failed(args, &out)),
-        }
-    }
-
     /// Full sha of a revision.
     ///
     /// # Errors
