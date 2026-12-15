@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.40.0](https://github.com/CaoKha/overview-me/compare/v0.39.0...v0.40.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* `snapshot` prints `head <sha>` and `files <n>` and exits 1 when the tree is clean. PR overview markdown must not contain Claims and proof, Read order or Watch out.
+* the `extract`, `node`, `flow` and `render` commands are removed. Maps with `grouped`, `grouping` or edge `weight` no longer validate, and `@before`/`@after` flow directives are gone: flow blocks are inline JSON. Store cleanup moved from `extract` to `validate`.
+
+### Features
+
+* check map edges, flag indirect tests, list unmapped files, save store files ([#168](https://github.com/CaoKha/overview-me/issues/168)) ([87e254b](https://github.com/CaoKha/overview-me/commit/87e254bba4b6061d4eecd3e1c148fc1481a0609a))
+* explorer block: pick the branch conditions, see the path in the flow ([#171](https://github.com/CaoKha/overview-me/issues/171)) ([c9043c1](https://github.com/CaoKha/overview-me/commit/c9043c1c62b21434ba6b3698d22435af1656b7af))
+* run repeatable skill steps in the CLI; the page renders map sections ([#167](https://github.com/CaoKha/overview-me/issues/167)) ([7751083](https://github.com/CaoKha/overview-me/commit/77510831d9ee3bfcc4a31b4a093f4e3ca930960b))
+* the model writes the change map and flows; the CLI checks and renders ([#165](https://github.com/CaoKha/overview-me/issues/165)) ([a1eb76c](https://github.com/CaoKha/overview-me/commit/a1eb76c335dbec181d840776f76ddda2b3df7732))
+
+
+### Bug Fixes
+
+* refuse references to blank lines; render the page where Claude Code can read it ([#169](https://github.com/CaoKha/overview-me/issues/169)) ([3c915c8](https://github.com/CaoKha/overview-me/commit/3c915c88353ecc75bab166019cd86377f68bde21))
+
 ## [0.39.0](https://github.com/CaoKha/overview-me/compare/v0.38.3...v0.39.0) (2026-12-09)
 
 
