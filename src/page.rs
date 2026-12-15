@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -158,14 +159,13 @@ pub fn run(
     let cited_at = head
         .or_else(|| header_sha(&text).filter(|s| is_sha(s)))
         .map(str::to_owned);
-    let cache: RefCell<HashMap<(String, String), Option<String>>> = RefCell::default();
-    let lines_at = |at: &str, path: &str| {
+    let cache = RefCell::new(HashMap::new());
+    let file_at = |at: &str, path: &str| {
         cache
             .borrow_mut()
             .entry((at.to_owned(), path.to_owned()))
-            .or_insert_with(|| git.show(at, path))
-            .as_ref()
-            .map(|t| t.lines().count())
+            .or_insert_with(|| git.show(at, path).map(Rc::<str>::from))
+            .clone()
     };
     let mut citations = Vec::new();
     let mut page_errs = check_page(
@@ -173,7 +173,7 @@ pub fn run(
         known.as_ref(),
         cited_at.as_deref(),
         base.as_deref(),
-        &lines_at,
+        &file_at,
         &mut |at, span| citations.push((at.to_owned(), span.to_owned())),
     );
     let sections = if let Some((map, at)) = pr_map.as_ref().zip(head) {
@@ -187,7 +187,7 @@ pub fn run(
             &is_test_file,
             &mut |file, line| {
                 let span = format!("{file}:{line}");
-                match citation_problem(&span, at, &lines_at) {
+                match citation_problem(&span, at, &file_at) {
                     Some(problem) => page_errs.push(format!("map citation {problem}")),
                     None => citations.push((at.to_owned(), span.clone())),
                 }
@@ -250,15 +250,23 @@ pub fn run(
                 .into_iter()
                 .flatten()
                 .flat_map(|e| e.get(4).and_then(Value::as_array).into_iter().flatten());
-            for span in boxes.chain(arrows).filter_map(Value::as_str) {
+            // A box lists its node's sites, which may sit on a blank or brace line; an arrow's
+            // references name code.
+            let spans = boxes
+                .map(|s| (s, false))
+                .chain(arrows.map(|s| (s, true)))
+                .filter_map(|(s, names)| Some((s.as_str()?, names)));
+            for (span, names) in spans {
                 if path_lines(span).is_some() {
-                    match citation_problem(span, at, &lines_at) {
+                    let problem = citation_problem(span, at, &file_at)
+                        .or_else(|| names.then(|| nameless_line(span, at, &file_at)).flatten());
+                    match problem {
                         Some(problem) => flow_errs.push(format!("flow box {problem}")),
                         None => citations.push((at.to_owned(), span.to_owned())),
                     }
                 } else if !span.ends_with('/') {
-                    match lines_at(at, span) {
-                        Some(0) => {}
+                    match file_at(at, span) {
+                        Some(text) if text.is_empty() => {}
                         // A box's file without lines previews from its top; a short file is embedded whole.
                         Some(_) => citations.push((at.to_owned(), format!("{span}:1"))),
                         None => flow_errs
@@ -774,18 +782,51 @@ fn short(sha: &str) -> &str {
 fn citation_problem(
     span: &str,
     sha: &str,
-    lines_at: &dyn Fn(&str, &str) -> Option<usize>,
+    file_at: &dyn Fn(&str, &str) -> Option<Rc<str>>,
 ) -> Option<String> {
     let (path, from, last) = path_lines(span)?;
     let short = short(sha);
-    match lines_at(sha, path) {
-        None => Some(format!("`{span}`: no such file at {short}")),
-        Some(_) if from > last => Some(format!("`{span}`: the range is reversed")),
-        Some(n) if last > n || from == 0 => {
-            Some(format!("`{span}`: the file has {n} lines at {short}"))
-        }
-        Some(_) => None,
+    let Some(text) = file_at(sha, path) else {
+        return Some(format!("`{span}`: no such file at {short}"));
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let n = lines.len();
+    if from > last {
+        return Some(format!("`{span}`: the range is reversed"));
     }
+    if last > n || from == 0 {
+        return Some(format!("`{span}`: the file has {n} lines at {short}"));
+    }
+    None
+}
+
+/// A single-line reference cites a name, so a blank line or a lone `])` is off by one.
+/// Call it on a span that [`citation_problem`] accepts.
+fn nameless_line(
+    span: &str,
+    sha: &str,
+    file_at: &dyn Fn(&str, &str) -> Option<Rc<str>>,
+) -> Option<String> {
+    let (path, from, last) = path_lines(span)?;
+    let text = file_at(sha, path)?;
+    let lines: Vec<&str> = text.lines().collect();
+    let named = |i: usize| lines[i - 1].chars().any(char::is_alphanumeric);
+    if from != last || named(from) {
+        return None;
+    }
+    let n = lines.len();
+    let nearest = (1..n)
+        .flat_map(|d| [Some(from + d), from.checked_sub(d)])
+        .flatten()
+        .find(|&i| (1..=n).contains(&i) && named(i));
+    let problem = format!(
+        "`{span}`: line {from} is blank or only punctuation at {}",
+        short(sha)
+    );
+    Some(match nearest {
+        Some(i) => format!("{problem}; did you mean `{path}:{i}`?"),
+        None => problem,
+    })
 }
 
 /// Code fences as CommonMark opens and closes them.
@@ -813,16 +854,17 @@ impl Fences {
 }
 
 /// What a reader would trip over on the page: `path:line` references that
-/// point at no line (at `base` under "### Before", else at `head`), node ids the map does not
-/// have, and open questions that cite neither code nor a criterion. `lines_at(sha, path)` gives
-/// a file's line count, or `None` when the file is not there.
+/// point at no line or at a single line that is blank or only punctuation (at `base` under
+/// "### Before", else at `head`), node ids the map does not
+/// have, and open questions that cite neither code nor a criterion. `file_at(sha, path)` gives
+/// a file's text, or `None` when the file is not there.
 /// Calls `on_cited(sha, span)` for each reference that resolves to a line.
 pub fn check_page(
     md: &str,
     known: Option<&Known>,
     head: Option<&str>,
     base: Option<&str>,
-    lines_at: &dyn Fn(&str, &str) -> Option<usize>,
+    file_at: &dyn Fn(&str, &str) -> Option<Rc<str>>,
     on_cited: &mut dyn FnMut(&str, &str),
 ) -> Vec<String> {
     let mut errs = Vec::new();
@@ -842,7 +884,9 @@ pub fn check_page(
         let sha = if in_before { base } else { head };
         if let Some(sha) = sha {
             for span in code.iter().filter(|s| cited(s).is_some()) {
-                match citation_problem(span, sha, lines_at) {
+                match citation_problem(span, sha, file_at)
+                    .or_else(|| nameless_line(span, sha, file_at))
+                {
                     Some(problem) => errs.push(format!("{at}: {problem}")),
                     None => on_cited(sha, span),
                 }
@@ -860,7 +904,7 @@ pub fn check_page(
         {
             let cites_code = code
                 .iter()
-                .any(|s| cited(s).is_some() || sha.is_some_and(|sha| lines_at(sha, s).is_some()));
+                .any(|s| cited(s).is_some() || sha.is_some_and(|sha| file_at(sha, s).is_some()));
             let cites_id = prose
                 .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
                 .any(|w| {
@@ -1560,15 +1604,46 @@ mod tests {
     }
 
     #[test]
+    fn a_line_citation_must_point_at_code() {
+        let repo = crate::testutil::TempRepo::new("blank-line");
+        repo.write("a.rs", "fn a() {}\n\nfn b() {\n}\n");
+        let head = repo.commit("head");
+        let md = repo.path().join(format!("{head}.review.md"));
+        std::fs::write(
+            &md,
+            "# T\n\n1. `a.rs:2` and `a.rs:4`; `a.rs:3` and `a.rs:2-3` are fine\n\n```flow\n{\"nodes\":{\"a\":{\"label\":\"A\",\"paths\":[\"a.rs:4\"]},\"b\":{\"label\":\"B\",\"paths\":[\"a.rs:3\"]}},\"tiers\":[[{\"name\":\"code\",\"ids\":[\"a\",\"b\"]}]],\"edges\":[[\"b\",\"a\",\"calls\",null,[\"a.rs:4\"]]]}\n```\n",
+        )
+        .expect("write overview");
+        let err = render_page(&Git::new(repo.path()), &md, true)
+            .expect_err("a reference to a blank line or a lone brace is refused, a box site is not")
+            .to_string();
+        let short = &head[..10];
+        assert_eq!(
+            err.lines().skip(1).collect::<Vec<_>>(),
+            [
+                format!(
+                    "  flow box `a.rs:4`: line 4 is blank or only punctuation at {short}; did you mean `a.rs:3`?"
+                ),
+                format!(
+                    "  line 3: `a.rs:2`: line 2 is blank or only punctuation at {short}; did you mean `a.rs:3`?"
+                ),
+                format!(
+                    "  line 3: `a.rs:4`: line 4 is blank or only punctuation at {short}; did you mean `a.rs:3`?"
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn page_checks() {
         let md = "# T\n\n## Flow\n### Before: x\n1. old `src/a.ts:9` (base)\n### After: y\n1. new `src/a.ts:9` (N1) and N7\n```flow\n{\"x\": \"N9 `src/zz.ts:1`\"}\n```\n## Open questions\n- REF-1 has no test.\n- does it scale?\n- `src/gone.ts:3` and `src/a.ts:0`\n- None.\n- Is `ready` set?\n- Is REF-9 done?\n1. Is this ready?\n2. ``src/a.ts:6`` and `src/a.ts:3-2`\n````md\n```\nexample\n````\n+ Does this retry?\n  - a detail under it\n";
         let ids = Known {
             nodes: ["N1".to_owned()].into(),
             criteria: ["REF-1".to_owned()].into(),
         };
-        let lines_at = |sha: &str, path: &str| match (sha, path) {
-            ("base", "src/a.ts") => Some(10),
-            ("head", "src/a.ts") => Some(5),
+        let file_at = |sha: &str, path: &str| match (sha, path) {
+            ("base", "src/a.ts") => Some(Rc::from("x\n".repeat(10))),
+            ("head", "src/a.ts") => Some(Rc::from("x\n".repeat(5))),
             _ => None,
         };
         let errs = check_page(
@@ -1576,7 +1651,7 @@ mod tests {
             Some(&ids),
             Some("head"),
             Some("base"),
-            &lines_at,
+            &file_at,
             &mut |_, _| {},
         );
         assert_eq!(

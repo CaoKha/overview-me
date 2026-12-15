@@ -14,7 +14,7 @@ You read the code and write the map and page text. The CLI checks your work agai
 ## The two files
 
 - **Change map** `<store>/<head>.json`, where `<store>` is `$(dirname "$(overview-me path --head <head>)")`. JSON per `<root>/schema/change-map.schema.json`; field rules in `<root>/references/change-map.md`. Every changed line, deleted file and move belongs to exactly one **stop** (node). `overview-me validate <map>` checks it against git and prints what is missing or wrong; it also prints the values of computed fields such as `touchedByTest`. Iterate until it prints `ok`.
-- **Page** `<store>/<head>.review.md`, in the format below. `overview-me page <md>` renders it and rejects a `path:line` that points at no line (at `<base>` under `### Before`, else at `<head>`), a node id the map lacks, an invalid `flow` block, or an open question that cites nothing.
+- **Page** `<store>/<head>.review.md`, in the format below. `overview-me page <md>` renders it and rejects a `path:line` that points at no line or, outside flow box paths, at a single blank or punctuation-only line (at `<base>` under `### Before`, else at `<head>`), a node id the map lacks, an invalid `flow` block, or an open question that cites nothing.
 
 ## Steps
 
