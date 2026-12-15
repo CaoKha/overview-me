@@ -75,6 +75,12 @@ What the system does, for whom, and its shape (monorepo of X apps, a CLI, a serv
 <modules and how they call each other, see rules>
 ```
 
+## Path explorer
+Optional: see rules.
+```explorer
+{ … inputs and one path per combination … }
+```
+
 ## Entry points
 - <kind: route, command, job, UI root> `<name>` → `<path:line>` (<module>)
 
@@ -111,6 +117,7 @@ What the system does, for whom, and its shape (monorepo of X apps, a CLI, a serv
 - Every claim about code cites a repo-relative `path:line` at `$SHA`, so a reader can find it in their editor or on the forge. Lines may drift on other branches; that is fine.
 - Only state what the code or docs show. Put guesses under Gaps.
 - **Architecture diagram**: one `flow` block, written as `<root>/references/flow-blocks.md` says, with the limits for a codebase overview. One box per module, labelled with its name from the Modules table; group small modules to stay under the limits.
+- When requests take different routes through the modules depending on a condition a newcomer would ask about (client, transport, auth), add a Path explorer over the architecture diagram as `<root>/references/explorer-blocks.md` says.
 - Name modules the same way everywhere: the Modules table is the vocabulary that PR overviews reuse.
 - Aim for under about 250 lines. A reader should get the shape in ten minutes. Depth belongs in the code; the overview says where to look.
 - Do not write the overview into the repo, and do not edit `rules.json`. If the folder grouping obscures a module's role, say which and why under Gaps. Do not suggest a `--rules` file: no skill passes one.

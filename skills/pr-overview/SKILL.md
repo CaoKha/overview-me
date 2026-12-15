@@ -21,7 +21,7 @@ You read the code and write the map and page text. The CLI checks your work agai
 1. **Find the change.** `overview-me base [<pr>]` prints `base`, `head`, `mode`, `pr`. Pass a PR only when the user names one; use the base and head the user gives if they give them. `local`/`stale`: see `cli.md`.
 2. **Understand it.** Read the PR description (`gh pr view <pr> --json title,body`), `<store>/codebase.md` if it exists (reuse its module names), the diff, and enough surrounding code to know how the feature is reached and what it calls.
 3. **Write the map.** Use one stop per reason to change. Aim for 8–15 stops on a ~20-file PR, fewer on small ones, and module-level stops on huge ones. Edges only for a call or import you saw, with `at` citing it. Run `validate` until `ok`.
-4. **Write the page,** including both flow diagrams, as `<root>/references/flow-blocks.md` says for a PR overview. Leave Claims and proof, Read order and Watch out to the CLI. Every Before box must exist at `<base>`; every After box at `<head>`; every arrow is a call, import, event or request you read, with `at`. For each After box with a node that has sites and a box kind other than `removed`, at least one path must overlap a site of that node. If the flow is new, write `### Before: none` and one line instead of a Before diagram.
+4. **Write the page,** including both flow diagrams, as `<root>/references/flow-blocks.md` says for a PR overview. Leave Claims and proof, Read order and Watch out to the CLI. Every Before box must exist at `<base>`; every After box at `<head>`; every arrow is a call, import, event or request you read, with `at`. For each After box with a node that has sites and a box kind other than `removed`, at least one path must overlap a site of that node. If the flow is new, write `### Before: none` and one line instead of a Before diagram. When the change branches on conditions a reviewer would ask about, add a Path explorer as `<root>/references/explorer-blocks.md` says, with a `side` input.
 5. **Prove it.** Before rendering, re-open the code behind each arrow and each Watch out item. Drop what you cannot confirm or move it to Open questions.
 6. **Render** with `overview-me page <md>` and fix what it reports. Then show it as `<root>/references/show-page.md` says.
 7. **Hand off:** the link (or HTML path), map and page paths, stop count, the summary paragraph, Watch out items and gaps.
@@ -79,6 +79,12 @@ Modules touched as `module (lane)` and the main flow it joins; or "No codebase o
 { … boxes at head … }
 ```
 1. <what this step does> `path:line` (N1)
+
+## Path explorer
+Optional: see step 4.
+```explorer
+{ … inputs and one path per combination … }
+```
 
 ## Data and state
 | Thing | Kind | Written by | Read by |

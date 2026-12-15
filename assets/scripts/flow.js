@@ -4,7 +4,8 @@
 const NS = 'http://www.w3.org/2000/svg';
 let uid = 0;
 const nodeKind = (n) => ['removed', 'added', 'existing'].find((k) => (n.kind || '').split(/\s+/).includes(k)) || 'changed';
-// One { before, spec, locate } per flow diagram; `before` when it sits in a Before panel.
+// One { before, side, spec, el, locate, trace } per flow diagram; `before` when it sits in a Before
+// panel, `side` is 'before' or 'after' inside a Before or After panel, else ''.
 const flows = [];
 // How well a box path holds path:from-to: 3 its lines, 2 its file, 1 its folder, 0 not at all.
 function pathScore(boxPath, path, from, to) {
@@ -449,9 +450,32 @@ function drawFlow(arch, spec, before) {
   if (window.ResizeObserver) new ResizeObserver(draw).observe(arch);
   else window.addEventListener('resize', draw);
 
+  // Explorer paths, per explorer: their boxes, and for each two consecutive steps the arrow between
+  // them (the one going back when there is none forward). An empty path clears that explorer's.
+  const traces = new Map();
+  function trace(owner, keys) {
+    if (keys.length) traces.set(owner, keys);
+    else traces.delete(owner);
+    const on = new Set();
+    const lit = new Set();
+    for (const path of traces.values()) {
+      path.forEach((k, i) => {
+        on.add(k);
+        if (i === 0) return;
+        const hop = (from, to) => edges.findIndex((e) => e[0] === from && e[1] === to);
+        const forward = hop(path[i - 1], k);
+        const arrow = forward >= 0 ? forward : hop(k, path[i - 1]);
+        if (arrow >= 0) lit.add(arrow);
+      });
+    }
+    for (const [k, b] of Object.entries(boxes)) b.classList.toggle('traced', on.has(k));
+    paths.forEach((p, i) => p.classList.toggle('traced', lit.has(i)));
+  }
+
   // Highlights the boxes that hold a previewed path:line (only the best match: lines, then file,
   // then folder) and returns them with a way to scroll to each; null clears the highlight.
-  return function locate(preview) {
+  return { locate, trace };
+  function locate(preview) {
     for (const b of Object.values(boxes)) b.classList.remove('located');
     if (!preview) return [];
     const { path, from, to } = preview;
@@ -474,7 +498,7 @@ function drawFlow(arch, spec, before) {
       };
       return { node: spec.nodes[k], reveal };
     });
-  };
+  }
 }
 
 for (const code of out.querySelectorAll('pre > code.language-flow')) {
@@ -496,7 +520,9 @@ for (const code of out.querySelectorAll('pre > code.language-flow')) {
   flow.append(scroll, legend(spec));
   pre.replaceWith(flow);
   // A raw HTML pre can itself mark Before. Its replacement only inherits the parent's side.
-  flows.push({ before, spec, locate: drawFlow(arch, spec, isBefore(arch)) });
+  const panel = flow.closest('.panel');
+  const side = panel?.classList.contains('before') ? 'before' : panel?.classList.contains('after') ? 'after' : '';
+  flows.push({ before, side, spec, el: flow, ...drawFlow(arch, spec, isBefore(arch)) });
 }
 
 // Node id chips in the text open their box's files, as a click on the box does: the box in the

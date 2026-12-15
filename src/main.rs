@@ -2,6 +2,7 @@
 //! Claude writes the map and flow diagrams. The CLI checks them against git and renders the page.
 
 mod base;
+mod explorer;
 mod facts;
 mod git;
 mod highlight;
