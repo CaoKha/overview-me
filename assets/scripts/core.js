@@ -15,7 +15,11 @@ const el = (tag, cls, text) => {
   return e;
 };
 const shortSha = (s) => s.replace(/\b([0-9a-f]{10})[0-9a-f]{30}\b/g, '$1…');
-const isBefore = (node) => !!node.closest('.panel.before');
+// The nearest Before or After panel, or explorer path on a side, decides links and previews.
+const isBefore = (node) => {
+  const side = node.closest('.panel, [data-side]');
+  return !!side && (side.classList.contains('before') || side.dataset.side === 'before');
+};
 // Reader preferences. localStorage throws when the browser blocks it: then nothing is kept.
 const saved = (key) => {
   try { return localStorage.getItem(key); } catch { return null; }

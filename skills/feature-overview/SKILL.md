@@ -49,6 +49,12 @@ What the feature does and what the user gets.
 ## Walkthrough
 1. <hop> `<path:line>` (<lane>)
 
+## Path explorer
+Optional: see rules.
+```explorer
+{ … inputs and one path per combination … }
+```
+
 ## Core concepts
 | Term | What it means | Defined at |
 | --- | --- | --- |
@@ -64,5 +70,6 @@ What the feature does and what the user gets.
 ## Rules
 
 - Write one `flow` block as `<root>/references/flow-blocks.md` says for a feature overview. Put the numbered Walkthrough hops in the same order as the boxes.
+- When the feature branches on conditions a reader would ask about, add a Path explorer over the flow's stops as `<root>/references/explorer-blocks.md` says.
 - Reuse the lane names from the codebase overview. If there is no codebase overview, name the lanes as codebase-overview step 3 says.
 - Keep Core concepts and State scoped to this feature.

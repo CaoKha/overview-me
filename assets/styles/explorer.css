@@ -1,0 +1,16 @@
+/* Path explorer: option rows, the chosen path's steps, and its trace in the flow. */
+.explorer { display: flex; flex-direction: column; gap: 12px; }
+.explorer [hidden] { display: none; }
+.explorer-input { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.explorer-legend { font-size: 13px; color: var(--accent); min-width: 120px; }
+.explorer-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.explorer .btn { padding: 5px 12px; font-size: 13px; }
+.explorer .btn[aria-pressed="true"] { background: var(--hl); color: var(--on-hl); }
+.explorer .btn:focus-visible { outline: 2px solid var(--hl); outline-offset: 1px; }
+.explorer-outcome { font-weight: 600; margin: 4px 0 0; }
+.explorer-outcome:empty { display: none; }
+.explorer-unreachable { color: var(--warn); margin: 0; }
+ol.explorer-steps > li.stop::before { content: "✕"; color: var(--bad); border-color: var(--bad); }
+.explorer .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.box.traced { border-color: var(--hl); box-shadow: 0 0 0 2px color-mix(in srgb, var(--hl) 40%, transparent); }
+.edges path.line.traced { stroke: var(--hl); stroke-width: 2; }

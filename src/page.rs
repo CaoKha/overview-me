@@ -18,6 +18,7 @@ use std::rc::Rc;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
+use crate::explorer;
 use crate::facts::{self, Changes};
 use crate::git::Git;
 use crate::map::{ChangeMap, Risk, Site, Status, read_json};
@@ -39,6 +40,7 @@ const STYLE: &str = concat!(
     include_str!("../assets/styles/tables.css"),
     include_str!("../assets/styles/compare.css"),
     include_str!("../assets/styles/flow.css"),
+    include_str!("../assets/styles/explorer.css"),
     include_str!("../assets/styles/toc.css"),
     include_str!("../assets/styles/panel.css"),
     include_str!("../assets/styles/buttons.css"),
@@ -47,6 +49,7 @@ const STYLE: &str = concat!(
 /// The page script: parts of one module scope, in run order.
 const SCRIPT: &str = concat!(
     include_str!("../assets/scripts/core.js"),
+    include_str!("../assets/scripts/explorer.js"),
     include_str!("../assets/scripts/header.js"),
     include_str!("../assets/scripts/palette.js"),
     include_str!("../assets/scripts/sections.js"),
@@ -64,6 +67,7 @@ const SCRIPT: &str = concat!(
     include_str!("../assets/scripts/code-preview.js"),
     include_str!("../assets/scripts/references.js"),
     include_str!("../assets/scripts/flow.js"),
+    include_str!("../assets/scripts/explorer-trace.js"),
     include_str!("../assets/scripts/mermaid.js"),
 );
 
@@ -98,7 +102,7 @@ pub(crate) fn open(html: &Path) -> bool {
 /// map's base) link to the forge.
 ///
 /// # Errors
-/// When a ```` ```flow ```` block is invalid (every problem is listed), a theme holds
+/// When a ```` ```flow ```` or ```` ```explorer ```` block is invalid (every problem is listed), a theme holds
 /// `</style`, or a file cannot be read or written.
 pub fn run(
     git: &Git,
@@ -204,76 +208,100 @@ pub fn run(
         None
     };
     let mut flow_errs = Vec::new();
-    let mut errs = walk_flows(&text, &mut |side, spec| {
-        if let Some(known) = &known {
-            let boxes = spec["nodes"].as_object().into_iter().flat_map(|n| n.iter());
-            for (key, node) in boxes {
-                let Some(id) = node["n"].as_str() else {
-                    continue;
-                };
-                if !known.nodes.contains(id) {
-                    flow_errs.push(format!("flow box {id} is not a node in the map"));
-                } else if side == FlowSide::After
-                    && let Some(map) = &pr_map
-                    && let Some(stop) = map.nodes.iter().find(|stop| stop.id == id)
-                    && !stop.sites.is_empty()
-                    && !node["kind"]
-                        .as_str()
-                        .is_some_and(|kind| kind.split_whitespace().any(|kind| kind == "removed"))
-                    && !node["paths"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .any(|path| stop.sites.iter().any(|site| overlaps_site(path, site)))
-                {
-                    flow_errs.push(format!(
-                        "After flow box {key} ({id}) has no path overlapping a site of {id}"
-                    ));
+    let mut flows_above: Vec<(FlowSide, Value)> = Vec::new();
+    let mut errs = walk_blocks(&text, &mut |side, block| match block {
+        Block::Flow(spec) => {
+            if let Some(known) = &known {
+                let boxes = spec["nodes"].as_object().into_iter().flat_map(|n| n.iter());
+                for (key, node) in boxes {
+                    let Some(id) = node["n"].as_str() else {
+                        continue;
+                    };
+                    if !known.nodes.contains(id) {
+                        flow_errs.push(format!("flow box {id} is not a node in the map"));
+                    } else if side == FlowSide::After
+                        && let Some(map) = &pr_map
+                        && let Some(stop) = map.nodes.iter().find(|stop| stop.id == id)
+                        && !stop.sites.is_empty()
+                        && !node["kind"].as_str().is_some_and(|kind| {
+                            kind.split_whitespace().any(|kind| kind == "removed")
+                        })
+                        && !node["paths"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .any(|path| stop.sites.iter().any(|site| overlaps_site(path, site)))
+                    {
+                        flow_errs.push(format!(
+                            "After flow box {key} ({id}) has no path overlapping a site of {id}"
+                        ));
+                    }
                 }
             }
+            let at = if side == FlowSide::Before {
+                base.as_deref()
+            } else {
+                cited_at.as_deref()
+            };
+            if let Some(at) = at {
+                let boxes = spec["nodes"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|nodes| nodes.values())
+                    .flat_map(|n| n["paths"].as_array().into_iter().flatten());
+                // The references behind an arrow, which its boxes list under their files.
+                let arrows = spec["edges"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|e| e.get(4).and_then(Value::as_array).into_iter().flatten());
+                // A box lists its node's sites, which may sit on a blank or brace line; an arrow's
+                // references name code.
+                let spans = boxes
+                    .map(|s| (s, false))
+                    .chain(arrows.map(|s| (s, true)))
+                    .filter_map(|(s, names)| Some((s.as_str()?, names)));
+                for (span, names) in spans {
+                    if path_lines(span).is_some() {
+                        let problem = citation_problem(span, at, &file_at)
+                            .or_else(|| names.then(|| nameless_line(span, at, &file_at)).flatten());
+                        match problem {
+                            Some(problem) => flow_errs.push(format!("flow box {problem}")),
+                            None => citations.push((at.to_owned(), span.to_owned())),
+                        }
+                    } else if !span.ends_with('/') {
+                        match file_at(at, span) {
+                            Some(text) if text.is_empty() => {}
+                            // A box's file without lines previews from its top; a short file is embedded whole.
+                            Some(_) => citations.push((at.to_owned(), format!("{span}:1"))),
+                            None => flow_errs
+                                .push(format!("flow box `{span}`: no such file at {}", short(at))),
+                        }
+                    }
+                }
+            }
+            flows_above.push((side, spec.clone()));
         }
-        let at = if side == FlowSide::Before {
-            base.as_deref()
-        } else {
-            cited_at.as_deref()
-        };
-        if let Some(at) = at {
-            let boxes = spec["nodes"]
-                .as_object()
-                .into_iter()
-                .flat_map(|nodes| nodes.values())
-                .flat_map(|n| n["paths"].as_array().into_iter().flatten());
-            // The references behind an arrow, which its boxes list under their files.
-            let arrows = spec["edges"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|e| e.get(4).and_then(Value::as_array).into_iter().flatten());
-            // A box lists its node's sites, which may sit on a blank or brace line; an arrow's
-            // references name code.
-            let spans = boxes
-                .map(|s| (s, false))
-                .chain(arrows.map(|s| (s, true)))
-                .filter_map(|(s, names)| Some((s.as_str()?, names)));
-            for (span, names) in spans {
-                if path_lines(span).is_some() {
-                    let problem = citation_problem(span, at, &file_at)
-                        .or_else(|| names.then(|| nameless_line(span, at, &file_at)).flatten());
-                    match problem {
-                        Some(problem) => flow_errs.push(format!("flow box {problem}")),
-                        None => citations.push((at.to_owned(), span.to_owned())),
-                    }
-                } else if !span.ends_with('/') {
-                    match file_at(at, span) {
-                        Some(text) if text.is_empty() => {}
-                        // A box's file without lines previews from its top; a short file is embedded whole.
-                        Some(_) => citations.push((at.to_owned(), format!("{span}:1"))),
-                        None => flow_errs
-                            .push(format!("flow box `{span}`: no such file at {}", short(at))),
-                    }
+        Block::Explorer { line, text } => {
+            let mut cite = |side: FlowSide, span: &str| {
+                if path_lines(span).is_none() {
+                    return Some(format!("`{span}` is not a `path:line`"));
                 }
-            }
+                let at = if side == FlowSide::Before {
+                    base.as_deref()
+                } else {
+                    cited_at.as_deref()
+                }?;
+                let problem = citation_problem(span, at, &file_at)
+                    .or_else(|| nameless_line(span, at, &file_at));
+                if problem.is_none() {
+                    citations.push((at.to_owned(), span.to_owned()));
+                }
+                problem
+            };
+            let nodes = known.as_ref().map(|known| &known.nodes);
+            flow_errs.extend(explorer::check(text, line, &flows_above, nodes, &mut cite));
         }
     });
     errs.extend(flow_errs);
@@ -935,59 +963,76 @@ fn list_item(line: &str) -> Option<&str> {
 /// Problems in the ```` ```flow ```` blocks of `md` (empty when all are valid).
 #[cfg(test)]
 pub fn check_flows(md: &str) -> Vec<String> {
-    walk_flows(md, &mut |_, _| {})
+    walk_blocks(md, &mut |_, _| {})
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FlowSide {
+pub(crate) enum FlowSide {
     Before,
     After,
     Neither,
 }
 
-fn walk_flows(md: &str, on_flow: &mut dyn FnMut(FlowSide, &Value)) -> Vec<String> {
+/// A fenced block the page draws: a flow diagram, or a path explorer with the line it starts on.
+enum Block<'a> {
+    Flow(&'a Value),
+    Explorer { line: usize, text: &'a str },
+}
+
+/// Calls `on_block` with each valid flow block and each explorer block, in page order.
+fn walk_blocks(md: &str, on_block: &mut dyn FnMut(FlowSide, Block)) -> Vec<String> {
     let (mut side, mut fences) = (FlowSide::Neither, Fences::default());
     let mut errs = Vec::new();
-    let mut block: Option<(usize, Vec<&str>)> = None;
+    // The open block: its language, first line and lines so far.
+    let mut block: Option<(&str, usize, Vec<&str>)> = None;
     for (i, line) in md.lines().enumerate() {
-        match &mut block {
-            Some((start, lines)) => {
-                if line.trim_end() == "```" {
-                    if let Some(spec) = check_flow(&lines.join("\n"), *start, &mut errs) {
-                        on_flow(side, &spec);
-                    }
-                    block = None;
+        let was_open = fences.0.is_some();
+        let fenced = fences.fenced(line);
+        if let Some((lang, start, lines)) = &mut block {
+            if fences.0.is_some() {
+                lines.push(line);
+                continue;
+            }
+            let text = lines.join("\n");
+            if *lang == "explorer" {
+                on_block(
+                    side,
+                    Block::Explorer {
+                        line: *start,
+                        text: &text,
+                    },
+                );
+            } else if let Some(spec) = check_flow(&text, *start, &mut errs) {
+                on_block(side, Block::Flow(&spec));
+            }
+            block = None;
+        } else if fenced && !was_open {
+            // The page takes a block's language from the first word of its info string.
+            let info = line.trim_start().trim_start_matches(['`', '~']);
+            if let Some(lang @ ("flow" | "explorer")) = info.split_whitespace().next() {
+                block = Some((lang, i + 1, Vec::new()));
+            }
+        } else if !fenced {
+            if line.starts_with("# ") || line.starts_with("## ") {
+                side = FlowSide::Neither;
+            } else if let Some(h) = line.strip_prefix("### ") {
+                let word = h
+                    .trim_start()
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or_default();
+                side = if word.eq_ignore_ascii_case("before") {
+                    FlowSide::Before
+                } else if word.eq_ignore_ascii_case("after") {
+                    FlowSide::After
                 } else {
-                    lines.push(line);
-                }
-            }
-            None if fences.0.is_none() && line.trim_end() == "```flow" => {
-                block = Some((i + 1, Vec::new()));
-            }
-            None => {
-                if !fences.fenced(line) {
-                    if line.starts_with("# ") || line.starts_with("## ") {
-                        side = FlowSide::Neither;
-                    } else if let Some(h) = line.strip_prefix("### ") {
-                        let word = h
-                            .trim_start()
-                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                            .next()
-                            .unwrap_or_default();
-                        side = if word.eq_ignore_ascii_case("before") {
-                            FlowSide::Before
-                        } else if word.eq_ignore_ascii_case("after") {
-                            FlowSide::After
-                        } else {
-                            FlowSide::Neither
-                        };
-                    }
-                }
+                    FlowSide::Neither
+                };
             }
         }
     }
-    if let Some((start, _)) = block {
-        errs.push(format!("flow block at line {start}: not closed"));
+    if let Some((lang, start, _)) = block {
+        errs.push(format!("{lang} block at line {start}: not closed"));
     }
     errs
 }
@@ -1601,6 +1646,95 @@ mod tests {
         )
         .expect("write overview");
         render_page(&Git::new(repo.path()), &md, true).expect("the base is unknown");
+    }
+
+    #[test]
+    fn explorer_steps_are_checked_at_their_side() {
+        let repo = TempRepo::new("explorer-sides");
+        let md = pr_fixture(&repo);
+        let base = repo.git(&["rev-parse", "HEAD~1"]);
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let flow = |box_json: &str| {
+            format!(
+                "```flow\n{{\"nodes\":{{\"a\":{box_json}}},\"tiers\":[[{{\"name\":\"code\",\"ids\":[\"a\"]}}]],\"edges\":[]}}\n```"
+            )
+        };
+        let page = |before_at: &str, after_at: &str| {
+            format!(
+                "# T\n\n## Flow\n### Before: old\n{}\n### After: new\n{}\n\n## Path explorer\n```explorer\n{}\n```\n",
+                flow(r#"{"label":"A","paths":["src/app.rs:1"]}"#),
+                flow(r#"{"label":"A","n":"N1","paths":["src/app.rs:2"]}"#),
+                serde_json::json!({
+                    "inputs": [{ "name": "side", "options": { "before": "Before", "after": "After" } }],
+                    "paths": [
+                        { "when": { "side": "before" }, "steps": [{ "box": "a", "text": "reads", "at": before_at }] },
+                        { "when": { "side": "after" }, "outcome": "New line",
+                          "steps": [{ "box": "a", "text": "writes", "at": after_at, "n": "N1" }] }
+                    ]
+                })
+            )
+        };
+        let git = Git::new(repo.path());
+        std::fs::write(&md, page("src/app.rs:5", "src/app.rs:9")).expect("write overview");
+        let err = render_page(&git, &md, false)
+            .expect_err("both steps cite past the end of the file")
+            .to_string();
+        assert_eq!(
+            err.lines().skip(1).collect::<Vec<_>>(),
+            [
+                format!(
+                    "  explorer block at line 14: path 1, step 1: `src/app.rs:5`: the file has 2 lines at {}",
+                    &base[..10]
+                ),
+                format!(
+                    "  explorer block at line 14: path 2, step 1: `src/app.rs:9`: the file has 2 lines at {}",
+                    &head[..10]
+                ),
+            ]
+        );
+        std::fs::write(&md, page("src/app.rs:2", "src/app.rs:2")).expect("write overview");
+        let html = render_page(&git, &md, false).expect("a valid explorer renders");
+        let html = std::fs::read_to_string(html).expect("read page");
+        assert!(
+            html.contains("```explorer"),
+            "the block reaches the page script"
+        );
+    }
+
+    #[test]
+    fn every_explorer_fence_the_page_draws_is_checked() {
+        let repo = TempRepo::new("explorer-fences");
+        repo.write("a.rs", "fn a() {}\n\n");
+        let head = repo.commit("head");
+        let md = repo.path().join("codebase.md");
+        let explorer = serde_json::json!({
+            "inputs": [{ "name": "x", "options": { "p": "P", "q": "Q" } }],
+            "paths": [
+                { "when": { "x": "p" }, "steps": [{ "box": "a", "text": "reads", "at": "a.rs:2" }] },
+                { "when": { "x": "q" }, "steps": [{ "box": "a", "text": "reads", "at": "a.rs" }] }
+            ]
+        });
+        std::fs::write(
+            &md,
+            format!(
+                "# Codebase overview\nref main · sha {head}\n\n## Architecture\n```flow\n{{\"nodes\":{{\"a\":{{\"label\":\"A\",\"paths\":[\"a.rs:1\"]}}}},\"tiers\":[[{{\"name\":\"m\",\"ids\":[\"a\"]}}]],\"edges\":[]}}\n```\n\n## Path explorer\n~~~explorer json\n{explorer}\n~~~\n"
+            ),
+        )
+        .expect("write overview");
+        let err = render_page(&Git::new(repo.path()), &md, true)
+            .expect_err("a tilde fence with an info string is still checked")
+            .to_string();
+        assert_eq!(
+            err.lines().skip(1).collect::<Vec<_>>(),
+            [
+                format!(
+                    "  explorer block at line 10: path 1, step 1: `a.rs:2`: line 2 is blank or only punctuation at {}; did you mean `a.rs:1`?",
+                    &head[..10]
+                ),
+                "  explorer block at line 10: path 2, step 1: `a.rs` is not a `path:line`"
+                    .to_owned(),
+            ]
+        );
     }
 
     #[test]
