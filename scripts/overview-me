@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+install_err=$(CLAUDE_PLUGIN_ROOT="$root" "$root/scripts/ensure-cli.sh" 2>&1 >/dev/null) || true
+if [ ! -x "$root/bin/overview-me" ]; then
+  if [ -n "$install_err" ]; then
+    printf '%s\n' "$install_err" >&2
+  fi
+  echo "overview-me: the CLI could not be installed" >&2
+  exit 127
+fi
+exec "$root/bin/overview-me" "$@"

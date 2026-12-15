@@ -11,9 +11,9 @@ Read `<root>/skills/codebase-overview/SKILL.md` first. Its ref, its store and it
 
 ## Steps
 
-1. **Pick the ref.** Use the default branch and resolve `$REF` and `$SHA` as codebase-overview step 1 says.
+1. **Pick the ref.** Run `overview-me ref`. Use its `ref` and `sha` as `$REF` and `$SHA`.
 2. **Pick the feature.** Use the slug of its row in `## Features` in `<store>/codebase.md`. If several rows match, ask, listing them. If none matches or there is no codebase overview, find the feature from the user's words and its entry points, and give it a kebab-case slug.
-3. **Decide: new or update.** The page lives at `<store>/features/<slug>.md`. If it exists, decide from the `sha` on its second line as codebase-overview step 2 says; when current, go to step 7.
+3. **Decide: new or update.** Run `overview-me ref --file <store>/features/<slug>.md`. Use the ref and sha it prints. Follow codebase-overview step 2 using the feature Format. When current and complete, go to step 7.
 4. **Trace the feature.** Start from its entry points, checked at `$SHA`, and the row's Main flow if there is one, then follow calls through the lanes to the stores and outputs. Each stop is a function, handler or store.
 5. **Write** `<store>/features/<slug>.md` in the format below.
 6. **Check the gaps** as codebase-overview step 6 says.

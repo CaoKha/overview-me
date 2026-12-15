@@ -7,6 +7,7 @@ mod git;
 mod highlight;
 mod map;
 mod page;
+mod reference;
 mod rules;
 mod scope;
 mod serve;
@@ -46,6 +47,11 @@ enum Command {
         /// PR number or link; default: the checked-out branch's PR.
         pr: Option<String>,
     },
+    /// Print the default branch and its sha, and check an existing overview against it.
+    Ref {
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
     /// Check a map against the schema and git; exits 1 on problems.
     Validate { map: PathBuf },
     /// Write a store markdown file (PR, codebase or feature overview) as an HTML page; exits 1 on an
@@ -64,13 +70,16 @@ enum Command {
         /// Serve the page on your tailnet for 30 minutes and print its URL.
         #[arg(long)]
         serve: bool,
+        /// Open the page in a local browser, or serve it on your tailnet.
+        #[arg(long, conflicts_with = "serve")]
+        open: bool,
     },
     #[command(hide = true)]
     ServeDetached { html: PathBuf },
-    /// Print a commit holding HEAD plus all uncommitted and untracked files (HEAD when clean),
-    /// made without touching the branch, the index or the files.
+    /// Print the snapshot commit and file count without touching the branch, index or files.
+    /// Exits 1 when nothing is uncommitted.
     Snapshot,
-    /// Print where the map for HEAD lives: <git-common-dir>/overview-me/<head-sha>.json.
+    /// Create the store and print where the map for HEAD lives.
     Path {
         #[arg(long, default_value = "HEAD")]
         head: String,
@@ -82,6 +91,7 @@ fn main() -> Result<ExitCode> {
     let git = Git::new(&cli.repo);
     match cli.command {
         Command::Base { pr } => base::run(&git, pr.as_deref())?,
+        Command::Ref { file } => reference::run(&git, file.as_deref())?,
         Command::Validate { map } => {
             let rules = Rules::load(cli.rules.as_deref())?;
             if !validate::run(&git, &rules, &map)? {
@@ -94,16 +104,33 @@ fn main() -> Result<ExitCode> {
             unpushed,
             themes,
             serve,
+            open,
         } => {
             let html = page::run(&git, &md, out, unpushed, &themes)?;
-            println!("{}", html.display());
-            if serve {
-                println!("{}", serve::start(&html)?);
+            if open && page::open(&html) {
+                println!("opened {}", html.display());
+            } else {
+                println!("{}", html.display());
+                if serve || open {
+                    println!("{}", serve::start(&html)?);
+                }
             }
         }
         Command::ServeDetached { html } => serve::run(&html)?,
-        Command::Snapshot => println!("{}", snapshot::run(&git)?),
-        Command::Path { head } => println!("{}", git.map_path(&head)?.display()),
+        Command::Snapshot => {
+            let Some((head, files)) = snapshot::run(&git)? else {
+                eprintln!("nothing uncommitted");
+                return Ok(ExitCode::FAILURE);
+            };
+            println!("head {head}\nfiles {files}");
+        }
+        Command::Path { head } => {
+            let path = git.map_path(&head)?;
+            if let Some(store) = path.parent() {
+                std::fs::create_dir_all(store)?;
+            }
+            println!("{}", path.display());
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

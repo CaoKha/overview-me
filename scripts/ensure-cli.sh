@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes sure <plugin root>/bin/overview-me exists and matches the plugin version.
-# Run by the plugin's SessionStart hook in Claude Code, and by the skills before their first CLI call.
+# Run by the plugin's SessionStart hook in Claude Code and by scripts/overview-me.
 #
 # Order: keep a binary of the right version; else download the release for this OS and CPU
 # (gh first, so a private repo works with your GitHub login, then curl); else build from
@@ -8,7 +8,7 @@
 # overview-me itself with `claude --plugin-dir`).
 #
 # Prints nothing on success. On failure it says why on stderr and exits 0, so a session
-# still starts; the skills then report the missing binary.
+# still starts; the wrapper then reports the missing binary.
 set -euo pipefail
 
 REPO="CaoKha/overview-me"

@@ -13,15 +13,12 @@ The overview lives at `<store>/codebase.md`, where `<store>` is `$(dirname "$(ov
 
 ## Steps
 
-1. **Pick the ref.** Use the default branch, not the checked-out branch: the reader may be on a PR branch.
-   - `git fetch origin` (skip it if offline), then `git symbolic-ref --short refs/remotes/origin/HEAD`, which gives e.g. `origin/main`. If that fails, use `origin/main`, then `main`, then `master`. Ask if none exist.
-   - `REF=<that ref>`, `SHA=$(git rev-parse $REF)`.
+1. **Pick the ref.** Run `overview-me ref --file <store>/codebase.md`. Use its `ref` and `sha` as `$REF` and `$SHA`. Ask if the CLI finds no default branch.
    - Read everything at `$REF` without checking it out: `git ls-tree -r --name-only $REF`, `git show $REF:<path>`, `git grep -n <pattern> $REF`.
 2. **Decide: new or update.**
-   - If `<store>/codebase.md` exists, read the `sha` on its second line.
-   - Same sha: unless the user asked to rebuild, the overview is current. If it has every section the Format lists, tell the user and stop. Otherwise add the missing sections and go to step 6.
-   - Older sha that is an ancestor of `$SHA` (`git merge-base --is-ancestor <old> $SHA`): run `git diff --stat <old> $SHA` and update only the sections those files touch, then bump the sha. If more than about a third of the modules changed, rebuild.
-   - Otherwise build it new.
+   - `status current`: unless the user asked to rebuild, the overview is current. If it has every section the Format lists, tell the user and stop. Otherwise add the missing sections and go to step 6.
+   - `status update`: use the `changed` lines and update only the sections those files touch, then bump the sha. If more than about a third of the modules changed, rebuild.
+   - `status new` or `status rebuild`: build it new.
    - When updating, also add any section the Format lists that the file lacks. When updating or rebuilding, keep the feature slugs: feature-overview names its pages after them. Add or retire rows when a capability is added or removed.
 3. **Survey** (new build). Breadth first. Do not read every file.
    - The README, docs index, and contributor or agent notes (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, `docs/`).

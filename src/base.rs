@@ -58,7 +58,7 @@ fn remote_or_local(git: &Git, branch: &str) -> Result<String> {
 }
 
 /// The default branch: `origin/HEAD`, else `origin/main`, `main`, `master`.
-fn default_branch(git: &Git) -> Result<String> {
+pub(crate) fn default_branch(git: &Git) -> Result<String> {
     if let Ok(r) = git.run(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
         let r = r.trim();
         if !r.is_empty() {
