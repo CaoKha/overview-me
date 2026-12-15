@@ -26,6 +26,20 @@ You read the code and write the map and page text. The CLI checks your work agai
 6. **Render** with `overview-me page <md>` and fix what it reports. Then show it as `<root>/references/show-page.md` says.
 7. **Hand off:** the link (or HTML path), map and page paths, stop count, the summary paragraph, Watch out items and gaps.
 
+Save the map and page with these commands, using the full head sha in `$head` and replacing each example body with the full file.
+
+```sh
+overview-me save "$head.json" <<'EOF'
+{ … }
+EOF
+overview-me save "$head.review.md" <<'EOF'
+# PR overview
+…
+EOF
+```
+
+Read store files with any tool. To fix either file, save the whole file again.
+
 ## Uncommitted work
 
 When `base` prints `mode uncommitted` or the user asks about work they have not committed:

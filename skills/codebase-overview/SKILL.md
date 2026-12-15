@@ -33,7 +33,16 @@ The overview lives at `<store>/codebase.md`, where `<store>` is `$(dirname "$(ov
    - **Flows**: the 2–4 most common paths through the system, e.g. "a user request → api → service → db", with the real function at each hop.
    - **Dependencies between modules**: who imports whom (`git grep` on import paths).
    - **Conventions**: where tests live and how to run them, config and env, error handling, naming, generated code that should not be edited.
-5. **Write** `<store>/codebase.md` in the format below.
+5. **Write** `<store>/codebase.md` in the format below. Replace the example body with the full file.
+
+   ```sh
+   overview-me save codebase.md <<'EOF'
+   # Codebase overview
+   …
+   EOF
+   ```
+
+   Read the file with any tool. To fix it, save the whole file again.
 6. **Check the gaps** before you show the page. Test each entry under Gaps against the repo at `$REF`, one by one.
    - **Not confirmed:** look again with `git grep -n` and `git show` at `$REF`, in the code, tests, config and docs. If you find the answer, remove the entry, and put the answer in the section it belongs to, with its `path:line`.
    - **Docs disagree with code:** read both again. Keep the entry only if they still disagree, and cite the doc `path:line` and the code `path:line`.

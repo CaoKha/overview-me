@@ -81,6 +81,91 @@ fn path_creates_the_store() {
 }
 
 #[test]
+fn save_writes_store_files_from_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let repo = TempRepo::new("cli-save");
+    let head = repo.commit("initial");
+    let store = repo.path().join(".git/overview-me");
+    for name in [
+        format!("{head}.json"),
+        format!("{head}.review.md"),
+        "codebase.md".into(),
+        "features/review-flow.md".into(),
+        "features/review-flow.md".into(),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_overview-me"))
+            .current_dir(repo.path())
+            .args(["save", &name])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("run save");
+        let body = format!("saved {name}\n");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(body.as_bytes())
+            .expect("write stdin");
+        let output = stdout(child.wait_with_output().expect("save output"));
+        let path = store.join(name);
+        assert_eq!(
+            output.trim_end(),
+            path.canonicalize()
+                .expect("resolve file")
+                .to_str()
+                .expect("path text")
+        );
+        assert_eq!(
+            std::fs::read_to_string(path).expect("read saved file"),
+            body
+        );
+    }
+}
+
+#[test]
+fn save_refuses_names_outside_the_store_formats() {
+    let repo = TempRepo::new("cli-save-invalid");
+    for name in [
+        "../x",
+        "/tmp/codebase.md",
+        "features/../codebase.md",
+        "features/Bad_Slug.md",
+        "short.json",
+        "0123456789ABCDEF0123456789ABCDEF01234567.json",
+    ] {
+        let output = cli(&repo, &["save", name]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("invalid store name"));
+    }
+    assert!(!repo.path().join(".git/overview-me").exists());
+}
+
+#[test]
+fn validate_lists_files_outside_map_coverage() {
+    let repo = TempRepo::new("cli-omitted");
+    repo.write(".gitattributes", "generated.txt -diff\n");
+    let base = repo.commit("base");
+    repo.write("tests/a.rs", "#[test]\nfn smoke() {}\n");
+    repo.write("logo.bin", "\0\x01\x02");
+    repo.write("generated.txt", "generated\n");
+    let head = repo.commit("head");
+    repo.write("map.json", &format!(
+        r#"{{"version":1,"base":"{base}","head":"{head}","criteria":[],"nodes":[],"edges":[],"tour":[]}}"#
+    ));
+    let output = stdout(cli(&repo, &["validate", "map.json"]));
+    assert_eq!(
+        output,
+        "ok: 0 nodes, 0 tour stops, 0 criteria, 0 hunks covered\n\
+         not in the map: 1 test file (tests/a.rs)\n\
+         not in the map: 1 binary file (logo.bin)\n\
+         not in the map: 1 generated file (generated.txt)\n"
+    );
+}
+
+#[test]
 fn ref_reports_overview_status_and_changed_paths() {
     let repo = TempRepo::new("cli-ref");
     repo.git(&["config", "diff.renames", "true"]);
@@ -148,6 +233,40 @@ fn snapshot_reports_clean_and_dirty_trees() {
         .expect("snapshot head and two files");
     assert_eq!(sha, repo.git(&["rev-parse", sha]));
     assert_eq!(repo.git(&["rev-parse", &format!("{sha}^")]), head);
+}
+
+#[test]
+fn page_uses_custom_test_rules() {
+    let repo = TempRepo::new("cli-page-rules");
+    repo.write("app.js", "export const app = () => 1;\n");
+    let base = repo.commit("base");
+    repo.write("app.js", "export const app = () => 2;\n");
+    repo.write("checks.js", "test('smoke', () => {});\n");
+    let head = repo.commit("head");
+    repo.write("custom-rules.json", r#"{"testGlobs":["checks.js"]}"#);
+    repo.write(
+        &format!("{head}.json"),
+        &serde_json::json!({
+            "version": 1, "base": base, "head": head,
+            "criteria": [{
+                "id": "REF-1", "text": "Update app", "status": "implemented",
+                "tests": [{"file": "checks.js", "line": 1, "name": "smoke"}]
+            }],
+            "nodes": [{
+                "id": "N1", "symbol": "app", "lane": "code", "risk": "skim",
+                "caption": "Update the result", "criteria": ["REF-1"], "touchedByTest": false,
+                "sites": [{"file": "app.js", "start": 1, "end": 1}]
+            }],
+            "edges": [], "tour": ["N1"]
+        })
+        .to_string(),
+    );
+    let md = format!("{head}.review.md");
+    repo.write(&md, "# T\n");
+    let out = stdout(cli(&repo, &["--rules", "custom-rules.json", "page", &md]));
+    let html = std::fs::read_to_string(repo.path().join(out.trim_end())).expect("read page");
+    assert!(html.contains("Not in the map: 1 test file (checks.js)"));
+    assert!(html.contains("`checks.js:1` smoke (indirect)"));
 }
 
 #[test]

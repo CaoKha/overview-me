@@ -36,6 +36,7 @@ overview-me validate <map.json>                     # exit 1 on any problem
 overview-me page <file.md> [--out page.html] [--unpushed] [--theme theme.css] [--open | --serve]
 overview-me snapshot                                # snapshot head and file count, exit 1 if clean
 overview-me path                                    # create the store and print the map path for HEAD
+overview-me save <name>                             # write a store file from stdin and print its path
 overview-me ref [--file <md>]                       # default branch, sha and optional update status
 ```
 

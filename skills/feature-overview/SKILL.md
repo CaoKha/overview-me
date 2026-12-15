@@ -15,7 +15,16 @@ Read `<root>/skills/codebase-overview/SKILL.md` first. Its ref, its store and it
 2. **Pick the feature.** Use the slug of its row in `## Features` in `<store>/codebase.md`. If several rows match, ask, listing them. If none matches or there is no codebase overview, find the feature from the user's words and its entry points, and give it a kebab-case slug.
 3. **Decide: new or update.** Run `overview-me ref --file <store>/features/<slug>.md`. Use the ref and sha it prints. Follow codebase-overview step 2 using the feature Format. When current and complete, go to step 7.
 4. **Trace the feature.** Start from its entry points, checked at `$SHA`, and the row's Main flow if there is one, then follow calls through the lanes to the stores and outputs. Each stop is a function, handler or store.
-5. **Write** `<store>/features/<slug>.md` in the format below.
+5. **Write** `<store>/features/<slug>.md` in the format below. Use the feature slug in `$slug` and replace the example body with the full file.
+
+   ```sh
+   overview-me save "features/$slug.md" <<'EOF'
+   # Feature overview
+   …
+   EOF
+   ```
+
+   Read the file with any tool. To fix it, save the whole file again.
 6. **Check the gaps** as codebase-overview step 6 says.
 7. **Show the page** as `<root>/references/show-page.md` says, for `<store>/features/<slug>.md`.
 8. **Hand off.** Give the artifact link (or the HTML path), the markdown path and the one-paragraph summary. If there was no codebase overview, suggest `/codebase-overview`.

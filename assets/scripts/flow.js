@@ -120,14 +120,18 @@ function drawFlow(arch, spec, before) {
   if (hits.length) arch.append(hitSvg);
 
   function draw() {
+    arch.style.paddingBottom = '';
     const base = arch.getBoundingClientRect();
     svg.setAttribute('width', base.width);
     svg.setAttribute('height', base.height);
+    const rect = (element) => {
+      const r = element.getBoundingClientRect();
+      return { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
+    };
     const R = {};
-    for (const k of Object.keys(boxes)) {
-      const r = boxes[k].getBoundingClientRect();
-      R[k] = { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
-    }
+    for (const k of Object.keys(boxes)) R[k] = rect(boxes[k]);
+    const titles = [...arch.querySelectorAll('.lane-name, .group-name')].map(rect);
+    const occupied = [...Object.values(R), ...titles];
     // Each edge leaves and enters a box side; edges sharing a side spread along it.
     const ports = {};
     edges.forEach((e, i) => {
@@ -154,28 +158,77 @@ function drawFlow(arch, spec, before) {
         pos[`${p.i}:${p.self}`] = { x, y, side };
       });
     }
+    // Turn around a title just above a top port, then enter or leave the box vertically.
+    const aroundTitle = (x, y) => {
+      const crossed = titles.filter((r) => x >= r.x - 3 && x <= r.x + r.w + 3
+        && y >= r.y + r.h && y - r.y - r.h < 38);
+      if (!crossed.length) return [];
+      const left = Math.min(...crossed.map((r) => r.x)) - 6;
+      const right = Math.max(...crossed.map((r) => r.x + r.w)) + 6;
+      const top = Math.min(...crossed.map((r) => r.y)) - 4;
+      const turn = (Math.max(...crossed.map((r) => r.y + r.h)) + y) / 2;
+      const side = x - left <= right - x ? left : right;
+      return [[x, turn], [side, turn], [side, top]];
+    };
+    let extra = 0;
     edges.forEach((e, i) => {
       const s = pos[`${i}:0`], t = pos[`${i}:1`];
       let ex = t.x, ey = t.y;
       if (t.side === 'top') ey -= 4; else if (t.side === 'bottom') ey += 4; else if (t.side === 'left') ex -= 4; else ex += 4;
       let d;
       if (s.side === 'top' || s.side === 'bottom') {
-        const dy = Math.max(30, Math.abs(ey - s.y) / 2), sg = s.side === 'bottom' ? 1 : -1;
-        d = `M${s.x},${s.y} C${s.x},${s.y + sg * dy} ${ex},${ey - sg * dy} ${ex},${ey}`;
+        const from = s.side === 'top' ? aroundTitle(s.x, s.y) : [];
+        const to = t.side === 'top' ? aroundTitle(ex, ey) : [];
+        const [sx, sy] = from.at(-1) || [s.x, s.y];
+        const [tx, ty] = to.at(-1) || [ex, ey];
+        const dy = Math.abs(ty - sy) / 2, sg = s.side === 'bottom' ? 1 : -1;
+        const legs = (points) => points.map(([x, y]) => ` L${x},${y}`).join('');
+        d = `M${s.x},${s.y}${legs(from)} C${sx},${sy + sg * dy} ${tx},${ty - sg * dy} ${tx},${ty}`;
+        if (to.length) d += legs([...to.reverse().slice(1), [ex, ey]]);
       } else {
         const dx = Math.max(30, Math.abs(ex - s.x) / 2), sx = s.side === 'right' ? 1 : -1;
         d = `M${s.x},${s.y} C${s.x + sx * dx},${s.y} ${ex - sx * dx},${ey} ${ex},${ey}`;
       }
       paths[i].setAttribute('d', d);
       hits[i]?.setAttribute('d', d);
-      if (labels[i]) {
-        const m = paths[i].getPointAtLength(paths[i].getTotalLength() / 2);
-        // Centred on the edge, but shifted inward when that would cut it off at the diagram's side.
-        const half = labels[i].offsetWidth / 2, pad = 4;
-        labels[i].style.left = `${Math.min(Math.max(m.x, half + pad), base.width - half - pad)}px`;
-        labels[i].style.top = `${s.side === 'left' || s.side === 'right' ? m.y - 13 : m.y}px`;
+      const label = labels[i];
+      if (!label) return;
+      label.style.maxWidth = '';
+      label.removeAttribute('title');
+      const length = paths[i].getTotalLength();
+      const offset = s.side === 'left' || s.side === 'right' ? -13 : 0;
+      const fits = ({ x, y, w, h }) => y >= 4 && y + h <= base.height - 4
+        && occupied.every((r) => x + w + 3 <= r.x || r.x + r.w + 3 <= x
+          || y + h + 3 <= r.y || r.y + r.h + 3 <= y);
+      const at = (x, y) => {
+        const w = label.offsetWidth, h = label.offsetHeight;
+        return { x: Math.min(Math.max(x - w / 2, 4), base.width - w - 4), y: y - h / 2, w, h };
+      };
+      const mid = paths[i].getPointAtLength(length / 2);
+      const candidates = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9].map((f) => {
+        const p = paths[i].getPointAtLength(length * f);
+        return [p.x, p.y + offset];
+      });
+      for (const dy of [-1, 1, -2, 2, -3, 3]) {
+        candidates.push([mid.x, mid.y + offset + dy * (label.offsetHeight + 4)]);
       }
+      const place = () => candidates.map(([x, y]) => at(x, y)).find(fits);
+      let box = place();
+      if (!box) {
+        label.style.maxWidth = `${Math.min(96, label.offsetWidth - 1)}px`;
+        box = place();
+      }
+      if (!box) {
+        // A dense flow can run out of room. Keep those labels below the diagram.
+        box = at(mid.x, base.height + extra + label.offsetHeight / 2);
+        extra += label.offsetHeight + 4;
+      }
+      if (label.scrollWidth > label.clientWidth) label.title = e[2];
+      occupied.push(box);
+      label.style.left = `${box.x + box.w / 2}px`;
+      label.style.top = `${box.y + box.h / 2}px`;
     });
+    if (extra) arch.style.paddingBottom = `calc(18px + ${extra}px)`;
   }
 
   // A box traces all its arrows; with `only`, just that arrow.

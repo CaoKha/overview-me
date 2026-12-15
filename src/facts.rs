@@ -38,6 +38,8 @@ impl Unit {
 pub struct Changes {
     pub units: Vec<Unit>,
     pub test_files: Vec<String>,
+    pub binary_files: Vec<String>,
+    pub generated_files: Vec<String>,
     /// Deleted non-test files: each must be in one node's `deletions`.
     pub deleted: Vec<String>,
     /// Pure renames touching non-test paths, and moves of non-test files into test paths:
@@ -46,6 +48,37 @@ pub struct Changes {
 }
 
 impl Changes {
+    pub(crate) fn omitted(&self) -> impl Iterator<Item = String> + '_ {
+        let renamed_to: HashSet<_> = self.renames.iter().map(|rename| &rename.to).collect();
+        [
+            ("test", &self.test_files),
+            ("binary", &self.binary_files),
+            ("generated", &self.generated_files),
+        ]
+        .into_iter()
+        .filter_map(move |(kind, paths)| {
+            let paths: Vec<_> = paths
+                .iter()
+                .filter(|path| kind != "test" || !renamed_to.contains(*path))
+                .collect();
+            if paths.is_empty() {
+                return None;
+            }
+            let count = paths.len();
+            let mut shown = paths
+                .iter()
+                .take(10)
+                .map(|path| path.replace('\n', "\\n").replace('\r', "\\r"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if count > 10 {
+                shown.push_str(&format!(", and {} more", count - 10));
+            }
+            let file = if count == 1 { "file" } else { "files" };
+            Some(format!("{count} {kind} {file} ({shown})"))
+        })
+    }
+
     pub(crate) fn exported(&self) -> HashSet<&str> {
         self.units
             .iter()
@@ -425,16 +458,19 @@ pub fn changes_in(
             from_tests = from_test && !to_test;
         }
         if rules.is_test(&f.path) {
-            if !f.deleted {
-                out.test_files.push(f.path);
-            }
+            out.test_files.push(f.path);
             continue;
         }
         if f.deleted {
             out.deleted.push(f.path);
             continue;
         }
-        if f.binary || generated.contains(&f.path) {
+        if generated.contains(&f.path) {
+            out.generated_files.push(f.path);
+            continue;
+        }
+        if f.binary {
+            out.binary_files.push(f.path);
             continue;
         }
         let source = git
@@ -568,16 +604,24 @@ pub fn tested_names(
             lines.push('\n');
         }
     }
+    names
+        .iter()
+        .filter(|name| contains_word(&lines, name))
+        .map(|&name| name.to_owned())
+        .collect()
+}
+
+pub(crate) fn contains_word(text: &str, name: &str) -> bool {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let contains_word = |pattern: &str| {
+    let matches_pattern = |pattern: &str| {
         let Some(first) = pattern.chars().next() else {
             return false;
         };
         let mut offset = 0;
-        while let Some(found) = lines[offset..].find(pattern) {
+        while let Some(found) = text[offset..].find(pattern) {
             let start = offset + found;
-            if !lines[..start].chars().next_back().is_some_and(word)
-                && !lines[start + pattern.len()..]
+            if !text[..start].chars().next_back().is_some_and(word)
+                && !text[start + pattern.len()..]
                     .chars()
                     .next()
                     .is_some_and(word)
@@ -589,12 +633,8 @@ pub fn tested_names(
         }
         false
     };
-    names
-        .iter()
-        // Git treats newlines in a pattern as separators.
-        .filter(|name| name.split('\n').any(contains_word))
-        .map(|&name| name.to_owned())
-        .collect()
+    // Git treats newlines in a pattern as separators.
+    name.split('\n').any(matches_pattern)
 }
 
 #[cfg(test)]
@@ -1076,6 +1116,7 @@ mod tests {
             "src/n.ts",
             "export const m = 1\nexport const n = 2\nexport const o = 3\nexport const p = 5\n",
         );
+        repo.write("src/n.test.ts", "test('n', () => {});\n");
         repo.commit("moves");
         let rules = Rules::load(None).expect("rules");
         let got = changes(&Git::new(repo.path()), &rules, &base, "HEAD").expect("changes");
@@ -1089,6 +1130,10 @@ mod tests {
             moves,
             vec![("src/a.ts", "src/b.ts"), ("src/x.ts", "src/x.test.ts")],
             "an edited move shows up as hunks, so it is not listed"
+        );
+        assert_eq!(
+            got.omitted().collect::<Vec<_>>(),
+            ["1 test file (src/n.test.ts)"]
         );
     }
 
