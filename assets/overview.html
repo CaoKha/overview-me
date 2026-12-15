@@ -9,12 +9,13 @@
 <!--
   Page for the PR overview and the codebase overview, rendered by `overview-me page` (src/page.rs).
   This file is the shell. src/page.rs inlines assets/styles/*.css into STYLE and assets/scripts/*.js
-  into SCRIPT, in the order it lists, and fills in the title, markdown, config and code placeholders.
+  into SCRIPT, in the order it lists, and fills in the title, markdown, config, code and diffs
+  placeholders.
   The script files share one module scope: they are parts of one script, not ES modules. See
   assets/README.md.
 
   The markdown is turned into a review sheet: one section per `##` with a sticky section bar,
-  tables in cards, node ids (N3) as chips, `path:line` linked to the forge with embedded code
+  tables in cards, node ids (N3) as chips that open the stop's diff, `path:line` linked to the forge with embedded code
   previews, "### Before" / "### After" side by side, and ```flow blocks drawn as lane diagrams.
   Works as a Claude artifact (inline styles, pinned CDN scripts, Google Fonts) and as a local file.
 -->
@@ -26,6 +27,7 @@
 <script type="text/markdown" id="md">{{MD}}</script>
 <script type="application/json" id="config">{{CONFIG}}</script>
 <script type="application/json" id="code">{{CODE}}</script>
+<script type="application/json" id="diffs">{{DIFFS}}</script>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 <script type="module">

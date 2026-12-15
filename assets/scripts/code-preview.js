@@ -130,6 +130,86 @@ function codeDiffPre(pairs) {
   });
   return pre;
 }
+// One file's embedded `git diff` hunks, each under its `@@` row, numbered on the side each line is from.
+function hunksPre(hunks) {
+  const pre = el('pre', 'code');
+  for (const hunk of hunks) {
+    const head = el('span', 'code-line gap');
+    head.append(el('span', 'line-number'), `@@ -${hunk.old} +${hunk.new} @@`);
+    pre.append(head);
+    let old = hunk.old, now = hunk.new;
+    hunk.lines.forEach((line, i) => {
+      const kind = { '+': 'added', '-': 'removed' }[line[0]];
+      const n = kind === 'removed' ? old++ : kind === 'added' ? now++ : (old++, now++);
+      const row = el('span', `code-line${kind ? ` ${kind}` : ''}`);
+      const text = line.slice(1);
+      row.innerHTML = hunk.hl ? spannedLine(text, hunk.hl[i]) : escapeHtml(text) || ' ';
+      row.prepend(el('span', 'line-number', `${n}${kind ? ` ${kind === 'added' ? '+' : '−'}` : ''}`));
+      pre.append(row);
+    });
+  }
+  return pre;
+}
+// The panel for a chip: the stop's caption, then each file it changes with its diff. `openBox`
+// opens the stop's flow box, when it has one.
+function showNodeDiff(id, button, openBox) {
+  const before = isBefore(button);
+  const side = before ? 'before' : 'after';
+  // The same chip again closes its diff.
+  const open = button.getAttribute('aria-expanded') === 'true';
+  closePanel[side]?.();
+  if (open) return;
+  const node = nodeDiffs[id];
+  const body = el('div', 'detail-body');
+  body.append(el('p', 'detail-note', node.caption));
+  if (openBox) {
+    const hits = el('div', 'flow-hits');
+    const b = el('button', 'btn', 'Show in the flow');
+    b.type = 'button';
+    b.addEventListener('click', openBox);
+    hits.append(b);
+    body.append(hits);
+  }
+  const files = new Map(node.files.map((f) => [f.path, f]));
+  const status = new Map([...changeStatus(true), ...changeStatus(false)]);
+  const pane = el('div', 'file-pane');
+  const show = (path) => {
+    const { from, hunks } = files.get(path);
+    const bar = el('div', 'file-bar');
+    bar.append(fileName(path));
+    if (from) bar.append(el('span', 'ranges', `from ${from}`));
+    bar.append(copyPathButton(path));
+    // The path is the head one, or the base one for a deleted file, whichever side the chip is on.
+    const deleted = status.get(path)?.[0] === 'D';
+    const at = deleted ? cfg.base : sha;
+    if (cfg.forge && at) bar.append(openLink(`${cfg.forge}/blob/${at}/${path}`));
+    // Git shows no lines for a binary or `-diff` file, so it can be deleted with no hunk.
+    const code = !hunks ? el('p', 'none', 'Diff too large to embed')
+      : !hunks.length ? el('p', 'none', deleted ? 'Deleted; no text diff' : 'Moved without a content change')
+      : hunksPre(hunks);
+    pane.replaceChildren(bar, code);
+    if (hunks?.length) scrollCode(code, code.querySelector('.added, .removed'));
+  };
+  if (files.size === 1) body.append(pane);
+  else body.append(fileSplit(new Map(node.files.map((f) => [f.path, f.hunks?.length ?? 0])), [], status, button, pane, show));
+  show(node.files[0].path);
+  const close = showPanel({
+    before,
+    label: `${id} diff`,
+    title: [el('span', 'n', id), el('span', null, node.symbol), el('span', 'detail-kind', 'diff')],
+    tree: files.size > 1 && 'Show folder tree',
+    wrap: true,
+    body: [body],
+    onClose: () => {
+      button.setAttribute('aria-expanded', 'false');
+      button.classList.remove('open');
+      if (panelHasFocus(side)) button.focus({ preventScroll: true });
+    },
+  });
+  button.setAttribute('aria-expanded', 'true');
+  button.classList.add('open');
+  close.focus({ preventScroll: true });
+}
 
 function showCode(text, preview, href, button, before) {
   // The same button again closes its preview.

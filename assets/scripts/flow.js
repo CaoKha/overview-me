@@ -525,8 +525,9 @@ for (const code of out.querySelectorAll('pre > code.language-flow')) {
   flows.push({ before, side, spec, el: flow, ...drawFlow(arch, spec, isBefore(arch)) });
 }
 
-// Node id chips in the text open their box's files, as a click on the box does: the box in the
-// flow on the same side (Before or After), or the other side when only that one has it.
+// Node id chips in the text open the stop's diff when the page embeds it (a PR map), else their
+// box's files, as a click on the box does: the box in the flow on the same side (Before or After),
+// or the other side when only that one has it.
 const boxesById = new Map();
 for (const box of out.querySelectorAll('.arch .box')) {
   const id = box.querySelector('.n')?.textContent;
@@ -546,22 +547,31 @@ const boxFor = (id, before) => {
 };
 for (const chip of out.querySelectorAll('span.n')) {
   if (chip.closest('.arch')) continue;
+  const id = chip.textContent;
   const before = isBefore(chip);
-  const box = boxFor(chip.textContent, before) || boxFor(chip.textContent, !before);
-  if (!box) continue;
-  const b = el('button', 'n', chip.textContent);
+  const box = boxFor(id, before) || boxFor(id, !before);
+  if (!box && !nodeDiffs[id]) continue;
+  const b = el('button', 'n', id);
   b.type = 'button';
-  b.setAttribute('aria-label', box.getAttribute('aria-label'));
-  // A second click on a box closes its panel; a chip only opens it. From the keyboard (detail 0),
-  // Enter on the box also moves focus into the panel. The chip that last opened the panel stays
-  // highlighted while it is open, so the reader can see where they were in the text.
-  b.addEventListener('click', (ev) => {
+  // A second click on a box closes its panel; opening it from a chip only opens it, while a diff
+  // chip toggles its diff. From the keyboard (detail 0), Enter on the box also moves focus into the
+  // panel. The chip that last opened a panel stays highlighted while it is open, so the reader can
+  // see where they were in the text.
+  const openBox = (ev) => {
     box.opener?.classList.remove('open');
     box.opener = b;
     b.classList.add('open');
     if (box.classList.contains('pinned')) return;
     if (ev.detail) box.click();
     else box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-  });
+  };
+  if (nodeDiffs[id]) {
+    b.setAttribute('aria-label', `${id} ${nodeDiffs[id].symbol}: show diff`);
+    b.setAttribute('aria-expanded', 'false');
+    b.addEventListener('click', () => showNodeDiff(id, b, box && openBox));
+  } else {
+    b.setAttribute('aria-label', box.getAttribute('aria-label'));
+    b.addEventListener('click', openBox);
+  }
   chip.replaceWith(b);
 }
