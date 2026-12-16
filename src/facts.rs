@@ -89,24 +89,25 @@ impl Changes {
 }
 
 #[derive(Default)]
-struct FileDiff {
-    path: String,
-    old_path: String,
-    deleted: bool,
+pub(crate) struct FileDiff {
+    pub(crate) path: String,
+    pub(crate) old_path: String,
+    pub(crate) deleted: bool,
     binary: bool,
     /// A path that is not valid UTF-8; the file is skipped rather than renamed.
     bad_path: bool,
-    renamed: bool,
+    pub(crate) renamed: bool,
     /// A gitlink (submodule pointer, mode 160000): there is no file to show.
     submodule: bool,
-    hunks: Vec<Hunk>,
+    pub(crate) hunks: Vec<Hunk>,
 }
 
-struct Hunk {
-    old_start: u32,
-    new_start: u32,
-    new_count: u32,
-    lines: Vec<String>,
+pub(crate) struct Hunk {
+    pub(crate) old_start: u32,
+    pub(crate) new_start: u32,
+    pub(crate) new_count: u32,
+    /// Each line with its `+`, `-`, ` ` or `\` prefix.
+    pub(crate) lines: Vec<String>,
 }
 
 /// Decodes a C-quoted git path (`"a/\303\251\tx"`) and returns it with the text after the
@@ -245,7 +246,6 @@ fn parse_diff(raw: &[u8]) -> Vec<FileDiff> {
 
 const DIFF_FLAGS: &[&str] = &[
     "diff",
-    "-U0",
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
@@ -422,16 +422,8 @@ pub fn changes_in(
     head: &str,
     path: Option<&str>,
 ) -> Result<Changes> {
-    let range = format!("{base}...{head}");
-    let mut args = DIFF_FLAGS.to_vec();
-    args.extend(["--end-of-options", &range, "--"]);
-    let literal = path.map(|p| format!(":(literal){p}"));
-    if let Some(p) = &literal {
-        args.push(p);
-    }
-    let diff = diff_with_head_attributes(git, head, &args)?;
+    let files = file_diffs(git, base, head, path, 0)?;
     let merge_base = git.merge_base(base, head)?;
-    let files = parse_diff(&diff);
     // Files marked `-diff` in .gitattributes are generated: one check-attr for all of them.
     let paths: Vec<&str> = files
         .iter()
@@ -529,6 +521,29 @@ pub fn changes_in(
         }
     }
     Ok(out)
+}
+
+/// The files `base...head` changes under `path`, with `context` unchanged lines around each change.
+///
+/// # Errors
+/// When git fails.
+pub(crate) fn file_diffs(
+    git: &Git,
+    base: &str,
+    head: &str,
+    path: Option<&str>,
+    context: u32,
+) -> Result<Vec<FileDiff>> {
+    let range = format!("{base}...{head}");
+    let unified = format!("-U{context}");
+    let mut args = DIFF_FLAGS.to_vec();
+    args.extend([unified.as_str(), "--end-of-options", &range, "--"]);
+    let literal = path.map(|p| format!(":(literal){p}"));
+    if let Some(p) = &literal {
+        args.push(p);
+    }
+    let diff = diff_with_head_attributes(git, head, &args)?;
+    Ok(parse_diff(&diff))
 }
 
 /// Which of `paths` have the `diff` attribute unset.

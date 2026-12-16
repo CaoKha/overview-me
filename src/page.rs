@@ -27,6 +27,8 @@ use crate::symbols;
 use crate::validate::{check_criterion_tests, is_numbered, is_sha, site_coverage};
 
 const PREVIEW_BUDGET: usize = 8 * 1024 * 1024;
+/// With `PREVIEW_BUDGET`, keeps a page under the 16 MiB a Claude artifact holds.
+const DIFF_BUDGET: usize = 4 * 1024 * 1024;
 const TEMPLATE: &str = include_str!("../assets/overview.html");
 /// The page stylesheet, in cascade order.
 const STYLE: &str = concat!(
@@ -331,6 +333,10 @@ pub fn run(
         }
     }
     let snippets = budget_previews(snippets, PREVIEW_BUDGET);
+    let diffs = match pr_map.as_ref().zip(head) {
+        Some((map, head)) => node_diffs(git, map, head, &mut highlights)?,
+        None => serde_json::json!({}),
+    };
     let title = text
         .lines()
         .find_map(|l| l.strip_prefix("# "))
@@ -358,6 +364,7 @@ pub fn run(
         cited_at.as_deref(),
         &changed,
         &snippets,
+        &diffs,
         &themes,
     );
     std::fs::write(&out, page).with_context(|| format!("writing {}", out.display()))?;
@@ -561,6 +568,134 @@ fn changed_files(git: &Git, base: &str, head: &str) -> Value {
     Value::Array(changed)
 }
 
+/// Each stop's share of `git diff -U3 base...head`, keyed by node id, for its chips: per file, the
+/// hunks that touch its sites, every hunk of a file it deletes, and the files it moves. A file whose
+/// hunks would pass `DIFF_BUDGET` keeps `hunks: null`.
+fn node_diffs(
+    git: &Git,
+    map: &ChangeMap,
+    head: &str,
+    highlights: &mut crate::highlight::Highlights,
+) -> Result<Value> {
+    let files = facts::file_diffs(git, &map.base, head, map.path.as_deref(), 3)?;
+    let merge_base = git.merge_base(&map.base, head)?;
+    let mut spans: HashMap<(String, String), Option<Rc<[Value]>>> = HashMap::new();
+    let mut spans_at = |rev: &str, path: &str| {
+        spans
+            .entry((rev.to_owned(), path.to_owned()))
+            .or_insert_with(|| {
+                let text = git.show(rev, path)?;
+                highlights.lines(path, &text).map(Rc::from)
+            })
+            .clone()
+    };
+    let mut used = 0;
+    let mut out = serde_json::Map::new();
+    for node in &map.nodes {
+        let mut shown: Vec<(&facts::FileDiff, Vec<&facts::Hunk>)> = Vec::new();
+        for site in &node.sites {
+            if shown.iter().any(|(file, _)| file.path == site.file) {
+                continue;
+            }
+            let Some(file) = files.iter().find(|f| !f.deleted && f.path == site.file) else {
+                continue;
+            };
+            let hunks = file
+                .hunks
+                .iter()
+                .filter(|hunk| {
+                    node.sites
+                        .iter()
+                        .any(|site| site.file == file.path && touches(hunk, site))
+                })
+                .collect();
+            shown.push((file, hunks));
+        }
+        // Code moved out of a test path is both a rename and a site: list it once.
+        let whole = node
+            .deletions
+            .iter()
+            .filter_map(|d| files.iter().find(|f| f.deleted && f.path == d.file))
+            .chain(
+                node.renames
+                    .iter()
+                    .filter_map(|r| files.iter().find(|f| f.renamed && f.path == r.to)),
+            );
+        for file in whole {
+            if !shown.iter().any(|(shown, _)| shown.path == file.path) {
+                shown.push((file, file.hunks.iter().collect()));
+            }
+        }
+        let mut entries = Vec::new();
+        for (file, hunks) in shown {
+            let base = spans_at(&merge_base, &file.old_path);
+            let head = spans_at(head, &file.path);
+            let hunks: Vec<Value> = hunks
+                .into_iter()
+                .map(|hunk| hunk_json(hunk, base.as_deref(), head.as_deref()))
+                .collect();
+            let mut entry = serde_json::json!({ "path": file.path, "hunks": hunks });
+            if file.renamed {
+                entry["from"] = file.old_path.clone().into();
+            }
+            let size = script_json(entry.to_string()).len();
+            if used + size > DIFF_BUDGET {
+                entry["hunks"] = Value::Null;
+            } else {
+                used += size;
+            }
+            entries.push(entry);
+        }
+        out.insert(
+            node.id.clone(),
+            serde_json::json!({ "symbol": node.symbol, "caption": node.caption, "files": entries }),
+        );
+    }
+    Ok(Value::Object(out))
+}
+
+/// Whether `hunk`'s head lines, context included, reach `site`.
+fn touches(hunk: &facts::Hunk, site: &Site) -> bool {
+    let end = hunk.new_start + hunk.new_count.saturating_sub(1);
+    hunk.new_start <= site.end && end >= site.start
+}
+
+/// A hunk as `{ old, new, lines, hl? }`: its first base and head line numbers, its lines with their
+/// `+`, `-` or ` ` prefix, and each line's syntax spans from the side it comes from.
+fn hunk_json(hunk: &facts::Hunk, base: Option<&[Value]>, head: Option<&[Value]>) -> Value {
+    let (mut old, mut new) = (hunk.old_start as usize, hunk.new_start as usize);
+    let mut lines = Vec::new();
+    let mut hl = Vec::new();
+    for line in &hunk.lines {
+        let (side, at) = match line.as_bytes().first() {
+            Some(b'+') => {
+                new += 1;
+                (head, new - 1)
+            }
+            Some(b'-') => {
+                old += 1;
+                (base, old - 1)
+            }
+            // "\ No newline at end of file"
+            Some(b'\\') => continue,
+            _ => {
+                old += 1;
+                new += 1;
+                (head, new - 1)
+            }
+        };
+        lines.push(line.as_str());
+        let spans = side.and_then(|spans| spans.get(at.checked_sub(1)?));
+        hl.push(spans.cloned().unwrap_or_else(|| Value::Array(Vec::new())));
+    }
+    let mut out =
+        serde_json::json!({ "old": hunk.old_start, "new": hunk.new_start, "lines": lines });
+    if base.is_some() || head.is_some() {
+        out["hl"] = hl.into();
+    }
+    out
+}
+
 // Keep citations before context, merging adjacent windows so each source line appears once.
 // `hl` holds each line's syntax spans (see `crate::highlight`); a window carries its own lines'.
 fn preview_windows(text: &str, ranges: &[(usize, usize)], hl: Option<&[Value]>) -> Value {
@@ -689,6 +824,7 @@ fn read_themes(paths: &[PathBuf]) -> Result<String> {
 /// "sha <40 hex>" from the header line); `base` is the commit for references under Before.
 /// `head` remains available for embedded `snippets` even when forge links are disabled.
 /// `changed` is the files the change touches (see `changed_files`), or null.
+/// `diffs` is each stop's diff for its chips (see `node_diffs`).
 /// `themes` is extra palette CSS, added after the page stylesheet (see `read_themes`).
 #[allow(clippy::too_many_arguments)]
 pub fn render(
@@ -700,6 +836,7 @@ pub fn render(
     head: Option<&str>,
     changed: &Value,
     snippets: &Value,
+    diffs: &Value,
     themes: &str,
 ) -> String {
     let config = serde_json::json!({ "forge": forge, "sha": sha, "base": base, "head": head, "changed": changed })
@@ -711,6 +848,7 @@ pub fn render(
         ("MD", guard(md)),
         ("CONFIG", script_json(config)),
         ("CODE", script_json(snippets.to_string())),
+        ("DIFFS", script_json(diffs.to_string())),
     ];
     // One pass over the template, so placeholder-like text inside the values is left alone.
     let mut out = String::with_capacity(TEMPLATE.len() + STYLE.len() + SCRIPT.len() + md.len());
@@ -1222,6 +1360,107 @@ mod tests {
     }
 
     #[test]
+    fn node_diffs_give_each_stop_its_own_hunks_and_its_deleted_and_moved_files() {
+        let repo = TempRepo::new("page-node-diffs");
+        let lines = |changed: &[usize]| -> String {
+            (1..=20)
+                .map(|n| {
+                    if changed.contains(&n) {
+                        format!("n{n}\n")
+                    } else {
+                        format!("l{n}\n")
+                    }
+                })
+                .collect()
+        };
+        repo.write("a.txt", &lines(&[]));
+        repo.write("gone.txt", "bye\n");
+        repo.write("moved.txt", "same\n");
+        repo.write("old.txt", &lines(&[]));
+        let base = repo.commit("base");
+        repo.write("a.txt", &lines(&[2, 18]));
+        repo.git(&["rm", "-q", "gone.txt"]);
+        repo.git(&["rm", "-q", "moved.txt", "old.txt"]);
+        repo.write("dir/moved.txt", "same\n");
+        repo.write("new.txt", &lines(&[10]));
+        let head = repo.commit("head");
+        let map: ChangeMap = serde_json::from_value(serde_json::json!({
+            "version": 1, "base": base, "head": head, "criteria": [], "edges": [], "tour": ["N1", "N2", "N3"],
+            "nodes": [
+                {"id": "N1", "symbol": "top", "lane": "code", "risk": "skim", "caption": "Top line",
+                 "criteria": [], "touchedByTest": false,
+                 "sites": [{"file": "a.txt", "start": 2, "end": 2}]},
+                {"id": "N2", "symbol": "bottom", "lane": "code", "risk": "skim", "caption": "Bottom line",
+                 "criteria": [], "touchedByTest": false,
+                 "sites": [{"file": "a.txt", "start": 18, "end": 18}],
+                 "deletions": [{"file": "gone.txt"}],
+                 "renames": [{"from": "moved.txt", "to": "dir/moved.txt"}]},
+                {"id": "N3", "symbol": "moved", "lane": "code", "risk": "skim", "caption": "Edited move",
+                 "criteria": [], "touchedByTest": false,
+                 "sites": [{"file": "new.txt", "start": 10, "end": 10}],
+                 "renames": [{"from": "old.txt", "to": "new.txt"}]}
+            ]
+        }))
+        .expect("map");
+        let git = Git::new(repo.path());
+        let mut highlights = crate::highlight::Highlights::new();
+
+        let diffs = node_diffs(&git, &map, &head, &mut highlights).expect("diffs");
+
+        assert_eq!(
+            diffs["N1"],
+            serde_json::json!({"symbol": "top", "caption": "Top line", "files": [{"path": "a.txt", "hunks": [
+                {"old": 1, "new": 1, "lines": [" l1", "-l2", "+n2", " l3", " l4", " l5"]}
+            ]}]})
+        );
+        assert_eq!(
+            diffs["N2"]["files"],
+            serde_json::json!([
+                {"path": "a.txt", "hunks": [
+                    {"old": 15, "new": 15, "lines": [" l15", " l16", " l17", "-l18", "+n18", " l19", " l20"]}
+                ]},
+                {"path": "gone.txt", "hunks": [{"old": 1, "new": 0, "lines": ["-bye"]}]},
+                {"path": "dir/moved.txt", "from": "moved.txt", "hunks": []}
+            ])
+        );
+        assert_eq!(
+            diffs["N3"]["files"],
+            serde_json::json!([{"path": "new.txt", "from": "old.txt", "hunks": [
+                {"old": 7, "new": 7, "lines": [" l7", " l8", " l9", "-l10", "+n10", " l11", " l12", " l13"]}
+            ]}])
+        );
+    }
+
+    #[test]
+    fn hunk_spans_come_from_the_side_of_each_line() {
+        let hunk = facts::Hunk {
+            old_start: 4,
+            new_start: 4,
+            new_count: 2,
+            lines: vec![
+                " same".into(),
+                "-old".into(),
+                "+new".into(),
+                "\\ No newline at end of file".into(),
+            ],
+        };
+        let spans = |tag: &str| -> Vec<Value> {
+            (1..=6)
+                .map(|n| serde_json::json!([0, 1, format!("{tag}{n}")]))
+                .collect()
+        };
+
+        let json = hunk_json(&hunk, Some(&spans("base")), Some(&spans("head")));
+
+        assert_eq!(json["lines"], serde_json::json!([" same", "-old", "+new"]));
+        assert_eq!(
+            json["hl"],
+            serde_json::json!([[0, 1, "head4"], [0, 1, "base5"], [0, 1, "head5"]])
+        );
+        assert!(hunk_json(&hunk, None, None).get("hl").is_none());
+    }
+
+    #[test]
     fn pr_page_rejects_hand_written_map_sections() {
         let repo = TempRepo::new("page-map-heading");
         let md = pr_fixture(&repo);
@@ -1364,11 +1603,14 @@ mod tests {
             None,
             &Value::Null,
             &serde_json::json!({"a.rs": "</script>"}),
+            &serde_json::json!({"N1": {"caption": "</script>"}}),
             ":root[data-palette=\"mine\"] { --bg: red; }\n",
         );
         assert!(page.contains("<title>a&lt;b</title>"));
         assert!(page.contains(r#"{"a.rs":"\u003c/script>"}"#));
         assert!(!page.contains("{{CODE}}"));
+        assert!(page.contains("{\"N1\":{\"caption\":\"\\u003c/script>\"}}"));
+        assert!(!page.contains("{{DIFFS}}"));
         assert!(page.contains("<\\/SCRIPT> <\\!-- x {{CONFIG}}"));
         assert!(page.contains(r#""forge":"https://h/o/r""#));
         assert!(!page.contains("{{MD}}") && !page.contains("{{TITLE}}"));
