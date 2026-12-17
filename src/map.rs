@@ -7,8 +7,8 @@ use anyhow::{Context, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// A spec-linked map of one change, stored at `<git-common-dir>/overview-me/<head-sha>.json`.
-/// Tests never become nodes: a criterion names the tests that prove it, and `touchedByTest` is a computed hint.
+/// A map of one change, stored at `<git-common-dir>/overview-me/<head-sha>.json`.
+/// Tests never become nodes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[schemars(title = "Change map v1")]
@@ -25,92 +25,10 @@ pub struct ChangeMap {
     /// Full sha of the head commit.
     #[schemars(pattern(r"^[0-9a-f]{40}$"))]
     pub head: String,
-    /// Path of the spec the criteria come from.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spec: Option<String>,
-    pub criteria: Vec<Criterion>,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
     /// Every node id once, in reading order.
     pub tour: Vec<String>,
-    /// What a careful reader could miss, most important first. Empty means nothing qualifies.
-    #[serde(default)]
-    #[schemars(length(max = 5))]
-    pub callouts: Vec<Callout>,
-}
-
-/// One thing a careful reader could miss, at a place inside one node's sites.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Callout {
-    pub tag: CalloutTag,
-    /// The node it is about.
-    #[schemars(pattern(r"^N[0-9]+$"))]
-    pub node: String,
-    /// Path relative to the repo root; with `line`, inside one of the node's sites.
-    pub file: String,
-    #[schemars(range(min = 1))]
-    pub line: u32,
-    /// One sentence: what a reader could miss, and when it matters.
-    #[schemars(length(min = 1))]
-    pub note: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum CalloutTag {
-    /// Changes a contract that an existing caller, user or stored data relies on.
-    Breaking,
-    /// Touches auth, input checks, secrets or permissions.
-    Security,
-    /// Needs a deploy order, a backfill or a data change.
-    Migration,
-    /// Depends on timing or ordering between concurrent work.
-    Race,
-    /// Changes the cost of a hot path, a query or a loop.
-    Perf,
-    /// Anything else that is easy to misread.
-    Subtle,
-}
-
-/// One thing the change claims to do.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Criterion {
-    #[schemars(pattern(r"^REF-[0-9]+$"))]
-    pub id: String,
-    #[schemars(length(min = 1))]
-    pub text: String,
-    /// `<spec file>#<heading-slug>`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(pattern(r"^.+#[a-z0-9-]+$"))]
-    pub spec_ref: Option<String>,
-    pub status: Status,
-    /// The tests that prove this criterion. Empty means untested.
-    pub tests: Vec<TestRef>,
-}
-
-/// A test declaration at head: the line of `test(`/`it(`/`describe(` or `#[test]`, and its name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TestRef {
-    /// Path relative to the repo root.
-    pub file: String,
-    #[schemars(range(min = 1))]
-    pub line: u32,
-    /// The test's name: the string passed to `test(`, or the function name.
-    #[schemars(length(min = 1))]
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Status {
-    Implemented,
-    /// Some of the logic lives outside this diff.
-    Partial,
-    /// Claimed, but no code in the diff does it.
-    Missing,
 }
 
 /// A group of changed code that reads as one stop: one symbol, or the same edit at several sites.
@@ -129,10 +47,6 @@ pub struct Node {
     /// One line: what changed and why.
     #[schemars(length(min = 1))]
     pub caption: String,
-    /// Criterion ids this node implements.
-    pub criteria: Vec<String>,
-    /// Computed hint: a changed test file references the node's exported symbol. Not proof.
-    pub touched_by_test: bool,
     /// The main site first. Empty only for a node that just deletes or moves files.
     pub sites: Vec<Site>,
     /// Deleted non-test files this node explains; each deleted file is in exactly one node.
@@ -217,7 +131,8 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_rejected() {
-        let json = r#"{"version":1,"base":"a","head":"b","criteria":[],"nodes":[],"edges":[],"tour":[],"extra":1}"#;
+        let json =
+            r#"{"version":1,"base":"a","head":"b","nodes":[],"edges":[],"tour":[],"extra":1}"#;
         let err = serde_json::from_str::<ChangeMap>(json).expect_err("extra key must fail");
         assert!(err.to_string().contains("unknown field `extra`"), "{err}");
     }

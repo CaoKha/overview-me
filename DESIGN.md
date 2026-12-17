@@ -26,8 +26,8 @@ code highlighting and mermaid diagrams included, follows it.
 | `--on-hl` | Text and icons on `--hl` |
 | `--ok`, `--ok-bg` | Added, passing; strings in code |
 | `--warn`, `--warn-bg` | Warnings, located flow boxes; functions and titles in code |
-| `--bad`, `--bad-bg` | Removed, failing, high-severity findings |
-| `--id`, `--id-bg` | Node ids, note chips; numbers, constants and types in code |
+| `--bad`, `--bad-bg` | Removed, failing |
+| `--id`, `--id-bg` | Node ids; numbers, constants and types in code |
 | `--link` | Links; keywords in code, keys in data files |
 | `--secondary` | Button fill, hovered and current tree rows |
 

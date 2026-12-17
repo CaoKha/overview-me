@@ -9,7 +9,7 @@ if (h1) {
     h1.textContent = parts.join(' · ');
   }
   header.append(h1);
-  // "14 stops", "spec: none", "sha <hex>", "base...head" and dates become labelled facts.
+  // "14 stops", "label: value", "sha <hex>", "base...head" and dates become labelled facts.
   const meta = header.nextElementSibling;
   if (meta && meta.tagName === 'P' && meta.textContent.includes(' · ')) {
     const facts = el('div', 'facts');

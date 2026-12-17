@@ -14,7 +14,6 @@ pub struct Symbol {
     pub ident: String,
     pub start: usize,
     pub end: usize,
-    pub exported: bool,
 }
 
 #[derive(Debug, Default)]
@@ -29,11 +28,6 @@ pub struct Parsed {
     pub locals: Vec<(String, usize, usize)>,
     /// Local names from TypeScript and JavaScript namespace imports.
     pub namespaces: HashSet<String>,
-    /// Test declarations: `test(`/`it(`/`describe(` calls, or `#[test]` functions.
-    pub tests: Vec<TestDecl>,
-    /// Comment nodes as (start row, start byte, end row, end byte), 0-based, end exclusive.
-    /// In document order and non-overlapping: collection skips children of each comment.
-    pub comments: Vec<(usize, usize, usize, usize)>,
 }
 
 /// An identifier in the code.
@@ -61,36 +55,10 @@ pub enum Role {
     Package,
 }
 
-/// A test declaration: its name and the line of `test(` or `#[test]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TestDecl {
-    pub name: String,
-    pub line: usize,
-}
-
 impl Parsed {
     /// The innermost symbol that contains `line`.
     pub fn symbol_at(&self, line: usize) -> Option<&Symbol> {
         symbol_at(&self.symbols, line)
-    }
-
-    /// Whether a line (1-based) holds only comment text: every non-blank byte lies inside a
-    /// comment node. Blank lines count as comment-only.
-    pub fn is_comment_line(&self, line: usize, text: &str) -> bool {
-        let row = line.saturating_sub(1);
-        let covered = |col: usize| {
-            let point = (row, col);
-            let next = self
-                .comments
-                .partition_point(|&(_, _, er, ec)| (er, ec) <= point);
-            self.comments
-                .get(next)
-                .is_some_and(|&(sr, sc, _, _)| (sr, sc) <= point)
-        };
-        // Every non-blank byte must be comment text: `/* a */ run() /* b */` is code.
-        text.char_indices()
-            .filter(|(_, c)| !c.is_whitespace())
-            .all(|(i, _)| covered(i))
     }
 
     /// Whether `r` names a local variable or parameter, not a top-level or imported name.
@@ -161,26 +129,9 @@ impl Lang {
         }
     }
 
-    /// Whether `path` is a file whose tests the language's runner collects: pytest reads
-    /// `test_*.py` and `*_test.py`, `go test` reads `*_test.go`. Other languages mark tests in code.
-    fn collects_tests(self, path: &str) -> bool {
-        let file = file_name(path);
-        let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
-        match self {
-            Self::Python => stem.starts_with("test_") || stem.ends_with("_test"),
-            Self::Go => stem.ends_with("_test"),
-            _ => true,
-        }
-    }
-
     fn separator(self) -> &'static str {
         if self == Self::Rust { "::" } else { "." }
     }
-}
-
-/// Whether an ordinary source file can hold inline test modules.
-pub(crate) fn holds_inline_tests(path: &str) -> bool {
-    Lang::of(path) == Some(Lang::Rust)
 }
 
 /// Whether `path` is in a language this tool can parse.
@@ -218,10 +169,6 @@ pub fn parse(path: &str, source: &str) -> Result<Option<Parsed>> {
     if lang == Lang::Go {
         collect_go_package_refs(tree.root_node(), src, &mut parsed);
     }
-    if lang.collects_tests(path) {
-        collect_tests(lang, tree.root_node(), src, &mut parsed.tests);
-    }
-    collect_comments(lang, tree.root_node(), &mut parsed.comments);
     Ok(Some(parsed))
 }
 
@@ -424,7 +371,7 @@ fn go_local_before(name: Node<'_>, src: &[u8]) -> bool {
 fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, out: &mut Parsed) {
     let mut cursor = container.walk();
     for child in container.named_children(&mut cursor) {
-        let (decl, exported) = if child.kind() == "export_statement" {
+        let decl = if child.kind() == "export_statement" {
             let anonymous = child
                 .child_by_field_name("value")
                 .map(|v| {
@@ -447,7 +394,7 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
                     )
                 });
             match child.child_by_field_name("declaration").or(anonymous) {
-                Some(d) => (d, true),
+                Some(d) => d,
                 None => continue,
             }
         } else if child.kind() == "expression_statement"
@@ -455,13 +402,9 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
                 .named_child(0)
                 .filter(|m| m.kind() == "internal_module")
         {
-            (m, false)
+            m
         } else {
-            let mut c = child.walk();
-            let public = child
-                .children(&mut c)
-                .any(|n| n.kind() == "visibility_modifier");
-            (child, public)
+            child
         };
         let Some((ident, kind, body)) = declaration(lang, decl, src) else {
             continue;
@@ -489,13 +432,6 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
                 continue;
             }
         }
-        // Python and Go have no visibility keyword: Python marks private names with a leading
-        // underscore, Go exports names that start with a capital letter.
-        let exported = match lang {
-            Lang::Python => !ident.starts_with('_'),
-            Lang::Go => ident.starts_with(char::is_uppercase),
-            _ => exported,
-        };
         let name = match (lang, kind) {
             (Lang::Go, "method") => match go_receiver(decl, src) {
                 Some(receiver) => format!("{receiver}.{ident}"),
@@ -511,7 +447,6 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
             ident,
             start,
             end,
-            exported,
         });
     }
 }
@@ -564,195 +499,6 @@ fn requires_test(predicate: &str) -> bool {
         !any.is_empty() && any.iter().all(|a| requires_test(a))
     } else {
         predicate.trim_end_matches(',') == "test"
-    }
-}
-
-const TEST_CALLS: [&str; 3] = ["test", "it", "describe"];
-
-/// `#[test]`, `#[tokio::test]`, `#[rstest]`: the attribute path ends in `test`. `#[cfg(test)]` does not.
-fn is_test_attribute(attr: &str) -> bool {
-    attribute_path(attr).ends_with("test")
-}
-
-fn attribute_path(attr: &str) -> &str {
-    attr.trim()
-        .trim_start_matches("#[")
-        .trim_end_matches(']')
-        .split(|c: char| c == '(' || c == '=' || c.is_whitespace())
-        .next()
-        .unwrap_or_default()
-}
-
-fn member_root(member: Node<'_>) -> Option<Node<'_>> {
-    std::iter::successors(member.child_by_field_name("object"), |o| {
-        (o.kind() == "member_expression")
-            .then(|| o.child_by_field_name("object"))
-            .flatten()
-    })
-    .last()
-    .filter(|o| o.kind() == "identifier")
-}
-
-enum TestNode {
-    Runs(TestDecl),
-    Skipped,
-}
-
-fn collect_tests(lang: Lang, node: Node<'_>, src: &[u8], out: &mut Vec<TestDecl>) {
-    match test_decl(lang, node, src) {
-        Some(TestNode::Skipped) => return,
-        Some(TestNode::Runs(decl)) => out.push(decl),
-        None => {}
-    }
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        collect_tests(lang, child, src, out);
-    }
-}
-
-/// `test('name', …)`, `it.only('name', …)`, `describe('name', …)`, a fn with a `#[…test]`
-/// attribute, a Python `def test…`, or a Go `func TestX` / `BenchmarkX` / `FuzzX` / `ExampleX`.
-fn test_decl(lang: Lang, node: Node<'_>, src: &[u8]) -> Option<TestNode> {
-    if lang == Lang::Go {
-        if node.kind() != "function_declaration" {
-            return None;
-        }
-        let name = text(node.child_by_field_name("name")?, src);
-        // `go test` wants `Test` then the end of the name or a non-lowercase letter: not `Testify`.
-        let is_test = ["Test", "Benchmark", "Fuzz", "Example"].iter().any(|p| {
-            name.strip_prefix(p)
-                .is_some_and(|rest| !rest.starts_with(char::is_lowercase))
-        });
-        return is_test.then(|| {
-            TestNode::Runs(TestDecl {
-                name,
-                line: line(node.start_position().row),
-            })
-        });
-    }
-    if lang == Lang::Python {
-        if node.kind() != "function_definition" {
-            return None;
-        }
-        let name = text(node.child_by_field_name("name")?, src);
-        if !name.starts_with("test") {
-            return None;
-        }
-        let skipped = std::iter::successors(node.parent(), Node::parent)
-            .filter(|p| p.kind() == "decorated_definition")
-            .any(|p| {
-                let mut cursor = p.walk();
-                p.named_children(&mut cursor)
-                    .filter(|d| d.kind() == "decorator")
-                    .any(|d| is_skip_mark(&text(d, src)))
-            });
-        return Some(if skipped {
-            TestNode::Skipped
-        } else {
-            TestNode::Runs(TestDecl {
-                name,
-                line: line(node.start_position().row),
-            })
-        });
-    }
-    if lang == Lang::Rust {
-        if node.kind() != "function_item" {
-            return None;
-        }
-        let attrs: Vec<Node<'_>> =
-            std::iter::successors(node.prev_named_sibling(), Node::prev_named_sibling)
-                .take_while(|a| {
-                    matches!(
-                        a.kind(),
-                        "attribute_item" | "line_comment" | "block_comment"
-                    )
-                })
-                .filter(|a| a.kind() == "attribute_item")
-                .collect();
-        let test = attrs.iter().find(|a| is_test_attribute(&text(**a, src)))?;
-        if attrs
-            .iter()
-            .any(|a| attribute_path(&text(*a, src)) == "ignore")
-        {
-            return Some(TestNode::Skipped);
-        }
-        return Some(TestNode::Runs(TestDecl {
-            name: text(node.child_by_field_name("name")?, src),
-            line: line(test.start_position().row),
-        }));
-    }
-    if node.kind() != "call_expression" {
-        return None;
-    }
-    let callee = node.child_by_field_name("function")?;
-    // `test(`, `it.only(`, or `test.for(cases)(` / `test.each(cases)(`: find the root identifier.
-    let chain = match callee.kind() {
-        "identifier" | "member_expression" => callee,
-        "call_expression" => callee
-            .child_by_field_name("function")
-            .filter(|f| f.kind() == "member_expression")?,
-        _ => return None,
-    };
-    let root = match chain.kind() {
-        "identifier" => chain,
-        _ => member_root(chain)?,
-    };
-    let name = text(root, src);
-    if let Some(off) = name.strip_prefix('x')
-        && TEST_CALLS.contains(&off)
-    {
-        return Some(TestNode::Skipped);
-    }
-    // `fooTest(` covers vitest fixtures made with `const fooTest = test.extend(…)`.
-    if !TEST_CALLS.contains(&name.as_str()) && !name.ends_with("Test") {
-        return None;
-    }
-    if text(chain, src)
-        .split('.')
-        .any(|p| matches!(p.split_whitespace().last(), Some("skip" | "todo" | "fixme")))
-    {
-        return Some(TestNode::Skipped);
-    }
-    let first = node.child_by_field_name("arguments")?.named_child(0)?;
-    if !matches!(first.kind(), "string" | "template_string") {
-        return None;
-    }
-    let raw = text(first, src);
-    let name = raw
-        .get(1..raw.len().saturating_sub(1))
-        .unwrap_or_default()
-        .to_owned();
-    Some(TestNode::Runs(TestDecl {
-        name,
-        line: line(node.start_position().row),
-    }))
-}
-
-fn is_skip_mark(decorator: &str) -> bool {
-    let mark: String = decorator.split_whitespace().collect();
-    let mark = mark.trim_start_matches('@');
-    ["pytest.mark.skip", "mark.skip", "unittest.skip"]
-        .iter()
-        .any(|m| {
-            mark.strip_prefix(m)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('('))
-        })
-}
-
-/// Comment nodes, plus Python docstrings: a statement that is only a string literal.
-fn collect_comments(lang: Lang, node: Node<'_>, out: &mut Vec<(usize, usize, usize, usize)>) {
-    let docstring = lang == Lang::Python
-        && node.kind() == "expression_statement"
-        && node.named_child_count() == 1
-        && node.named_child(0).is_some_and(|s| s.kind() == "string");
-    if docstring || node.kind().ends_with("comment") {
-        let (a, b) = (node.start_position(), node.end_position());
-        out.push((a.row, a.column, b.row, b.column));
-        return;
-    }
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        collect_comments(lang, child, out);
     }
 }
 
@@ -977,11 +723,11 @@ fn collect_import_part(part: Node<'_>, src: &[u8], out: &mut Parsed) {
 mod tests {
     use super::*;
 
-    fn names(parsed: &Parsed) -> Vec<(&str, usize, usize, bool)> {
+    fn names(parsed: &Parsed) -> Vec<(&str, usize, usize)> {
         let mut v: Vec<_> = parsed
             .symbols
             .iter()
-            .map(|s| (s.name.as_str(), s.start, s.end, s.exported))
+            .map(|s| (s.name.as_str(), s.start, s.end))
             .collect();
         v.sort_by_key(|s| s.1);
         v
@@ -1083,12 +829,7 @@ mod tests {
             .expect("typescript is supported");
         assert_eq!(
             names(&parsed),
-            vec![
-                ("f", 3, 5, true),
-                ("T", 7, 9, false),
-                ("C", 11, 13, false),
-                ("C.m", 12, 12, false)
-            ]
+            vec![("f", 3, 5), ("T", 7, 9), ("C", 11, 13), ("C.m", 12, 12)]
         );
         assert_eq!(
             parsed.symbol_at(12).map(|s| s.name.as_str()),
@@ -1105,7 +846,7 @@ mod tests {
             .expect("rust is supported");
         assert_eq!(
             names(&parsed),
-            vec![("S", 3, 3, true), ("S", 5, 7, false), ("S::go", 6, 6, true)]
+            vec![("S", 3, 3), ("S", 5, 7), ("S::go", 6, 6)]
         );
         assert!(parsed.in_tests(11));
     }
@@ -1178,66 +919,6 @@ function call(obj: Local) {
     }
 
     #[test]
-    fn test_declarations_are_found() {
-        let ts = "describe('outer', () => {\n  it.only(\"does x\", () => {})\n  test(`y`, () => {})\n  helper('z')\n  liquidationTest('w', () => {})\n  test.for([1])('v %i', () => {})\n})\n";
-        let parsed = parse("a.test.ts", ts).expect("parses").expect("typescript");
-        let got: Vec<_> = parsed
-            .tests
-            .iter()
-            .map(|t| (t.name.as_str(), t.line))
-            .collect();
-        assert_eq!(
-            got,
-            vec![("outer", 1), ("does x", 2), ("y", 3), ("w", 5), ("v %i", 6)]
-        );
-
-        let skipped = "it.todo('later')\ntest.skip('off', () => {})\ndescribe.skip.each([1])('x', () => {})\nit.skipIf(ci)('flaky', () => {})\n";
-        let parsed = parse("b.test.ts", skipped)
-            .expect("parses")
-            .expect("typescript");
-        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(got, vec!["flaky"], "todo and skip never run");
-
-        let inside = "describe.skip('off', () => {\n  it('a', () => {})\n})\ntest.fixme('broken', () => {})\ntest. /* off */ skip('c', () => {})\ndescribe.skip.each([1])('suite %i', () => {\n  test('inside skipped suite', () => {})\n})\nxit('x', () => {})\nxdescribe('xd', () => { test('b', () => {}) })\ntest('on', () => {})\n";
-        let parsed = parse("c.test.ts", inside)
-            .expect("parses")
-            .expect("typescript");
-        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(got, vec!["on"], "a skipped suite skips its tests");
-
-        let rs = "#[test]\n#[ignore]\nfn slow() {}\n#[ignore]\n// flaky on CI\n#[test]\nfn commented() {}\n#[ignore = \"flaky\"]\n#[test]\nfn flaky() {}\n#[test]\nfn on() {}\n";
-        let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
-        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(got, vec!["on"], "#[ignore] tests do not run");
-
-        let py = "import pytest\n\n@pytest.mark.skip\ndef test_off():\n    pass\n\n@pytest.mark.skip(reason='x')\ndef test_off2():\n    pass\n\n@pytest.mark.skipif(ci, reason='x')\ndef test_maybe():\n    pass\n\n@pytest.mark.skip (reason='x')\ndef test_spaced():\n    pass\n\n@pytest.mark.skip\nclass TestOff:\n    def test_inside(self):\n        pass\n\nfrom pytest import mark\n\n@mark.skip\ndef test_alias():\n    pass\n\ndef test_on():\n    pass\n";
-        let parsed = parse("test_a.py", py).expect("parses").expect("python");
-        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(got, vec!["test_maybe", "test_on"], "pytest skip marks");
-
-        let rs = "mod tests {\n    #[test]\n    fn works() {}\n    fn helper() {}\n}\n";
-        let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
-        let got: Vec<_> = parsed
-            .tests
-            .iter()
-            .map(|t| (t.name.as_str(), t.line))
-            .collect();
-        assert_eq!(got, vec![("works", 2)]);
-    }
-
-    #[test]
-    fn rust_test_attributes_need_a_test_path() {
-        let rs = "#[cfg(test)]\nfn helper() {}\n#[tokio::test]\nasync fn a() {}\n#[rstest]\nfn b() {}\n#[test_case(1)]\nfn c() {}\n";
-        let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
-        let got: Vec<_> = parsed.tests.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(
-            got,
-            vec!["a", "b"],
-            "cfg(test) and test_case are not test attributes"
-        );
-    }
-
-    #[test]
     fn inline_test_module_range_starts_at_its_attributes() {
         let rs =
             "fn prod() {}\n\n#[cfg(test)]\n#[allow(dead_code)]\nmod tests {\n    fn t() {}\n}\n";
@@ -1269,72 +950,20 @@ function call(obj: Local) {
     }
 
     #[test]
-    fn comment_lines_come_from_the_syntax_tree() {
-        let rs = "fn f(balance: &mut i64) {\n    // note\n    *balance += 1; // trailing\n    /* a */ let x = 1;\n}\n#[cfg(test)]\nmod m {}\n";
-        let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
-        let lines: Vec<&str> = rs.lines().collect();
-        let got: Vec<bool> = (1..=lines.len())
-            .map(|l| parsed.is_comment_line(l, lines[l - 1]))
-            .collect();
-        assert_eq!(
-            got,
-            vec![false, true, false, false, false, false, false],
-            "{lines:?}"
-        );
-    }
-
-    #[test]
-    fn code_between_two_comments_is_code() {
-        let ts = "/* a */ deleteAllUsers() /* b */\n/* a */ /* b */\n";
-        let parsed = parse("x.ts", ts).expect("parses").expect("typescript");
-        assert!(!parsed.is_comment_line(1, "/* a */ deleteAllUsers() /* b */"));
-        assert!(parsed.is_comment_line(2, "/* a */ /* b */"));
-    }
-
-    #[test]
-    fn multiline_comment_ends_before_following_code() {
-        let rs = "/* outer\n   /* nested */\n*/fn f() {}\n";
-        let parsed = parse("lib.rs", rs).expect("parses").expect("rust");
-        let got: Vec<bool> = rs
-            .lines()
-            .enumerate()
-            .map(|(i, text)| parsed.is_comment_line(i + 1, text))
-            .collect();
-        assert_eq!(got, [true, true, false]);
-    }
-
-    #[test]
     fn python_functions_classes_methods_and_constants() {
         let src = "from os import path\n\nLIMIT = 3\n\ndef run(x):\n    return path.join(x)\n\nclass Repo:\n    \"\"\"Stores rows.\"\"\"\n\n    @property\n    def size(self):\n        return 1\n\n    def _load(self):\n        pass\n\n@cache\ndef _helper():\n    pass\n";
         let parsed = parse("app/repo.py", src).expect("parses").expect("python");
         assert_eq!(
             names(&parsed),
             vec![
-                ("LIMIT", 3, 3, true),
-                ("run", 5, 6, true),
-                ("Repo", 8, 16, true),
-                ("Repo.size", 11, 13, true),
-                ("Repo._load", 15, 16, false),
-                ("_helper", 18, 20, false),
+                ("LIMIT", 3, 3),
+                ("run", 5, 6),
+                ("Repo", 8, 16),
+                ("Repo.size", 11, 13),
+                ("Repo._load", 15, 16),
+                ("_helper", 18, 20),
             ]
         );
-        assert!(parsed.is_comment_line(9, "    \"\"\"Stores rows.\"\"\""));
-        assert!(!parsed.is_comment_line(3, "LIMIT = 3"));
-        assert!(parsed.tests.is_empty(), "not a pytest file");
-    }
-
-    #[test]
-    fn python_tests_come_from_pytest_files() {
-        let src = "import pytest\n\ndef test_adds():\n    pass\n\nclass TestRepo:\n    @pytest.mark.slow\n    def test_loads(self):\n        pass\n\n    def helper(self):\n        pass\n";
-        for file in ["tests/test_repo.py", "repo_test.py"] {
-            let parsed = parse(file, src).expect("parses").expect("python");
-            let got: Vec<_> = parsed
-                .tests
-                .iter()
-                .map(|t| (t.name.as_str(), t.line))
-                .collect();
-            assert_eq!(got, vec![("test_adds", 3), ("test_loads", 8)], "{file}");
-        }
     }
 
     #[test]
@@ -1344,11 +973,11 @@ function call(obj: Local) {
         assert_eq!(
             names(&parsed),
             vec![
-                ("Limit", 8, 8, true),
-                ("cache", 10, 12, false),
-                ("Repo", 14, 16, true),
-                ("Repo.Load", 18, 20, true),
-                ("helper", 22, 22, false),
+                ("Limit", 8, 8),
+                ("cache", 10, 12),
+                ("Repo", 14, 16),
+                ("Repo.Load", 18, 20),
+                ("helper", 22, 22),
             ]
         );
         for name in ["Errorf", "Conn"] {
@@ -1364,23 +993,6 @@ function call(obj: Local) {
                 .identifiers
                 .iter()
                 .any(|i| i.name == "conn" && i.role == Role::Package)
-        );
-    }
-
-    #[test]
-    fn go_tests_come_from_test_files() {
-        let src = "package store\n\nfunc TestLoad(t *testing.T) {}\n\nfunc Testify() {}\n\nfunc BenchmarkLoad(b *testing.B) {}\n\nfunc Test_edge(t *testing.T) {}\n";
-        let parsed = parse("store/repo_test.go", src)
-            .expect("parses")
-            .expect("go");
-        let got: Vec<_> = parsed
-            .tests
-            .iter()
-            .map(|t| (t.name.as_str(), t.line))
-            .collect();
-        assert_eq!(
-            got,
-            vec![("TestLoad", 3), ("BenchmarkLoad", 7), ("Test_edge", 9)]
         );
     }
 

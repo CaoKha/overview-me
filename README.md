@@ -14,7 +14,7 @@ Reviewing code is hard. It is harder when you don't know the codebase.
 
 **A big PR doesn't fit in your head.** Halfway through, you forget where you came from and how the parts connect. The flow keeps the whole change on screen: how the code ran before, how it runs now, and which box the code you are reading belongs to.
 
-**The facts must be right.** Claude reads the diff and the code to write the change map and flow diagrams. The CLI checks them against git and rejects the map until it covers every changed line and every cited line and test exists.
+**The facts must be right.** Claude reads the diff and the code to write the change map and flow diagrams. The CLI checks them against git and rejects the map until it covers every changed line and every cited line exists.
 
 The [tutorial](docs/tutorial.md) walks through every feature with screenshots.
 
@@ -42,7 +42,7 @@ Name the skill in your request, or run its command. A skill runs only when you n
 | Ask | Claude Code | pi | You get |
 | --- | --- | --- | --- |
 | "use pr-overview", "use pr-overview to explain PR 3389" | `/overview-me:pr-overview` | `/skill:pr-overview` | the overview of the PR checked out, or of your uncommitted files |
-| "use codebase-overview" | `/overview-me:codebase-overview` | `/skill:codebase-overview` | a map of the repo; PR overviews use it to place a change |
+| "use codebase-overview" | `/overview-me:codebase-overview` | `/skill:codebase-overview` | a map of the repo; PR overviews reuse its module names |
 | "use feature-overview: how does the flow diagram feature work?" | `/overview-me:feature-overview` | `/skill:feature-overview` | one feature traced from its entry points in a single flow |
 
 In Claude Code the overview opens as a private Claude artifact. In pi and other agents, `overview-me page <md> --open` opens the HTML in your browser. In SSH sessions or when the local browser command fails, it gives you a tailnet link that expires after 30 minutes.
