@@ -1,6 +1,6 @@
 # Tutorial: read an overview
 
-This tutorial walks through one real page: the PR overview of overview-me's own PR #85, which shows a box's files as a folder tree beside the code. Every overview page works the same way.
+This tutorial walks through the PR overviews of two of overview-me's own PRs: #169, which refuses references to blank lines, and #85, which shows a box's files as a folder tree beside the code. Every overview page works the same way.
 
 ## 1. Make an overview
 
@@ -30,7 +30,7 @@ The Flow section draws how the code ran before the change and how it runs now, s
 - Hover a box (or tab to it) to trace its links: its arrows and the boxes at their other end light up, and the rest fades.
 - The numbered steps under each diagram follow the code in the order it runs.
 
-![The Before and After flows side by side, with the showCode box hovered and its links traced](images/flow-hover.png)
+![PR #169's Before and After flows side by side, with the check_page box hovered and its links traced](images/flow-hover.png)
 
 ## 4. Open a box
 
@@ -67,7 +67,7 @@ The preview also finds that code in the flow. The boxes that hold those lines ge
 
 If the panel covers the box you are looking for, drag the panel aside or make it narrower.
 
-![The code panel for flow.js:399-401, with the drawFlow, NS and flows boxes ringed in the After flow](images/preview-highlight.png)
+![The code panel for page.rs:789, opened from a step under PR #169's After flow, with the citation_problem box ringed](images/preview-highlight.png)
 
 ## 6. Read in order
 
@@ -77,7 +77,7 @@ If the panel covers the box you are looking for, drag the panel aside or make it
 
 A codebase overview draws the whole repo as modules and how they call each other. It works like the flow: hover a module to trace it, click it for its folder and entry points. PR overviews reuse its module names as lane names.
 
-![The architecture of overview-me itself in dark mode, with the rules and map module pinned and its panel open: rules.json, src/ and schema/ in the folder tree, map.rs in the code view](images/architecture.png)
+![The architecture of overview-me itself in dark mode, with the page module pinned and its panel open: page.rs, explorer.rs, highlight.rs and serve.rs in the folder tree, page.rs in the code view](images/architecture.png)
 
 The **Features** table lists what users can do and the entry points behind each feature. Ask feature-overview how one of those features works to get a single flow. Each box opens the function, handler or store at that stop.
 
