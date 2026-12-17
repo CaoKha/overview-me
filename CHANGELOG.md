@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.41.0](https://github.com/CaoKha/overview-me/compare/v0.40.0...v0.41.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* maps with criteria, callouts or touchedByTest fail to parse. Run the skill again to write a new map.
+
+### Features
+
+* node chips open the stop's git diff ([#172](https://github.com/CaoKha/overview-me/issues/172)) ([b6a9fcf](https://github.com/CaoKha/overview-me/commit/b6a9fcff1e98001e2bbfd3e849086817c581a070))
+* overviews keep only the summary, the flows and the reading order ([#175](https://github.com/CaoKha/overview-me/issues/175)) ([7290229](https://github.com/CaoKha/overview-me/commit/729022972ca511183c7ebe09ff7907a04aa5c61c))
+
 ## [0.40.0](https://github.com/CaoKha/overview-me/compare/v0.39.0...v0.40.0) (2026-12-15)
 
 
