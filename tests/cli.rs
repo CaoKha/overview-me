@@ -152,13 +152,16 @@ fn validate_lists_files_outside_map_coverage() {
     repo.write("logo.bin", "\0\x01\x02");
     repo.write("generated.txt", "generated\n");
     let head = repo.commit("head");
-    repo.write("map.json", &format!(
-        r#"{{"version":1,"base":"{base}","head":"{head}","criteria":[],"nodes":[],"edges":[],"tour":[]}}"#
-    ));
+    repo.write(
+        "map.json",
+        &format!(
+            r#"{{"version":1,"base":"{base}","head":"{head}","nodes":[],"edges":[],"tour":[]}}"#
+        ),
+    );
     let output = stdout(cli(&repo, &["validate", "map.json"]));
     assert_eq!(
         output,
-        "ok: 0 nodes, 0 tour stops, 0 criteria, 0 hunks covered\n\
+        "ok: 0 nodes, 0 tour stops, 0 hunks covered\n\
          not in the map: 1 test file (tests/a.rs)\n\
          not in the map: 1 binary file (logo.bin)\n\
          not in the map: 1 generated file (generated.txt)\n"
@@ -248,13 +251,9 @@ fn page_uses_custom_test_rules() {
         &format!("{head}.json"),
         &serde_json::json!({
             "version": 1, "base": base, "head": head,
-            "criteria": [{
-                "id": "REF-1", "text": "Update app", "status": "implemented",
-                "tests": [{"file": "checks.js", "line": 1, "name": "smoke"}]
-            }],
             "nodes": [{
                 "id": "N1", "symbol": "app", "lane": "code", "risk": "skim",
-                "caption": "Update the result", "criteria": ["REF-1"], "touchedByTest": false,
+                "caption": "Update the result",
                 "sites": [{"file": "app.js", "start": 1, "end": 1}]
             }],
             "edges": [], "tour": ["N1"]
@@ -266,7 +265,6 @@ fn page_uses_custom_test_rules() {
     let out = stdout(cli(&repo, &["--rules", "custom-rules.json", "page", &md]));
     let html = std::fs::read_to_string(repo.path().join(out.trim_end())).expect("read page");
     assert!(html.contains("Not in the map: 1 test file (checks.js)"));
-    assert!(html.contains("`checks.js:1` smoke (indirect)"));
 }
 
 #[test]

@@ -16,7 +16,7 @@ Claude reads the diff and the code, then writes the change map, the flow diagram
 
 ## 2. Find your way
 
-The header shows what the page covers: the commits it compares, the number of stops (pieces of changed code), the number of criteria and the spec it checked against.
+The header shows what the page covers: the commits it compares and the number of stops (pieces of changed code).
 
 On a wide screen, **On this page** on the left lists every section and marks the one you are reading. Click a name to jump to it. On a narrow screen the same list is a bar at the top.
 
@@ -67,22 +67,15 @@ The preview also finds that code in the flow. The boxes that hold those lines ge
 
 If the panel covers the box you are looking for, drag the panel aside or make it narrower.
 
-![The code panel for flow.js:399-401, opened from the entry points, with the drawFlow, NS and flows boxes ringed in the After flow](images/preview-highlight.png)
+![The code panel for flow.js:399-401, with the drawFlow, NS and flows boxes ringed in the After flow](images/preview-highlight.png)
 
-## 6. Check the claims
+## 6. Read in order
 
-The sections after the flow tell you what to trust and where to look:
-
-- **Claims and proof** lists each criterion with the code that implements it and the tests that prove it. A green badge means implemented and proved by a test. A yellow one means untested, or partial when part of the logic lives outside the diff. A red one means missing. Each untested criterion also shows up under Open questions.
-- **Read order** lists every stop in the order to read it: the few places that hold the decisions first, then the rest under Skim. Click an id to open its files, as a click on its box in the flow does.
-- **Watch out** tags what is easy to miss: red for Breaking and Security, yellow for Migration, Race and Perf, orange for Subtle.
-- **Open questions** lists what the code cannot answer, each with the `path:line` it is about.
-
-![Claims and proof with eight untested criteria, then Read first and Watch out](images/claims.png)
+**Read order**, at the end of a PR overview, lists every stop in the order to read it: the few places that hold the decisions first, then the rest under Skim. Click an id to open its files, as a click on its box in the flow does.
 
 ## 7. Map a codebase
 
-A codebase overview draws the whole repo as modules and how they call each other. It works like the flow: hover a module to trace it, click it for its folder and entry points. PR overviews use this map to say where a change sits.
+A codebase overview draws the whole repo as modules and how they call each other. It works like the flow: hover a module to trace it, click it for its folder and entry points. PR overviews reuse its module names as lane names.
 
 ![The architecture of overview-me itself in dark mode, with the rules and map module pinned and its panel open: rules.json, src/ and schema/ in the folder tree, map.rs in the code view](images/architecture.png)
 

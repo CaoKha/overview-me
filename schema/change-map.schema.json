@@ -1,28 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Change map v1",
-  "description": "A spec-linked map of one change, stored at `<git-common-dir>/overview-me/<head-sha>.json`.\nTests never become nodes: a criterion names the tests that prove it, and `touchedByTest` is a computed hint.",
+  "description": "A map of one change, stored at `<git-common-dir>/overview-me/<head-sha>.json`.\nTests never become nodes.",
   "type": "object",
   "properties": {
     "base": {
       "description": "Full sha of the base commit; the change is `base...head`.",
       "type": "string",
       "pattern": "^[0-9a-f]{40}$"
-    },
-    "callouts": {
-      "description": "What a careful reader could miss, most important first. Empty means nothing qualifies.",
-      "type": "array",
-      "default": [],
-      "items": {
-        "$ref": "#/$defs/Callout"
-      },
-      "maxItems": 5
-    },
-    "criteria": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Criterion"
-      }
     },
     "edges": {
       "type": "array",
@@ -48,13 +33,6 @@
         "null"
       ]
     },
-    "spec": {
-      "description": "Path of the spec the criteria come from.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
     "tour": {
       "description": "Every node id once, in reading order.",
       "type": "array",
@@ -75,121 +53,11 @@
     "version",
     "base",
     "head",
-    "criteria",
     "nodes",
     "edges",
     "tour"
   ],
   "$defs": {
-    "Callout": {
-      "description": "One thing a careful reader could miss, at a place inside one node's sites.",
-      "type": "object",
-      "properties": {
-        "file": {
-          "description": "Path relative to the repo root; with `line`, inside one of the node's sites.",
-          "type": "string"
-        },
-        "line": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 1
-        },
-        "node": {
-          "description": "The node it is about.",
-          "type": "string",
-          "pattern": "^N[0-9]+$"
-        },
-        "note": {
-          "description": "One sentence: what a reader could miss, and when it matters.",
-          "type": "string",
-          "minLength": 1
-        },
-        "tag": {
-          "$ref": "#/$defs/CalloutTag"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "tag",
-        "node",
-        "file",
-        "line",
-        "note"
-      ]
-    },
-    "CalloutTag": {
-      "oneOf": [
-        {
-          "description": "Changes a contract that an existing caller, user or stored data relies on.",
-          "type": "string",
-          "const": "breaking"
-        },
-        {
-          "description": "Touches auth, input checks, secrets or permissions.",
-          "type": "string",
-          "const": "security"
-        },
-        {
-          "description": "Needs a deploy order, a backfill or a data change.",
-          "type": "string",
-          "const": "migration"
-        },
-        {
-          "description": "Depends on timing or ordering between concurrent work.",
-          "type": "string",
-          "const": "race"
-        },
-        {
-          "description": "Changes the cost of a hot path, a query or a loop.",
-          "type": "string",
-          "const": "perf"
-        },
-        {
-          "description": "Anything else that is easy to misread.",
-          "type": "string",
-          "const": "subtle"
-        }
-      ]
-    },
-    "Criterion": {
-      "description": "One thing the change claims to do.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^REF-[0-9]+$"
-        },
-        "specRef": {
-          "description": "`<spec file>#<heading-slug>`.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^.+#[a-z0-9-]+$"
-        },
-        "status": {
-          "$ref": "#/$defs/Status"
-        },
-        "tests": {
-          "description": "The tests that prove this criterion. Empty means untested.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/TestRef"
-          }
-        },
-        "text": {
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "text",
-        "status",
-        "tests"
-      ]
-    },
     "Deletion": {
       "description": "A file removed by the change.",
       "type": "object",
@@ -248,13 +116,6 @@
           "type": "string",
           "minLength": 1
         },
-        "criteria": {
-          "description": "Criterion ids this node implements.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
         "deletions": {
           "description": "Deleted non-test files this node explains; each deleted file is in exactly one node.",
           "type": "array",
@@ -292,10 +153,6 @@
         "symbol": {
           "type": "string",
           "minLength": 1
-        },
-        "touchedByTest": {
-          "description": "Computed hint: a changed test file references the node's exported symbol. Not proof.",
-          "type": "boolean"
         }
       },
       "additionalProperties": false,
@@ -305,8 +162,6 @@
         "lane",
         "risk",
         "caption",
-        "criteria",
-        "touchedByTest",
         "sites"
       ]
     },
@@ -360,52 +215,6 @@
         "file",
         "start",
         "end"
-      ]
-    },
-    "Status": {
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "implemented"
-          ]
-        },
-        {
-          "description": "Some of the logic lives outside this diff.",
-          "type": "string",
-          "const": "partial"
-        },
-        {
-          "description": "Claimed, but no code in the diff does it.",
-          "type": "string",
-          "const": "missing"
-        }
-      ]
-    },
-    "TestRef": {
-      "description": "A test declaration at head: the line of `test(`/`it(`/`describe(` or `#[test]`, and its name.",
-      "type": "object",
-      "properties": {
-        "file": {
-          "description": "Path relative to the repo root.",
-          "type": "string"
-        },
-        "line": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 1
-        },
-        "name": {
-          "description": "The test's name: the string passed to `test(`, or the function name.",
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "file",
-        "line",
-        "name"
       ]
     }
   }

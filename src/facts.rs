@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use anyhow::{Context, Result};
 
 use crate::git::Git;
-use crate::map::{Rename, TestRef};
+use crate::map::Rename;
 use crate::rules::Rules;
-use crate::symbols::{self, Parsed, Symbol, TestDecl};
+use crate::symbols::{self, Parsed, Symbol};
 
 /// One changed hunk inside one enclosing symbol. Lines are head-side, 1-based, inclusive.
 /// A deletion-only hunk is anchored on the line before the removed lines.
@@ -18,8 +18,6 @@ pub struct Unit {
     pub end: u32,
     pub symbol: String,
     pub ident: Option<String>,
-    pub exported: bool,
-    pub comment_only: bool,
     /// Added head lines; empty for a deletion-only unit.
     pub added: Vec<u32>,
 }
@@ -27,10 +25,6 @@ pub struct Unit {
 impl Unit {
     pub fn contains(&self, line: u32) -> bool {
         self.start <= line && line <= self.end
-    }
-
-    pub(crate) fn tested(&self, tested: &HashSet<String>) -> bool {
-        self.exported && self.ident.as_ref().is_some_and(|i| tested.contains(i))
     }
 }
 
@@ -77,14 +71,6 @@ impl Changes {
             let file = if count == 1 { "file" } else { "files" };
             Some(format!("{count} {kind} {file} ({shown})"))
         })
-    }
-
-    pub(crate) fn exported(&self) -> HashSet<&str> {
-        self.units
-            .iter()
-            .filter(|u| u.exported)
-            .filter_map(|u| u.ident.as_deref())
-            .collect()
     }
 }
 
@@ -385,27 +371,6 @@ fn pieces<'p>(hunk: &Hunk, parsed: Option<&'p Parsed>, base: Option<&Parsed>) ->
     out
 }
 
-/// A unit holds only comments when every added line is a comment line at head and every
-/// removed line was one at the merge base.
-fn comment_only(
-    head: Option<&Parsed>,
-    head_lines: &[&str],
-    base: Option<&Parsed>,
-    base_lines: &[&str],
-    p: &Piece<'_>,
-) -> bool {
-    let all = |parsed: Option<&Parsed>, lines: &[&str], nums: &[u32]| {
-        nums.iter().all(|&n| {
-            let text = lines
-                .get((n as usize).wrapping_sub(1))
-                .copied()
-                .unwrap_or_default();
-            parsed.is_some_and(|ps| ps.is_comment_line(n as usize, text))
-        })
-    };
-    head.is_some() && all(head, head_lines, &p.added) && all(base, base_lines, &p.removed)
-}
-
 /// Reads `base...head` and returns every changed non-test hunk, split per enclosing symbol.
 ///
 /// # Errors
@@ -489,7 +454,6 @@ pub fn changes_in(
             String::new()
         };
         let base_parsed = symbols::parse(&f.old_path, &base_source)?;
-        let base_lines: Vec<&str> = base_source.lines().collect();
         let all_pieces: Vec<Piece<'_>> = f
             .hunks
             .iter()
@@ -497,14 +461,6 @@ pub fn changes_in(
             .collect();
         let code = symbols::is_code(&f.path);
         for p in all_pieces {
-            let comment_only = code
-                && comment_only(
-                    parsed.as_ref(),
-                    &lines,
-                    base_parsed.as_ref(),
-                    &base_lines,
-                    &p,
-                );
             let fallback = if code { "(top-level)" } else { "(file)" };
             out.units.push(Unit {
                 file: f.path.clone(),
@@ -514,8 +470,6 @@ pub fn changes_in(
                     .sym
                     .map_or_else(|| fallback.to_owned(), |s| s.name.clone()),
                 ident: p.sym.map(|s| s.ident.clone()),
-                exported: p.sym.is_some_and(|s| s.exported),
-                comment_only,
                 added: p.added,
             });
         }
@@ -581,49 +535,6 @@ fn generated_paths(git: &Git, head: &str, paths: &[&str]) -> Result<HashSet<Stri
 
 pub(crate) fn to_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
-}
-
-fn test_ref(file: &str, test: &TestDecl) -> TestRef {
-    TestRef {
-        file: file.to_owned(),
-        line: to_u32(test.line),
-        name: test.name.clone(),
-    }
-}
-
-/// Test declarations in `source` (the content of `file`).
-///
-/// # Errors
-/// When the file cannot be parsed.
-pub fn declarations_in(source: &str, file: &str) -> Result<Vec<TestRef>> {
-    let parsed = symbols::parse(file, source)?;
-    Ok(parsed.map_or_else(Vec::new, |p| {
-        p.tests.iter().map(|t| test_ref(file, t)).collect()
-    }))
-}
-
-/// Exported identifiers referenced as whole words in changed test files at `head`.
-pub fn tested_names(
-    git: &Git,
-    head: &str,
-    test_files: &[String],
-    names: &HashSet<&str>,
-) -> HashSet<String> {
-    if test_files.is_empty() || names.is_empty() {
-        return HashSet::new();
-    }
-    let mut lines = String::new();
-    for file in test_files {
-        if let Some(source) = git.show(head, file) {
-            lines.push_str(&source);
-            lines.push('\n');
-        }
-    }
-    names
-        .iter()
-        .filter(|name| contains_word(&lines, name))
-        .map(|&name| name.to_owned())
-        .collect()
 }
 
 pub(crate) fn contains_word(text: &str, name: &str) -> bool {
@@ -710,15 +621,9 @@ mod tests {
     }
 
     #[test]
-    fn tested_names_match_literal_whole_words() {
-        let repo = crate::testutil::TempRepo::new("tested-names");
-        repo.write(
-            "a.test.ts",
-            "test('names', () => (fee(), fee$(), $fee(), fee_extra(), éascii(), asciié(), x$$$()));\nconst values = [\n  b,\n];\n",
-        );
-        let head = repo.commit("test");
-        let git = Git::new(repo.path());
-        let names = HashSet::from([
+    fn words_match_literally_and_whole() {
+        let text = "test('names', () => (fee(), fee$(), $fee(), fee_extra(), éascii(), asciié(), x$$$()));\nconst values = [\n  b,\n];\n";
+        let found: Vec<&str> = [
             "fee",
             "fee$",
             "$fee",
@@ -731,21 +636,21 @@ mod tests {
             "{\n  a,\n}",
             "{\n  b,\n}",
             "",
-        ]);
+        ]
+        .into_iter()
+        .filter(|name| contains_word(text, name))
+        .collect();
         assert_eq!(
-            tested_names(&git, &head, &["a.test.ts".to_owned()], &names),
-            HashSet::from(
-                [
-                    "fee",
-                    "fee$",
-                    "$fee",
-                    "fee_extra",
-                    "ascii",
-                    "$$",
-                    "{\n  b,\n}",
-                ]
-                .map(String::from)
-            ),
+            found,
+            [
+                "fee",
+                "fee$",
+                "$fee",
+                "fee_extra",
+                "ascii",
+                "$$",
+                "{\n  b,\n}"
+            ]
         );
     }
 
@@ -997,32 +902,6 @@ mod tests {
             units,
             vec![("after.rs", 6, 6), ("replaced.rs", 1, 1)],
             "a removed transfer needs a stop, even when tests replace it; a removed test module does not"
-        );
-    }
-
-    #[test]
-    fn comment_only_uses_the_syntax_tree_on_both_sides() {
-        let head = "fn f(balance: &mut i64) {\n    // new note\n    *balance += 1;\n}\n#[cfg(test)]\nmod m {}\n";
-        let base = "fn f(balance: &mut i64) {\n    // old note\n}\n";
-        let (hp, bp) = (
-            symbols::parse("a.rs", head).expect("ok"),
-            symbols::parse("a.rs", base).expect("ok"),
-        );
-        let (hl, bl): (Vec<&str>, Vec<&str>) = (head.lines().collect(), base.lines().collect());
-        let piece = |added: Vec<u32>, removed: Vec<u32>| Piece {
-            sym: None,
-            start: 1,
-            end: 1,
-            added,
-            removed,
-        };
-        let only = |p: Piece<'_>| comment_only(hp.as_ref(), &hl, bp.as_ref(), &bl, &p);
-        assert!(only(piece(vec![2], vec![2])), "comment replaced by comment");
-        assert!(!only(piece(vec![3], vec![])), "*balance += 1 is code");
-        assert!(!only(piece(vec![5], vec![])), "#[cfg(test)] is code");
-        assert!(
-            !only(piece(vec![2], vec![1])),
-            "removing code is not comment-only"
         );
     }
 

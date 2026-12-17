@@ -21,10 +21,9 @@ use serde_json::Value;
 use crate::explorer;
 use crate::facts::{self, Changes};
 use crate::git::Git;
-use crate::map::{ChangeMap, Risk, Site, Status, read_json};
+use crate::map::{ChangeMap, Risk, Site, read_json};
 use crate::rules::Rules;
-use crate::symbols;
-use crate::validate::{check_criterion_tests, is_numbered, is_sha, site_coverage};
+use crate::validate::{is_numbered, is_sha};
 
 const PREVIEW_BUDGET: usize = 8 * 1024 * 1024;
 /// With `PREVIEW_BUDGET`, keeps a page under the 16 MiB a Claude artifact holds.
@@ -138,29 +137,22 @@ pub fn run(
     let base = map
         .as_ref()
         .and_then(|v| v.get("base")?.as_str().map(str::to_owned));
-    let known = map.as_ref().map(|v| {
-        let ids = |key: &str| -> HashSet<String> {
-            v[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|n| n["id"].as_str().map(str::to_owned))
-                .collect()
-        };
-        Known {
-            nodes: ids("nodes"),
-            criteria: ids("criteria"),
-        }
+    let node_ids: Option<HashSet<String>> = map.as_ref().map(|v| {
+        v["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n["id"].as_str().map(str::to_owned))
+            .collect()
     });
     let pr_map: Option<ChangeMap> = map
         .filter(|_| is_pr)
         .map(serde_json::from_value)
         .transpose()
         .with_context(|| format!("reading the map for {name}"))?;
-    let insert_at = pr_map
-        .as_ref()
-        .map(|_| map_section_position(&text))
-        .transpose()?;
+    if pr_map.is_some() {
+        reject_read_order(&text)?;
+    }
     // A codebase or feature overview names its commit in the header: "sha <40 hex>".
     let cited_at = head
         .or_else(|| header_sha(&text).filter(|s| is_sha(s)))
@@ -176,7 +168,7 @@ pub fn run(
     let mut citations = Vec::new();
     let mut page_errs = check_page(
         &text,
-        known.as_ref(),
+        node_ids.as_ref(),
         cited_at.as_deref(),
         base.as_deref(),
         &file_at,
@@ -184,28 +176,20 @@ pub fn run(
     );
     let sections = if let Some((map, at)) = pr_map.as_ref().zip(head) {
         let changes = facts::changes_in(git, rules, &map.base, at, map.path.as_deref())?;
-        let read_head = |file: &str| git.show(at, file);
-        let is_test_file = |file: &str| rules.is_test(file) || symbols::holds_inline_tests(file);
-        Some(map_sections(
-            map,
-            &changes,
-            &read_head,
-            &is_test_file,
-            &mut |file, line| {
-                let span = format!("{file}:{line}");
-                match citation_problem(&span, at, &file_at) {
-                    Some(problem) => page_errs.push(format!("map citation {problem}")),
-                    None => citations.push((at.to_owned(), span.clone())),
-                }
-                if span.contains('`') {
-                    let longest = span.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
-                    let fence = "`".repeat(longest + 1);
-                    format!("{fence} {span} {fence}")
-                } else {
-                    format!("`{span}`")
-                }
-            },
-        ))
+        Some(read_order(map, &changes, &mut |file, line| {
+            let span = format!("{file}:{line}");
+            match citation_problem(&span, at, &file_at) {
+                Some(problem) => page_errs.push(format!("map citation {problem}")),
+                None => citations.push((at.to_owned(), span.clone())),
+            }
+            if span.contains('`') {
+                let longest = span.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+                let fence = "`".repeat(longest + 1);
+                format!("{fence} {span} {fence}")
+            } else {
+                format!("`{span}`")
+            }
+        }))
     } else {
         None
     };
@@ -213,13 +197,13 @@ pub fn run(
     let mut flows_above: Vec<(FlowSide, Value)> = Vec::new();
     let mut errs = walk_blocks(&text, &mut |side, block| match block {
         Block::Flow(spec) => {
-            if let Some(known) = &known {
+            if let Some(node_ids) = &node_ids {
                 let boxes = spec["nodes"].as_object().into_iter().flat_map(|n| n.iter());
                 for (key, node) in boxes {
                     let Some(id) = node["n"].as_str() else {
                         continue;
                     };
-                    if !known.nodes.contains(id) {
+                    if !node_ids.contains(id) {
                         flow_errs.push(format!("flow box {id} is not a node in the map"));
                     } else if side == FlowSide::After
                         && let Some(map) = &pr_map
@@ -302,8 +286,13 @@ pub fn run(
                 }
                 problem
             };
-            let nodes = known.as_ref().map(|known| &known.nodes);
-            flow_errs.extend(explorer::check(text, line, &flows_above, nodes, &mut cite));
+            flow_errs.extend(explorer::check(
+                text,
+                line,
+                &flows_above,
+                node_ids.as_ref(),
+                &mut cite,
+            ));
         }
     });
     errs.extend(flow_errs);
@@ -350,10 +339,9 @@ pub fn run(
         _ => Value::Null,
     };
     let out = out.unwrap_or_else(|| md.with_extension("html"));
-    let text = if let Some((pos, sections)) = insert_at.zip(sections) {
-        format!("{}\n\n{sections}\n{}", text[..pos].trim_end(), &text[pos..])
-    } else {
-        text
+    let text = match sections {
+        Some(sections) => format!("{}\n\n{sections}", text.trim_end()),
+        None => text,
     };
     let page = render(
         &title,
@@ -371,13 +359,12 @@ pub fn run(
     Ok(out)
 }
 
-const MAP_SECTIONS: [&str; 3] = ["Claims and proof", "Read order", "Watch out"];
+const READ_ORDER: &str = "Read order";
 
-fn map_section_position(text: &str) -> Result<usize> {
+/// `## Read order` comes from the map, so the markdown must not hold one.
+fn reject_read_order(text: &str) -> Result<()> {
     let mut fences = Fences::default();
-    let mut pos = 0;
-    let mut insert_at = text.len();
-    for line in text.split_inclusive('\n') {
+    for line in text.lines() {
         let heading = line.trim_start_matches(' ');
         if !fences.fenced(line)
             && line.len() - heading.len() < 4
@@ -393,82 +380,22 @@ fn map_section_position(text: &str) -> Result<usize> {
                 title
             }
             .trim();
-            if let Some(section) = MAP_SECTIONS.iter().find(|s| title.eq_ignore_ascii_case(s)) {
-                bail!("## {section} is written by the CLI from the map; remove it");
-            }
-            if title.eq_ignore_ascii_case("Open questions") {
-                insert_at = insert_at.min(pos);
+            if title.eq_ignore_ascii_case(READ_ORDER) {
+                bail!("## {READ_ORDER} is written by the CLI from the map; remove it");
             }
         }
-        pos += line.len();
     }
-    Ok(insert_at)
+    Ok(())
 }
 
-fn map_sections(
+/// `## Read order`: the map's tour with each stop's main site and caption, then the stops to
+/// skim and the changed files no stop covers.
+fn read_order(
     map: &ChangeMap,
     changes: &Changes,
-    read_head: &dyn Fn(&str) -> Option<String>,
-    is_test_file: &dyn Fn(&str) -> bool,
     cite: &mut dyn FnMut(&str, u32) -> String,
 ) -> String {
-    let [claims, order, watch] = MAP_SECTIONS;
-    let mut md = format!(
-        "## {claims}\n\n| Criterion | Status | Code | Tests |\n| --- | --- | --- | --- |\n"
-    );
-    let (owned, _) = site_coverage(map, changes);
-    let mut test_decls = HashMap::new();
-    for criterion in &map.criteria {
-        let status = match criterion.status {
-            Status::Implemented => "implemented",
-            Status::Partial => "partial",
-            Status::Missing => "missing",
-        };
-        let linked: Vec<_> = map
-            .nodes
-            .iter()
-            .filter(|node| node.criteria.contains(&criterion.id))
-            .collect();
-        let nodes = linked
-            .iter()
-            .map(|node| node.id.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let tests = criterion
-            .tests
-            .iter()
-            .zip(check_criterion_tests(
-                &criterion.tests,
-                &linked,
-                &owned,
-                &mut test_decls,
-                read_head,
-                is_test_file,
-            ))
-            .map(|(test, result)| {
-                let proof = if matches!(result, Ok(Some(_))) {
-                    " (indirect)"
-                } else {
-                    ""
-                };
-                format!(
-                    "{} {}{proof}",
-                    cite(&test.file, test.line).replace('|', "\\|"),
-                    map_prose(&test.name)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let nodes = if nodes.is_empty() { "—" } else { &nodes };
-        let tests = if tests.is_empty() { "untested" } else { &tests };
-        let _ = writeln!(
-            md,
-            "| {} | {status} | {nodes} | {tests} |",
-            map_prose(&criterion.text)
-        );
-    }
-
-    let _ = writeln!(md, "\n## {order}\n");
+    let mut md = format!("## {READ_ORDER}\n\n");
     for (i, node) in map
         .tour
         .iter()
@@ -500,20 +427,6 @@ fn map_sections(
     );
     for line in changes.omitted() {
         let _ = writeln!(md, "\nNot in the map: {}", map_prose(&line));
-    }
-    let _ = writeln!(md, "\n## {watch}\n");
-    for callout in &map.callouts {
-        let _ = writeln!(
-            md,
-            "- **{:?}** {} {}: {}",
-            callout.tag,
-            callout.node,
-            cite(&callout.file, callout.line),
-            map_prose(&callout.note)
-        );
-    }
-    if map.callouts.is_empty() {
-        md.push_str("None.\n");
     }
     md
 }
@@ -936,11 +849,6 @@ fn spans(line: &str) -> (Vec<&str>, String) {
     (found, prose)
 }
 
-pub struct Known {
-    pub nodes: HashSet<String>,
-    pub criteria: HashSet<String>,
-}
-
 fn short(sha: &str) -> &str {
     &sha[..10.min(sha.len())]
 }
@@ -1022,26 +930,24 @@ impl Fences {
 /// What a reader would trip over on the page: `path:line` references that
 /// point at no line or at a single line that is blank or only punctuation (at `base` under
 /// "### Before", else at `head`), node ids the map does not
-/// have, and open questions that cite neither code nor a criterion. `file_at(sha, path)` gives
-/// a file's text, or `None` when the file is not there.
+/// have. `file_at(sha, path)` gives a file's text, or `None` when the file is not there.
 /// Calls `on_cited(sha, span)` for each reference that resolves to a line.
 pub fn check_page(
     md: &str,
-    known: Option<&Known>,
+    node_ids: Option<&HashSet<String>>,
     head: Option<&str>,
     base: Option<&str>,
     file_at: &dyn Fn(&str, &str) -> Option<Rc<str>>,
     on_cited: &mut dyn FnMut(&str, &str),
 ) -> Vec<String> {
     let mut errs = Vec::new();
-    let (mut fences, mut in_before, mut section) = (Fences::default(), false, String::new());
+    let (mut fences, mut in_before) = (Fences::default(), false);
     for (i, line) in md.lines().enumerate() {
         let at = format!("line {}", i + 1);
         if fences.fenced(line) {
             continue;
         }
-        if let Some(h) = line.strip_prefix("## ") {
-            section = h.trim().to_lowercase();
+        if line.starts_with("## ") {
             in_before = false;
         } else if let Some(h) = line.strip_prefix("### ") {
             in_before = h.trim_start().to_lowercase().starts_with("before");
@@ -1058,44 +964,15 @@ pub fn check_page(
                 }
             }
         }
-        if let Some(known) = known {
+        if let Some(node_ids) = node_ids {
             for word in prose.split(|c: char| !c.is_ascii_alphanumeric()) {
-                if is_numbered(word, "N") && !known.nodes.contains(word) {
+                if is_numbered(word, "N") && !node_ids.contains(word) {
                     errs.push(format!("{at}: {word} is not a node in the map"));
                 }
             }
         }
-        if section == "open questions"
-            && let Some(item) = list_item(line)
-        {
-            let cites_code = code
-                .iter()
-                .any(|s| cited(s).is_some() || sha.is_some_and(|sha| file_at(sha, s).is_some()));
-            let cites_id = prose
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-                .any(|w| {
-                    (is_numbered(w, "REF-") && known.is_none_or(|k| k.criteria.contains(w)))
-                        || (is_numbered(w, "N") && known.is_none_or(|k| k.nodes.contains(w)))
-                });
-            if !cites_code && !cites_id && item.trim() != "None." {
-                errs.push(format!(
-                    "{at}: an open question must cite `path:line`, a file, a node or a criterion: {item}"
-                ));
-            }
-        }
     }
     errs
-}
-
-fn list_item(line: &str) -> Option<&str> {
-    if let Some(item) = ["- ", "* ", "+ "].iter().find_map(|m| line.strip_prefix(m)) {
-        return Some(item);
-    }
-    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-    let rest = &line[digits..];
-    (digits > 0)
-        .then(|| rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")))
-        .flatten()
 }
 
 /// Problems in the ```` ```flow ```` blocks of `md` (empty when all are valid).
@@ -1336,23 +1213,12 @@ mod tests {
             &format!("{head}.json"),
             &serde_json::json!({
                 "version": 1, "base": base, "head": head,
-                "criteria": [
-                    {"id": "REF-1", "text": "Add a new path", "status": "partial", "tests": []},
-                    {"id": "REF-2", "text": "Keep the first line", "status": "implemented",
-                     "tests": [
-                         {"file": "app.test.js", "line": 1, "name": "adds a line"},
-                         {"file": "app.test.js", "line": 2, "name": "direct check"}
-                     ]}
-                ],
                 "nodes": [{
                     "id": "N1", "symbol": "app", "lane": "code", "risk": "skim",
-                    "caption": "Add the second line", "criteria": ["REF-1", "REF-2"], "touchedByTest": false,
+                    "caption": "Add the second line",
                     "sites": [{"file": "src/app.rs", "start": 2, "end": 2}]
                 }],
-                "edges": [], "tour": ["N1"],
-                "callouts": [{
-                    "tag": "subtle", "node": "N1", "file": "src/app.rs", "line": 2, "note": "The first line stays"
-                }]
+                "edges": [], "tour": ["N1"]
             })
             .to_string(),
         );
@@ -1385,18 +1251,15 @@ mod tests {
         repo.write("new.txt", &lines(&[10]));
         let head = repo.commit("head");
         let map: ChangeMap = serde_json::from_value(serde_json::json!({
-            "version": 1, "base": base, "head": head, "criteria": [], "edges": [], "tour": ["N1", "N2", "N3"],
+            "version": 1, "base": base, "head": head, "edges": [], "tour": ["N1", "N2", "N3"],
             "nodes": [
                 {"id": "N1", "symbol": "top", "lane": "code", "risk": "skim", "caption": "Top line",
-                 "criteria": [], "touchedByTest": false,
                  "sites": [{"file": "a.txt", "start": 2, "end": 2}]},
                 {"id": "N2", "symbol": "bottom", "lane": "code", "risk": "skim", "caption": "Bottom line",
-                 "criteria": [], "touchedByTest": false,
                  "sites": [{"file": "a.txt", "start": 18, "end": 18}],
                  "deletions": [{"file": "gone.txt"}],
                  "renames": [{"from": "moved.txt", "to": "dir/moved.txt"}]},
                 {"id": "N3", "symbol": "moved", "lane": "code", "risk": "skim", "caption": "Edited move",
-                 "criteria": [], "touchedByTest": false,
                  "sites": [{"file": "new.txt", "start": 10, "end": 10}],
                  "renames": [{"from": "old.txt", "to": "new.txt"}]}
             ]
@@ -1461,54 +1324,33 @@ mod tests {
     }
 
     #[test]
-    fn pr_page_rejects_hand_written_map_sections() {
+    fn pr_page_rejects_a_hand_written_read_order() {
         let repo = TempRepo::new("page-map-heading");
         let md = pr_fixture(&repo);
         let git = Git::new(repo.path());
-        for heading in MAP_SECTIONS {
-            std::fs::write(
-                &md,
-                format!("# T\n\n## {heading}\nImplemented and tested.\n"),
-            )
-            .expect("write overview");
-            let err = render_page(&git, &md, false).expect_err("hand-written heading");
-            assert_eq!(
-                err.to_string(),
-                format!("## {heading} is written by the CLI from the map; remove it")
-            );
-        }
+        std::fs::write(&md, "# T\n\n## Read order\n1. N1\n").expect("write overview");
+        let err = render_page(&git, &md, false).expect_err("hand-written heading");
+        assert_eq!(
+            err.to_string(),
+            "## Read order is written by the CLI from the map; remove it"
+        );
     }
 
     #[test]
-    fn pr_page_renders_map_sections_before_open_questions() {
+    fn pr_page_ends_with_the_read_order() {
         let repo = TempRepo::new("page-map-sections");
         let md = pr_fixture(&repo);
-        let source = "# T\n\n```md\n## Claims and proof\n```\n\n## Open questions\n- None.\n";
+        let source = "# T\n\n```md\n## Read order\n```\n";
         std::fs::write(&md, source).expect("write overview");
         let html = render_page(&Git::new(repo.path()), &md, false).expect("render page");
         let html = std::fs::read_to_string(html).expect("read page");
         let after_example = html
-            .split_once("```md\n## Claims and proof\n```")
+            .split_once("```md\n## Read order\n```")
             .expect("example")
             .1;
-        let (sections, _) = after_example
-            .split_once("## Open questions")
-            .expect("open questions");
-        assert!(sections.contains("| Add a new path | partial | N1 | untested |"));
-        assert!(
-            sections.contains(
-                "| Keep the first line | implemented | N1 | `app.test.js:1` adds a line (indirect), `app.test.js:2` direct check |"
-            )
-        );
-        assert!(
-            sections.contains(
-                "## Read order\n\n1. N1 `src/app.rs:2`: Add the second line\n\nSkim: N1.\n\nNot in the map: 1 test file (app.test.js)"
-            )
-        );
-        assert!(
-            sections
-                .contains("## Watch out\n\n- **Subtle** N1 `src/app.rs:2`: The first line stays")
-        );
+        assert!(after_example.starts_with(
+            "\n\n## Read order\n\n1. N1 `src/app.rs:2`: Add the second line\n\nSkim: N1.\n\nNot in the map: 1 test file (app.test.js)\n"
+        ));
         assert_eq!(std::fs::read_to_string(md).expect("read overview"), source);
     }
 
@@ -1565,7 +1407,6 @@ mod tests {
         render_page(&git, &md, false).expect("removed box needs no overlap");
 
         map["nodes"][0]["sites"] = serde_json::json!([]);
-        map["callouts"] = serde_json::json!([]);
         std::fs::write(map_file, map.to_string()).expect("write map");
         write_flow("existing");
         render_page(&git, &md, false).expect("node without sites needs no overlap");
@@ -2012,11 +1853,8 @@ mod tests {
 
     #[test]
     fn page_checks() {
-        let md = "# T\n\n## Flow\n### Before: x\n1. old `src/a.ts:9` (base)\n### After: y\n1. new `src/a.ts:9` (N1) and N7\n```flow\n{\"x\": \"N9 `src/zz.ts:1`\"}\n```\n## Open questions\n- REF-1 has no test.\n- does it scale?\n- `src/gone.ts:3` and `src/a.ts:0`\n- None.\n- Is `ready` set?\n- Is REF-9 done?\n1. Is this ready?\n2. ``src/a.ts:6`` and `src/a.ts:3-2`\n````md\n```\nexample\n````\n+ Does this retry?\n  - a detail under it\n";
-        let ids = Known {
-            nodes: ["N1".to_owned()].into(),
-            criteria: ["REF-1".to_owned()].into(),
-        };
+        let md = "# T\n\n## Flow\n### Before: x\n1. old `src/a.ts:9` (base)\n### After: y\n1. new `src/a.ts:9` (N1) and N7\n```flow\n{\"x\": \"N9 `src/zz.ts:1`\"}\n```\n## Notes\n- `src/gone.ts:3` and `src/a.ts:0`\n- ``src/a.ts:6`` and `src/a.ts:3-2`\n````md\n```\n`src/a.ts:99`\n````\n";
+        let ids: HashSet<String> = ["N1".to_owned()].into();
         let file_at = |sha: &str, path: &str| match (sha, path) {
             ("base", "src/a.ts") => Some(Rc::from("x\n".repeat(10))),
             ("head", "src/a.ts") => Some(Rc::from("x\n".repeat(5))),
@@ -2035,15 +1873,10 @@ mod tests {
             vec![
                 "line 7: `src/a.ts:9`: the file has 5 lines at head",
                 "line 7: N7 is not a node in the map",
-                "line 13: an open question must cite `path:line`, a file, a node or a criterion: does it scale?",
-                "line 14: `src/gone.ts:3`: no such file at head",
-                "line 14: `src/a.ts:0`: the file has 5 lines at head",
-                "line 16: an open question must cite `path:line`, a file, a node or a criterion: Is `ready` set?",
-                "line 17: an open question must cite `path:line`, a file, a node or a criterion: Is REF-9 done?",
-                "line 18: an open question must cite `path:line`, a file, a node or a criterion: Is this ready?",
-                "line 19: `src/a.ts:6`: the file has 5 lines at head",
-                "line 19: `src/a.ts:3-2`: the range is reversed",
-                "line 24: an open question must cite `path:line`, a file, a node or a criterion: Does this retry?",
+                "line 12: `src/gone.ts:3`: no such file at head",
+                "line 12: `src/a.ts:0`: the file has 5 lines at head",
+                "line 13: `src/a.ts:6`: the file has 5 lines at head",
+                "line 13: `src/a.ts:3-2`: the range is reversed",
             ]
         );
         assert_eq!(cited("http://x.io:80"), None);

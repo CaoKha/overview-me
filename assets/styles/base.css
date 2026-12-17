@@ -18,7 +18,7 @@ h3 { font-size: 15px; font-weight: 600; margin: 8px 0 0; display: flex; align-it
 p { margin: 0; }
 /* Sections share the flow's width; running text keeps a readable line length. */
 section > p { max-width: 80ch; }
-section > ul:not(.cards), section > ol:not(.read) { max-width: 100ch; }
+section > ul, section > ol:not(.read) { max-width: 100ch; }
 section[data-name="in one paragraph"] > p { font-size: 16.5px; line-height: 1.65; }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -43,9 +43,7 @@ button.n:focus-visible { outline: 2px solid var(--hl); outline-offset: 1px; }
 .chip.ok { color: var(--ok); background: var(--ok-bg); }
 .chip.warn { color: var(--warn); background: var(--warn-bg); }
 .chip.bad { color: var(--bad); background: var(--bad-bg); }
-.chip.note { color: var(--id); background: var(--id-bg); }
-h3 .chip, .chip.callout { text-transform: uppercase; letter-spacing: 0.04em; }
-.chip.callout { font-size: 11px; margin-right: 6px; vertical-align: 1px; border-radius: 4px; }
+h3 .chip { text-transform: uppercase; letter-spacing: 0.04em; }
 
 @media (max-width: 640px) {
   body { padding-block: 24px 48px; }
