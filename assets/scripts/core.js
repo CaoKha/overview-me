@@ -34,3 +34,12 @@ const save = (key, value) => {
   } catch {}
 };
 const previewRev = (before) => cfg.base && before ? cfg.base : cfg.head || sha;
+// The header's reader controls (palette and light/dark): one row under the title facts.
+const pageControls = () => {
+  let controls = out.querySelector('.page-controls');
+  if (!controls) {
+    controls = el('div', 'page-controls');
+    (out.querySelector('header') || out).append(controls);
+  }
+  return controls;
+};

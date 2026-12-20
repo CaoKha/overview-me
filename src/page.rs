@@ -33,9 +33,13 @@ const TEMPLATE: &str = include_str!("../assets/overview.html");
 const STYLE: &str = concat!(
     include_str!("../assets/styles/tokens.css"),
     include_str!("../assets/themes/catppuccin.css"),
+    include_str!("../assets/themes/dracula.css"),
     include_str!("../assets/themes/gruvbox.css"),
+    include_str!("../assets/themes/nord.css"),
+    include_str!("../assets/themes/one-dark.css"),
     include_str!("../assets/themes/rose-pine.css"),
     include_str!("../assets/themes/solarized.css"),
+    include_str!("../assets/themes/tokyo-night.css"),
     include_str!("../assets/styles/base.css"),
     include_str!("../assets/styles/lists.css"),
     include_str!("../assets/styles/tables.css"),
@@ -52,7 +56,6 @@ const SCRIPT: &str = concat!(
     include_str!("../assets/scripts/core.js"),
     include_str!("../assets/scripts/explorer.js"),
     include_str!("../assets/scripts/header.js"),
-    include_str!("../assets/scripts/palette.js"),
     include_str!("../assets/scripts/sections.js"),
     include_str!("../assets/scripts/toc.js"),
     include_str!("../assets/scripts/compare.js"),
@@ -61,6 +64,8 @@ const SCRIPT: &str = concat!(
     include_str!("../assets/scripts/node-ids.js"),
     include_str!("../assets/scripts/forge.js"),
     include_str!("../assets/scripts/icons.js"),
+    include_str!("../assets/scripts/palette.js"),
+    include_str!("../assets/scripts/theme.js"),
     include_str!("../assets/scripts/copy.js"),
     include_str!("../assets/scripts/prefs.js"),
     include_str!("../assets/scripts/panel-resize.js"),
@@ -1929,5 +1934,248 @@ mod tests {
             check_flows(md),
             ["flow block at line 1: lane ui, group fees: node b is not in lane"]
         );
+    }
+
+    fn strip_css_comments(css: &str) -> String {
+        let mut out = String::with_capacity(css.len());
+        let mut rest = css;
+        while let Some(start) = rest.find("/*") {
+            out.push_str(&rest[..start]);
+            let Some(end) = rest[start + 2..].find("*/") else {
+                break;
+            };
+            rest = &rest[start + 2 + end + 2..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn css_rules(css: &str) -> Vec<(String, String)> {
+        let css = strip_css_comments(css);
+        let mut rules = Vec::new();
+        let mut rest = css.as_str();
+        while let Some(open) = rest.find('{') {
+            let selector = rest[..open].trim().to_string();
+            let Some(close) = rest[open + 1..].find('}') else {
+                break;
+            };
+            let body = rest[open + 1..open + 1 + close].to_string();
+            rules.push((selector, body));
+            rest = &rest[open + 1 + close + 1..];
+        }
+        rules
+    }
+
+    fn css_decls(body: &str) -> HashMap<String, String> {
+        let mut decls = HashMap::new();
+        for part in body.split(';') {
+            let Some((name, value)) = part.split_once(':') else {
+                continue;
+            };
+            let name = name.trim();
+            if name.starts_with("--") {
+                decls.insert(name.to_string(), value.trim().to_string());
+            }
+        }
+        decls
+    }
+
+    fn split_css_args(args: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut depth = 0i32;
+        let mut start = 0;
+        for (i, ch) in args.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    out.push(&args[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        out.push(&args[start..]);
+        out
+    }
+
+    fn css_hex(value: &str) -> [f64; 3] {
+        let hex = value
+            .strip_prefix('#')
+            .unwrap_or_else(|| panic!("bad color `{value}`"));
+        let hex: String = match hex.len() {
+            3 => hex.chars().flat_map(|c| [c, c]).collect(),
+            6 => hex.to_string(),
+            _ => panic!("bad color `{value}`"),
+        };
+        let channel = |i: usize| {
+            u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("hex channel") as f64 / 255.0
+        };
+        [channel(0), channel(1), channel(2)]
+    }
+
+    fn resolve_mix_item(
+        item: &str,
+        light: bool,
+        tokens: &HashMap<String, String>,
+        depth: u8,
+    ) -> ([f64; 3], Option<f64>) {
+        let item = item.trim();
+        let (expr, pct) = match item.rfind(char::is_whitespace) {
+            Some(i) if item[i + 1..].ends_with('%') => (
+                item[..i].trim(),
+                Some(item[i + 1..item.len() - 1].parse::<f64>().expect("percent")),
+            ),
+            _ => (item, None),
+        };
+        (resolve_css_color(expr, light, tokens, depth), pct)
+    }
+
+    fn resolve_css_color(
+        value: &str,
+        light: bool,
+        tokens: &HashMap<String, String>,
+        depth: u8,
+    ) -> [f64; 3] {
+        assert!(depth < 16, "color expression is too deep: {value}");
+        let value = value.trim();
+        if let Some(inner) = value
+            .strip_prefix("light-dark(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let args = split_css_args(inner);
+            assert_eq!(args.len(), 2, "bad light-dark(): {value}");
+            return resolve_css_color(args[usize::from(!light)], light, tokens, depth + 1);
+        }
+        if let Some(inner) = value
+            .strip_prefix("color-mix(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let args = split_css_args(inner);
+            assert!(
+                args.len() == 3 && args[0].trim() == "in srgb",
+                "bad color-mix(): {value}"
+            );
+            let (c1, p1) = resolve_mix_item(args[1], light, tokens, depth + 1);
+            let (c2, p2) = resolve_mix_item(args[2], light, tokens, depth + 1);
+            let (w1, w2) = match (p1, p2) {
+                (None, None) => (50.0, 50.0),
+                (Some(p), None) => (p, 100.0 - p),
+                (None, Some(p)) => (100.0 - p, p),
+                (Some(a), Some(b)) => (a, b),
+            };
+            let t = w1 / (w1 + w2);
+            return [
+                c1[0] * t + c2[0] * (1.0 - t),
+                c1[1] * t + c2[1] * (1.0 - t),
+                c1[2] * t + c2[2] * (1.0 - t),
+            ];
+        }
+        if let Some(inner) = value.strip_prefix("var(").and_then(|s| s.strip_suffix(')')) {
+            let name = inner.split(',').next().expect("var name").trim();
+            let token = tokens
+                .get(name)
+                .unwrap_or_else(|| panic!("missing token `{name}` in `{value}`"));
+            return resolve_css_color(token, light, tokens, depth + 1);
+        }
+        css_hex(value)
+    }
+
+    fn css_token_ratio(tokens: &HashMap<String, String>, light: bool, a: &str, b: &str) -> f64 {
+        let get = |name: &str| {
+            let key = format!("--{name}");
+            let value = tokens.get(&key).unwrap_or_else(|| panic!("missing {key}"));
+            resolve_css_color(value, light, tokens, 0)
+        };
+        fn luminance(c: [f64; 3]) -> f64 {
+            let channel = |x: f64| {
+                if x <= 0.04045 {
+                    x / 12.92
+                } else {
+                    ((x + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2])
+        }
+        let (l1, l2) = (luminance(get(a)), luminance(get(b)));
+        let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn builtin_palettes_meet_text_contrast() {
+        let rules = css_rules(include_str!("../assets/styles/tokens.css"));
+        let base = rules
+            .into_iter()
+            .find(|(selector, _)| selector == ":root")
+            .map(|(_, body)| css_decls(&body))
+            .expect("tokens.css :root rule");
+        let mut palettes: Vec<(String, HashMap<String, String>)> =
+            vec![("plain".to_string(), base.clone())];
+        let theme_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&theme_dir)
+            .expect("read assets/themes")
+            .map(|entry| entry.expect("theme entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "css"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "no built-in theme files");
+        for path in files {
+            let css = std::fs::read_to_string(&path).expect("read theme file");
+            let file_name = path.file_name().expect("theme file name").to_string_lossy();
+            assert!(
+                STYLE.contains(css.as_str()),
+                "{file_name} is not included in STYLE"
+            );
+            for (selector, body) in css_rules(&css) {
+                let Some(name) = selector
+                    .split("data-palette=\"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+                else {
+                    continue;
+                };
+                let mut tokens = base.clone();
+                tokens.extend(css_decls(&body));
+                palettes.push((name.to_string(), tokens));
+            }
+        }
+        let pairs = [
+            ("fg", "bg"),
+            ("fg", "card"),
+            ("fg", "popover"),
+            ("fg", "secondary"),
+            ("accent", "bg"),
+            ("accent", "card"),
+            ("accent", "popover"),
+            ("muted", "bg"),
+            ("muted", "card"),
+            ("muted", "popover"),
+            ("link", "bg"),
+            ("link", "card"),
+            ("link", "popover"),
+            ("ok", "card"),
+            ("ok", "ok-bg"),
+            ("warn", "card"),
+            ("warn", "warn-bg"),
+            ("bad", "card"),
+            ("bad", "bad-bg"),
+            ("id", "card"),
+            ("id", "id-bg"),
+            ("on-hl", "hl"),
+            ("hl", "card"),
+            ("hl", "bg"),
+        ];
+        for (name, tokens) in &palettes {
+            for (light, mode) in [(true, "light"), (false, "dark")] {
+                for (fg, bg) in pairs {
+                    let ratio = css_token_ratio(tokens, light, fg, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name} ({mode}): --{fg} on --{bg} is {ratio:.2}:1, below 4.5:1"
+                    );
+                }
+            }
+        }
     }
 }

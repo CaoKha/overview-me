@@ -1,37 +1,37 @@
 /* Rosé Pine palettes: Dawn in light mode; Main or Moon in dark mode. https://rosepinetheme.com/palette
    Colors map as in its terminal themes (pine green, foam blue, rose cyan). Dawn --hl is pine:
-   iris is under 4.5:1 with --on-hl. */
+   iris is under 4.5:1 with --on-hl. Text colors are tuned to meet 4.5:1 on their surfaces. */
 :root[data-palette="rose-pine"] {
   --bg: light-dark(#FAF4ED, #191724); --card: light-dark(#FFFAF3, #1F1D2E);
   --popover: light-dark(#F2E9E1, #26233A); --border: light-dark(#DFDAD9, #403D52);
-  --fg: light-dark(#575279, #E0DEF4); --accent: light-dark(#797593, #908CAA);
-  --muted: light-dark(#9893A5, #6E6A86); --edge: light-dark(#9893A5, #524F67);
+  --fg: light-dark(#575279, #E0DEF4); --accent: light-dark(#615D77, #9894B0);
+  --muted: light-dark(#6C667B, #8E8AA3); --edge: light-dark(#9893A5, #524F67);
   --hl: light-dark(#286983, #C4A7E7); --on-hl: light-dark(#FAF4ED, #191724);
-  --ok: light-dark(#286983, #31748F);
-  --ok-bg: light-dark(color-mix(in srgb, #286983 15%, #FFFAF3), color-mix(in srgb, #31748F 15%, #1F1D2E));
-  --warn: light-dark(#EA9D34, #F6C177);
-  --warn-bg: light-dark(color-mix(in srgb, #EA9D34 15%, #FFFAF3), color-mix(in srgb, #F6C177 15%, #1F1D2E));
-  --bad: light-dark(#B4637A, #EB6F92);
-  --bad-bg: light-dark(color-mix(in srgb, #B4637A 15%, #FFFAF3), color-mix(in srgb, #EB6F92 15%, #1F1D2E));
-  --id: light-dark(#D7827E, #EBBCBA);
-  --id-bg: light-dark(color-mix(in srgb, #D7827E 15%, #FFFAF3), color-mix(in srgb, #EBBCBA 15%, #1F1D2E));
-  --link: light-dark(#56949F, #9CCFD8);
+  --ok: light-dark(#286983, #51A3C3);
+  --ok-bg: light-dark(color-mix(in srgb, #286983 15%, #FFFAF3), color-mix(in srgb, #51A3C3 15%, #1F1D2E));
+  --warn: light-dark(#8F590F, #F6C177);
+  --warn-bg: light-dark(color-mix(in srgb, #8F590F 15%, #FFFAF3), color-mix(in srgb, #F6C177 15%, #1F1D2E));
+  --bad: light-dark(#9C4B62, #EB7093);
+  --bad-bg: light-dark(color-mix(in srgb, #9C4B62 15%, #FFFAF3), color-mix(in srgb, #EB7093 15%, #1F1D2E));
+  --id: light-dark(#B03C37, #EBBCBA);
+  --id-bg: light-dark(color-mix(in srgb, #B03C37 15%, #FFFAF3), color-mix(in srgb, #EBBCBA 15%, #1F1D2E));
+  --link: light-dark(#3F6C74, #9CCFD8);
   --secondary: light-dark(#DFDAD9, #403D52);
 }
 :root[data-palette="rose-pine-moon"] {
   --bg: light-dark(#FAF4ED, #232136); --card: light-dark(#FFFAF3, #2A273F);
   --popover: light-dark(#F2E9E1, #393552); --border: light-dark(#DFDAD9, #44415A);
-  --fg: light-dark(#575279, #E0DEF4); --accent: light-dark(#797593, #908CAA);
-  --muted: light-dark(#9893A5, #6E6A86); --edge: light-dark(#9893A5, #56526E);
+  --fg: light-dark(#575279, #E0DEF4); --accent: light-dark(#615D77, #AEABC1);
+  --muted: light-dark(#6C667B, #A3A0B4); --edge: light-dark(#9893A5, #56526E);
   --hl: light-dark(#286983, #C4A7E7); --on-hl: light-dark(#FAF4ED, #232136);
-  --ok: light-dark(#286983, #3E8FB0);
-  --ok-bg: light-dark(color-mix(in srgb, #286983 15%, #FFFAF3), color-mix(in srgb, #3E8FB0 15%, #2A273F));
-  --warn: light-dark(#EA9D34, #F6C177);
-  --warn-bg: light-dark(color-mix(in srgb, #EA9D34 15%, #FFFAF3), color-mix(in srgb, #F6C177 15%, #2A273F));
-  --bad: light-dark(#B4637A, #EB6F92);
-  --bad-bg: light-dark(color-mix(in srgb, #B4637A 15%, #FFFAF3), color-mix(in srgb, #EB6F92 15%, #2A273F));
-  --id: light-dark(#D7827E, #EA9A97);
-  --id-bg: light-dark(color-mix(in srgb, #D7827E 15%, #FFFAF3), color-mix(in srgb, #EA9A97 15%, #2A273F));
-  --link: light-dark(#56949F, #9CCFD8);
+  --ok: light-dark(#286983, #6CB0CB);
+  --ok-bg: light-dark(color-mix(in srgb, #286983 15%, #FFFAF3), color-mix(in srgb, #6CB0CB 15%, #2A273F));
+  --warn: light-dark(#8F590F, #F6C177);
+  --warn-bg: light-dark(color-mix(in srgb, #8F590F 15%, #FFFAF3), color-mix(in srgb, #F6C177 15%, #2A273F));
+  --bad: light-dark(#9C4B62, #EE87A4);
+  --bad-bg: light-dark(color-mix(in srgb, #9C4B62 15%, #FFFAF3), color-mix(in srgb, #EE87A4 15%, #2A273F));
+  --id: light-dark(#B03C37, #EA9A97);
+  --id-bg: light-dark(color-mix(in srgb, #B03C37 15%, #FFFAF3), color-mix(in srgb, #EA9A97 15%, #2A273F));
+  --link: light-dark(#3F6C74, #9CCFD8);
   --secondary: light-dark(#DFDAD9, #44415A);
 }

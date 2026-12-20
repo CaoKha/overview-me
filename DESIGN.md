@@ -7,8 +7,12 @@ code highlighting and mermaid diagrams included, follows it.
 ## Rules
 
 - No raw colors outside `assets/styles/tokens.css` and `assets/themes/`. Use `var(--token)`.
-- Each color token is `light-dark(<light>, <dark>)`. The system picks the mode
-  unless the host sets `data-theme="light"` or `data-theme="dark"` on `<html>`.
+- Each color token is `light-dark(<light>, <dark>)`. `data-theme="light"` or `data-theme="dark"`
+  on `<html>` picks the mode; otherwise the system preference does.
+- Text meets WCAG AA (at least 4.5:1): `--fg`, `--accent`, `--muted` and `--link` on `--bg`,
+  `--card` and `--popover`; `--fg` on `--secondary`; `--ok`, `--warn`, `--bad` and `--id` on
+  `--card` and their own `-bg`; `--on-hl` on `--hl`; and `--hl` on `--card` and `--bg`.
+  `builtin_palettes_meet_text_contrast` in `src/page.rs` checks Plain and every built-in palette.
 
 ## Color tokens
 
@@ -31,6 +35,20 @@ code highlighting and mermaid diagrams included, follows it.
 | `--link` | Links; keywords in code, keys in data files |
 | `--secondary` | Button fill, hovered and current tree rows |
 
+## Theme
+
+Light and dark are one token pair per color (`light-dark()`), so every palette and `--theme`
+file has a light and a dark rendering.
+
+- A pre-paint script in `assets/overview.html` picks the mode before first paint so the page
+  never flashes the wrong one: `?theme=light|dark` in the URL wins, then the saved choice
+  (`localStorage` `overview-me:theme`), then the host's `data-theme` on `<html>`, else the system
+  preference. It sets `data-theme` and `data-theme-source` on `<html>`.
+- The light/dark button in the page header flips the mode and saves the reader's choice. Until
+  there is a saved choice (or a URL or host override), live OS theme changes keep updating the page.
+- Changing the mode dispatches `themechange` so mermaid diagrams redraw with the new resolved
+  colors.
+
 ## Palettes
 
 A palette is one rule that overrides any of the color tokens:
@@ -46,20 +64,29 @@ A palette is one rule that overrides any of the color tokens:
 Tokens it leaves out keep their value from `tokens.css`.
 
 - Built-in palettes live in `assets/themes/` and are listed in `STYLE` in `src/page.rs`.
-  Each pairs a light variant with a dark one:
+  Each pairs a light variant with a dark one, with text colors tuned from the official palette to
+  meet the contrast rule above:
 
   | Palette | Light | Dark |
   |---|---|---|
   | `catppuccin` | Latte | Mocha |
   | `catppuccin-macchiato` | Latte | Macchiato |
   | `catppuccin-frappe` | Latte | Frappé |
+  | `dracula` | Alucard | Dracula |
   | `gruvbox` | Gruvbox light | Gruvbox dark |
+  | `nord` | Nord light | Nord dark |
+  | `one-dark` | One Light | One Dark |
   | `rose-pine` | Dawn | Main |
   | `rose-pine-moon` | Dawn | Moon |
   | `solarized` | Solarized light | Solarized dark |
+  | `tokyo-night` | Tokyo Night Day | Night |
 - Add your own with `overview-me page <file.md> --theme ocean.css` (repeatable).
   The file is inlined into the page. A file holding `</style` is refused.
-- A page opens in `catppuccin-macchiato` until the reader picks another palette.
-- The picker in the page header lists Plain (`tokens.css` alone) plus every `data-palette` name in
-  the page's styles, with dashes shown as spaces (`rose-pine-moon` reads Rose Pine Moon). It saves the reader's choice in `localStorage`
-  (`overview-me:palette`).
+- A page opens in `catppuccin-macchiato` until the reader picks another palette. The pre-paint
+  script applies the saved choice (`localStorage` `overview-me:palette`) before first paint.
+- The palette menu button in the page header shows a swatch and the palette name. Its menu lists
+  Plain (`tokens.css` alone) plus every `data-palette` name in the page's styles in CSS order,
+  each with a swatch preview built from that rule's tokens, with dashes shown as spaces
+  (`rose-pine-moon` reads Rose Pine Moon) and a check on the current choice. It supports keyboard
+  navigation (arrows, Home/End, Escape, Tab) and saves the reader's choice in `overview-me:palette`.
+  A saved name that is no longer on the page falls back to Plain.

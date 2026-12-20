@@ -1,16 +1,35 @@
-/* Text buttons, the palette picker and quiet icon buttons (the preview eye and the panel tools). */
-/* The palette picker in the header is styled as a text button. */
-button.btn, select.palette { font: 500 12px/1.5 var(--font-sans); border: 0; border-radius: var(--r); background: var(--secondary); color: var(--fg); cursor: pointer; }
-button.btn { padding: 3px 10px; white-space: nowrap; }
+/* Text buttons, the header theme controls and quiet icon buttons (the preview eye and the panel tools). */
+button.btn { font: 500 12px/1.5 var(--font-sans); border: 0; border-radius: var(--r); background: var(--secondary); color: var(--fg); cursor: pointer; padding: 3px 10px; white-space: nowrap; }
 button.btn:hover { opacity: 0.85; }
-select.palette { align-self: flex-start; padding: 3px 6px; }
+/* Header reader controls: the palette menu button and its swatch menu, and the light/dark switch. */
+.page-controls { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; align-self: flex-start; }
+.page-controls .btn { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border: 1px solid var(--border); background: var(--card); }
+.page-controls .btn:hover, .page-controls .btn[aria-expanded="true"] { opacity: 1; background: var(--secondary); }
+.palette-swatch { position: relative; flex: 0 0 auto; width: 22px; height: 16px; overflow: hidden; border-radius: 4px; background: linear-gradient(135deg, var(--bg) 0 50%, var(--card) 50% 100%); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 28%, transparent); }
+.palette-swatch::after { content: ""; position: absolute; right: 2px; bottom: 2px; width: 6px; height: 6px; border-radius: 50%; background: var(--hl); box-shadow: 0 0 0 1px var(--bg); }
+.palette-trigger-label { max-width: 16ch; overflow: hidden; text-overflow: ellipsis; }
+.palette-chevron { display: inline-flex; width: 12px; height: 12px; color: var(--accent); transition: transform 140ms ease; }
+.palette-chevron svg, .theme-icon svg { width: 12px; height: 12px; }
+.palette-trigger[aria-expanded="true"] .palette-chevron { transform: rotate(180deg); }
+.theme-icon { display: inline-flex; width: 13px; height: 13px; color: var(--accent); }
+.palette-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; display: flex; flex-direction: column; gap: 2px; width: min(272px, calc(100vw - 32px)); max-height: min(440px, 70vh); overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid var(--border); border-radius: var(--r-block); background: var(--popover); box-shadow: 0 10px 30px color-mix(in srgb, var(--fg) 16%, transparent); }
+.palette-menu[hidden] { display: none; }
+.palette-option { display: grid; grid-template-columns: 22px minmax(0, 1fr) 16px; align-items: center; gap: 10px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--r); background: transparent; color: var(--fg); font: 500 12px/1.4 var(--font-sans); text-align: left; cursor: pointer; }
+.palette-option:hover, .palette-option:focus-visible { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.palette-option[aria-checked="true"] { background: color-mix(in srgb, var(--hl) 16%, transparent); }
+.palette-option:focus-visible { outline: 2px solid var(--hl); outline-offset: -2px; }
+.palette-option-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-check { display: inline-flex; color: var(--hl); }
+.palette-check svg { width: 14px; height: 14px; opacity: 0; }
+.palette-option[aria-checked="true"] .palette-check svg { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .palette-chevron { transition: none; } }
 /* Quiet icon buttons: the preview eye in the text (so long paragraphs and tables stay readable)
    and the panel tools. Ghost until hovered, filled while on. */
 .peek, .icon-btn { display: inline-grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--accent); cursor: pointer; transition: color 120ms, background-color 120ms; }
 .peek { width: 22px; height: 22px; margin-left: 2px; vertical-align: -6px; }
 :is(.peek, .icon-btn):hover { color: var(--fg); background: var(--secondary); text-decoration: none; }
 :is(.peek, .icon-btn):is([aria-expanded="true"], [aria-pressed="true"]) { color: var(--on-hl); background: var(--hl); }
-button.btn:focus-visible, select.palette:focus-visible, .peek:focus-visible, .icon-btn:focus-visible { outline: 2px solid var(--hl); outline-offset: 1px; }
+button.btn:focus-visible, .peek:focus-visible, .icon-btn:focus-visible { outline: 2px solid var(--hl); outline-offset: 1px; }
 .peek svg { width: 15px; height: 15px; }
 .icon-btn svg { width: 16px; height: 16px; }
 .icon-btn svg.check { color: var(--ok); }

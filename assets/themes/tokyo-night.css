@@ -1,0 +1,19 @@
+/* Tokyo Night palette: Day in light mode, Night in dark mode. https://github.com/folke/tokyonight.nvim
+   Text colors are tuned to meet 4.5:1 on their surfaces. */
+:root[data-palette="tokyo-night"] {
+  --bg: light-dark(#E1E2E7, #1A1B26); --card: light-dark(#F5F6F9, #24283B);
+  --popover: light-dark(#D4D6DF, #292E42); --border: light-dark(#C4C6D0, #3B4261);
+  --fg: light-dark(#3358B0, #C0CAF5); --accent: light-dark(#475379, #A9B1D6);
+  --muted: light-dark(#545B7B, #8C95BE); --edge: light-dark(#A8ADC4, #565F89);
+  --hl: light-dark(#1560C7, #7AA2F7); --on-hl: light-dark(#FFFFFF, #1A1B26);
+  --ok: light-dark(#506A34, #9ECE6A);
+  --ok-bg: light-dark(color-mix(in srgb, #506A34 15%, #F5F6F9), color-mix(in srgb, #9ECE6A 15%, #24283B));
+  --warn: light-dark(#7A5E36, #E0AF68);
+  --warn-bg: light-dark(color-mix(in srgb, #7A5E36 15%, #F5F6F9), color-mix(in srgb, #E0AF68 15%, #24283B));
+  --bad: light-dark(#BD093D, #F87F95);
+  --bad-bg: light-dark(color-mix(in srgb, #BD093D 15%, #F5F6F9), color-mix(in srgb, #F87F95 15%, #24283B));
+  --id: light-dark(#974E00, #FF9E64);
+  --id-bg: light-dark(color-mix(in srgb, #974E00 15%, #F5F6F9), color-mix(in srgb, #FF9E64 15%, #24283B));
+  --link: light-dark(#006081, #7DCFFF);
+  --secondary: light-dark(#D4D6DF, #3B4261);
+}

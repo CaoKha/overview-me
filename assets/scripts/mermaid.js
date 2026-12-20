@@ -51,6 +51,6 @@ if (mermaidBlocks.length) {
     await mermaid.run({ querySelector: 'pre.mermaid' });
   };
   document.addEventListener('palettechange', draw);
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+  document.addEventListener('themechange', draw);
   await draw();
 }
