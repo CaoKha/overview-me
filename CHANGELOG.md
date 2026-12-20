@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.0](https://github.com/CaoKha/overview-me/compare/v0.41.0...v0.42.0) (2026-12-20)
+
+
+### Features
+
+* light/dark switch, swatch palette picker and contrast-checked palettes ([#176](https://github.com/CaoKha/overview-me/issues/176)) ([641cffa](https://github.com/CaoKha/overview-me/commit/641cffaa2fe24877cc7c0385dacf43004ac5fdbb))
+
 ## [0.41.0](https://github.com/CaoKha/overview-me/compare/v0.40.0...v0.41.0) (2026-12-17)
 
 
