@@ -4,6 +4,37 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{TITLE}}</title>
+<script>
+  // Resolve the reader's theme and palette before first paint so the page opens in the chosen
+  // colors instead of flashing the default: light or dark (URL ?theme=, saved choice, host
+  // data-theme, else system), and palette (saved choice, else Catppuccin Macchiato).
+  // localStorage can throw when blocked: then nothing is kept.
+  (function () {
+    var root = document.documentElement;
+    var read = function (key) { try { return localStorage.getItem(key); } catch (_) { return null; } };
+    var theme = null, source = 'system';
+    try {
+      var param = new URLSearchParams(window.location.search).get('theme');
+      if (param === 'light' || param === 'dark') { theme = param; source = 'url'; }
+    } catch (_) {}
+    if (!theme) {
+      var stored = read('overview-me:theme');
+      if (stored === 'light' || stored === 'dark') { theme = stored; source = 'saved'; }
+    }
+    if (!theme) {
+      var host = root.getAttribute('data-theme');
+      if (host === 'light' || host === 'dark') { theme = host; source = 'host'; }
+    }
+    if (!theme) {
+      theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    }
+    root.setAttribute('data-theme', theme);
+    root.setAttribute('data-theme-source', source);
+    var palette = read('overview-me:palette');
+    if (palette === null) palette = 'catppuccin-macchiato';
+    if (palette) root.setAttribute('data-palette', palette);
+  })();
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
 <!--

@@ -47,7 +47,7 @@ Name the skill in your request, or run its command. A skill runs only when you n
 
 In Claude Code the overview opens as a private Claude artifact. In pi and other agents, `overview-me page <md> --open` opens the HTML in your browser. In SSH sessions or when the local browser command fails, it gives you a tailnet link that expires after 30 minutes.
 
-The page follows your light or dark mode. A picker in its header switches the color palette: Catppuccin (Mocha, Macchiato, Frappé), Gruvbox, Rosé Pine (Main, Moon) and Solarized, each with a light variant. To add your own, see [palettes](DESIGN.md#palettes).
+The page follows your light or dark mode, and a button in its header switches it. A palette menu beside it changes the color palette: Catppuccin (Mocha, Macchiato, Frappé), Dracula, Gruvbox, Nord, One Dark, Rosé Pine (Main, Moon), Solarized and Tokyo Night, each with a light variant. To add your own, see [palettes](DESIGN.md#palettes).
 
 ## Update
 
