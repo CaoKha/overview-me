@@ -12,8 +12,8 @@ pub struct Symbol {
     pub name: String,
     /// The bare identifier, for name matching.
     pub ident: String,
-    /// The line of the identifier, below any decorator; `None` for a Rust `impl` block, which
-    /// adds to a type declared elsewhere.
+    /// The line of the identifier, below any decorator; `None` for a Rust `impl` block or
+    /// `mod x;`, whose type or module is written elsewhere.
     pub line: Option<usize>,
     pub start: usize,
     pub end: usize,
@@ -454,7 +454,7 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
         out.symbols.push(Symbol {
             name,
             ident,
-            line: (kind != "impl").then_some(declared_at),
+            line: (kind != "impl" && (kind != "mod" || body.is_some())).then_some(declared_at),
             start,
             end,
         });

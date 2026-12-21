@@ -1,6 +1,5 @@
 //! The line that Read order sends a reader to for each stop.
 
-use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use crate::facts::to_u32;
@@ -8,13 +7,16 @@ use crate::highlight;
 use crate::map::Node;
 use crate::symbols::{self, Symbol};
 
-/// Syntax nodes that are not the code a stop is about: comments, imports and attributes.
+/// Syntax nodes that are not the code a stop is about: comments, package lines, imports and
+/// attributes.
 const ASIDES: &[&str] = &[
     "comment",
     "line_comment",
     "block_comment",
     "html_comment",
     "hash_bang_line",
+    "package_clause",
+    "package_declaration",
     "use_declaration",
     "extern_crate_declaration",
     "import_statement",
@@ -58,39 +60,45 @@ pub fn stop_line<'n>(node: &'n Node, sources: &HashMap<&str, Source>) -> Option<
     }))
 }
 
+/// The declaration that fits the node's symbol best among those its sites touch, if a site holds
+/// its line. A change inside a body has none: its declaration is above the site.
 fn declaration<'n>(node: &'n Node, sources: &HashMap<&str, Source>) -> Option<(&'n str, u32)> {
     let wanted = &without_generics(&node.symbol);
-    node.sites
+    let (_, i, line) = node
+        .sites
         .iter()
         .enumerate()
         .filter_map(|(i, site)| Some((i, site, sources.get(site.file.as_str())?)))
         .flat_map(|(i, site, source)| {
             source.symbols.iter().filter_map(move |symbol| {
                 let line = to_u32(symbol.line?);
-                if !(site.start..=site.end).contains(&line) {
+                if to_u32(symbol.end) < site.start || site.end < to_u32(symbol.start) {
                     return None;
                 }
-                let shared = shared_segments(&without_generics(&symbol.name), wanted)?;
-                Some((Reverse(shared), i, line))
+                let extra = extra_qualifiers(&without_generics(&symbol.name), wanted)?;
+                Some((extra, i, line))
             })
         })
-        .min()
-        .map(|(_, i, line)| (node.sites[i].file.as_str(), line))
+        .min()?;
+    let file = node.sites[i].file.as_str();
+    node.sites
+        .iter()
+        .any(|site| site.file == file && (site.start..=site.end).contains(&line))
+        .then_some((file, line))
 }
 
-/// How many trailing segments two names share, when one is the other with more qualifiers:
-/// `S::go` matches `go` and `api::S.go`, not `T::go`.
-fn shared_segments(a: &str, b: &str) -> Option<usize> {
-    segments(a)
-        .zip(segments(b))
-        .try_fold(0, |shared, (a, b)| (a == b).then_some(shared + 1))
-        .filter(|&shared| shared > 0)
+/// How many qualifiers one name has beyond the other, or `None` when they name different things:
+/// `S::go` is 1 from `go` and from `api::S.go`, and does not match `T::go`.
+fn extra_qualifiers(a: &str, b: &str) -> Option<usize> {
+    let (len_a, len_b) = (segments(a).count(), segments(b).count());
+    (len_a > 0 && len_b > 0 && segments(a).zip(segments(b)).all(|(a, b)| a == b))
+        .then_some(len_a.abs_diff(len_b))
 }
 
-/// The parts of a qualified name, last first.
+/// The parts of a qualified name, last first. Go writes a method as `(*T).Load`.
 fn segments(name: &str) -> impl Iterator<Item = &str> {
     name.rsplit(['.', ':', '/'])
-        .map(str::trim)
+        .map(|segment| segment.trim_matches(['(', ')', '*', ' ']))
         .filter(|segment| !segment.is_empty())
 }
 
@@ -208,6 +216,40 @@ mod tests {
     }
 
     #[test]
+    fn the_name_with_the_same_qualifiers_wins() {
+        let ts = "class Api {\n  list() {}\n}\nfunction list() {}\n";
+        assert_eq!(picked("list", &[("a.ts", 1, 4)], &[("a.ts", ts)]), "a.ts:4");
+        assert_eq!(
+            picked("Api.list", &[("a.ts", 1, 4)], &[("a.ts", ts)]),
+            "a.ts:2"
+        );
+        let go = "package a\n\nfunc (t *T) Load() {}\n";
+        for symbol in ["(*T).Load", "T.Load", "Load"] {
+            assert_eq!(picked(symbol, &[("a.go", 1, 3)], &[("a.go", go)]), "a.go:3");
+        }
+    }
+
+    #[test]
+    fn a_module_stop_cites_its_code_not_the_mod_line() {
+        let files = [("a.rs", "//! A.\n\nfn b() {}\n"), ("main.rs", "mod a;\n")];
+        let sites = [("a.rs", 1, 3), ("main.rs", 1, 1)];
+        assert_eq!(picked("a", &sites, &files), "a.rs:3");
+    }
+
+    #[test]
+    fn a_body_change_wins_over_the_same_name_in_another_site() {
+        let api = "impl Api {\n    fn list() {\n        1;\n    }\n}\n";
+        let files = [("a.rs", api), ("z.rs", "fn list() {}\n")];
+        let sites = [("a.rs", 3, 3), ("z.rs", 1, 1)];
+        for symbol in ["Api::list", "api::Api::list"] {
+            assert_eq!(picked(symbol, &sites, &files), "a.rs:3", "{symbol}");
+        }
+        // The declaration may be in a later site of the same file.
+        let sites = [("a.rs", 3, 3), ("a.rs", 2, 2)];
+        assert_eq!(picked("Api::list", &sites, &files), "a.rs:2");
+    }
+
+    #[test]
     fn a_body_change_cites_the_change_not_the_declaration_outside_the_site() {
         let rust = "fn c() {\n    0;\n    // Why.\n    1;\n}\n";
         assert_eq!(picked("c", &[("y.rs", 3, 4)], &[("y.rs", rust)]), "y.rs:4");
@@ -223,8 +265,12 @@ mod tests {
             ),
             ("a.py", "# a\nfrom a import (\n    b,\n)\n@c\nx()\n", 6),
             ("a.ts", "// a\nimport {\n  b,\n} from 'b'\n\nx()\n", 6),
-            ("a.go", "// a\nimport (\n\t\"b\"\n)\n\nvar x = 1\n", 6),
-            ("A.java", "/** a */\nimport a.B;\n@C\nclass X {}\n", 4),
+            ("a.go", "package a\n\nimport (\n\t\"b\"\n)\nvar x = 1\n", 6),
+            (
+                "A.java",
+                "/** a */\npackage a;\nimport a.B;\n@C(1)\n@D\nclass X {}\n",
+                6,
+            ),
             ("a.yaml", "# a\n---\nx: 1 # b\n", 3),
             ("a.toml", "# a\n\nx = 1\n", 3),
             ("a.sh", "#!/bin/sh\n# a\nx\n", 3),
