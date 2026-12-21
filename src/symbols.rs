@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Context, Result};
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::{Language, Node, Parser, Tree};
 
 /// A declaration that can enclose a hunk. Lines are 1-based and inclusive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -12,6 +12,9 @@ pub struct Symbol {
     pub name: String,
     /// The bare identifier, for name matching.
     pub ident: String,
+    /// The line of the identifier, below any decorator; `None` for a Rust `impl` block, which
+    /// adds to a type declared elsewhere.
+    pub line: Option<usize>,
     pub start: usize,
     pub end: usize,
 }
@@ -152,13 +155,7 @@ pub fn parse(path: &str, source: &str) -> Result<Option<Parsed>> {
     let Some(lang) = Lang::of(path) else {
         return Ok(None);
     };
-    let mut parser = Parser::new();
-    parser
-        .set_language(&lang.language())
-        .context("loading tree-sitter grammar")?;
-    let tree = parser
-        .parse(source, None)
-        .with_context(|| format!("parsing {path}"))?;
+    let tree = tree(&lang.language(), source).with_context(|| format!("parsing {path}"))?;
     let src = source.as_bytes();
     let mut parsed = Parsed::default();
     collect_symbols(lang, tree.root_node(), src, "", &mut parsed);
@@ -172,6 +169,16 @@ pub fn parse(path: &str, source: &str) -> Result<Option<Parsed>> {
     Ok(Some(parsed))
 }
 
+pub(crate) fn tree(language: &Language, source: &str) -> Result<Tree> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(language)
+        .context("loading tree-sitter grammar")?;
+    parser
+        .parse(source, None)
+        .context("tree-sitter returned no tree")
+}
+
 fn text(node: Node<'_>, src: &[u8]) -> String {
     node.utf8_text(src).unwrap_or_default().to_owned()
 }
@@ -180,13 +187,15 @@ fn line(row: usize) -> usize {
     row + 1
 }
 
-/// A declaration's (name, kind, body to descend into).
+/// A declaration's ((name, line of the name), kind, body to descend into).
 fn declaration<'t>(
     lang: Lang,
     node: Node<'t>,
     src: &[u8],
-) -> Option<(String, &'static str, Option<Node<'t>>)> {
-    let name = |field: &str| node.child_by_field_name(field).map(|n| text(n, src));
+) -> Option<((String, usize), &'static str, Option<Node<'t>>)> {
+    let named = |n: Node<'_>| (text(n, src), line(n.start_position().row));
+    let name = |field: &str| node.child_by_field_name(field).map(named);
+    let default = || ("default".to_owned(), line(node.start_position().row));
     let body = node.child_by_field_name("body");
     let found = match (lang, node.kind()) {
         (Lang::Rust, "function_item" | "function_signature_item") => (name("name")?, "fn", None),
@@ -209,18 +218,18 @@ fn declaration<'t>(
             let target = assignment
                 .child_by_field_name("left")
                 .filter(|n| n.kind() == "identifier")?;
-            (text(target, src), "const", None)
+            (named(target), "const", None)
         }
         (Lang::Python, _) => return None,
         (Lang::Go, "function_declaration") => (name("name")?, "function", None),
         (Lang::Go, "method_declaration") => (name("name")?, "method", None),
         (Lang::Go, "type_declaration") => {
             let spec = first_go_spec(node, &["type_spec", "type_alias"])?;
-            (text(spec.child_by_field_name("name")?, src), "type", None)
+            (named(spec.child_by_field_name("name")?), "type", None)
         }
         (Lang::Go, "const_declaration" | "var_declaration") => {
             let spec = first_go_spec(node, &["const_spec", "var_spec"])?;
-            (text(spec.child_by_field_name("name")?, src), "const", None)
+            (named(spec.child_by_field_name("name")?), "const", None)
         }
         (Lang::Go, _) => return None,
         (_, "function_declaration" | "generator_function_declaration") => {
@@ -232,9 +241,9 @@ fn declaration<'t>(
         }
         (_, "method_definition") => (name("name")?, "method", None),
         (_, "function_expression" | "arrow_function" | "generator_function") => {
-            ("default".to_owned(), "function", None)
+            (default(), "function", None)
         }
-        (_, "class") => ("default".to_owned(), "class", body),
+        (_, "class") => (default(), "class", body),
         (_, "internal_module" | "module") => (name("name")?, "mod", body),
         (_, "lexical_declaration" | "variable_declaration") => {
             let mut cursor = node.walk();
@@ -242,7 +251,7 @@ fn declaration<'t>(
                 .named_children(&mut cursor)
                 .find(|c| c.kind() == "variable_declarator")?;
             (
-                text(declarator.child_by_field_name("name")?, src),
+                named(declarator.child_by_field_name("name")?),
                 "const",
                 None,
             )
@@ -281,7 +290,7 @@ fn go_receiver(method: Node<'_>, src: &[u8]) -> Option<String> {
     }
 }
 
-fn walk<'t>(node: Node<'t>, visit: &mut impl FnMut(Node<'t>)) {
+pub(crate) fn walk<'t>(node: Node<'t>, visit: &mut impl FnMut(Node<'t>)) {
     visit(node);
     let mut cursor = node.walk();
     let children: Vec<_> = node.named_children(&mut cursor).collect();
@@ -406,7 +415,7 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
         } else {
             child
         };
-        let Some((ident, kind, body)) = declaration(lang, decl, src) else {
+        let Some(((ident, declared_at), kind, body)) = declaration(lang, decl, src) else {
             continue;
         };
         let (start, end) = (
@@ -445,6 +454,7 @@ fn collect_symbols(lang: Lang, container: Node<'_>, src: &[u8], prefix: &str, ou
         out.symbols.push(Symbol {
             name,
             ident,
+            line: (kind != "impl").then_some(declared_at),
             start,
             end,
         });

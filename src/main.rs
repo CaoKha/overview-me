@@ -13,6 +13,7 @@ mod rules;
 mod scope;
 mod serve;
 mod snapshot;
+mod stop_line;
 mod symbols;
 #[cfg(test)]
 mod testutil;
