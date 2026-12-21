@@ -61,7 +61,8 @@ pub fn stop_line<'n>(node: &'n Node, sources: &HashMap<&str, Source>) -> Option<
 }
 
 /// The declaration that fits the node's symbol best among those its sites touch, if a site holds
-/// its line. A change inside a body has none: its declaration is above the site.
+/// its line. A change inside a body has none: its declaration is above the site. Past the main
+/// site only the full name fits: a shorter or longer one there is often another symbol.
 fn declaration<'n>(node: &'n Node, sources: &HashMap<&str, Source>) -> Option<(&'n str, u32)> {
     let wanted = &without_generics(&node.symbol);
     let (_, i, line) = node
@@ -75,8 +76,8 @@ fn declaration<'n>(node: &'n Node, sources: &HashMap<&str, Source>) -> Option<(&
                 if to_u32(symbol.end) < site.start || site.end < to_u32(symbol.start) {
                     return None;
                 }
-                let extra = extra_qualifiers(&without_generics(&symbol.name), wanted)?;
-                Some((extra, i, line))
+                let extra = extra_qualifiers(&without_generics(&symbol.name), wanted, source)?;
+                (extra == 0 || i == 0).then_some((extra, i, line))
             })
         })
         .min()?;
@@ -87,12 +88,21 @@ fn declaration<'n>(node: &'n Node, sources: &HashMap<&str, Source>) -> Option<(&
         .then_some((file, line))
 }
 
-/// How many qualifiers one name has beyond the other, or `None` when they name different things:
-/// `S::go` is 1 from `go` and from `api::S.go`, and does not match `T::go`.
-fn extra_qualifiers(a: &str, b: &str) -> Option<usize> {
-    let (len_a, len_b) = (segments(a).count(), segments(b).count());
-    (len_a > 0 && len_b > 0 && segments(a).zip(segments(b)).all(|(a, b)| a == b))
-        .then_some(len_a.abs_diff(len_b))
+/// How many qualifiers `name` and `wanted` differ by, or `None` when they name different things:
+/// `S::go` is 1 from `go` and from `api::S.go`, and does not match `T::go`. A bare `go` is not
+/// `S::go` in a file that declares `S`.
+fn extra_qualifiers(name: &str, wanted: &str, source: &Source) -> Option<usize> {
+    let name: Vec<&str> = segments(name).collect();
+    let wanted: Vec<&str> = segments(wanted).collect();
+    let shared = name.len().min(wanted.len());
+    let declared = |container: &&str| source.symbols.iter().any(|s| s.ident == *container);
+    if shared == 0
+        || name[..shared] != wanted[..shared]
+        || wanted.get(name.len()).is_some_and(declared)
+    {
+        return None;
+    }
+    Some(name.len().abs_diff(wanted.len()))
 }
 
 /// The parts of a qualified name, last first. Go writes a method as `(*T).Load`.
@@ -102,13 +112,14 @@ fn segments(name: &str) -> impl Iterator<Item = &str> {
         .filter(|segment| !segment.is_empty())
 }
 
+/// Drops type parameters: `<T>`, and `[T]` in Go.
 fn without_generics(name: &str) -> String {
     let mut depth = 0_usize;
     name.chars()
         .filter(|&c| {
             match c {
-                '<' => depth += 1,
-                '>' => {
+                '<' | '[' => depth += 1,
+                '>' | ']' => {
                     depth = depth.saturating_sub(1);
                     return false;
                 }
@@ -224,8 +235,24 @@ mod tests {
             "a.ts:2"
         );
         let go = "package a\n\nfunc (t *T) Load() {}\n";
-        for symbol in ["(*T).Load", "T.Load", "Load"] {
+        for symbol in ["(*T).Load", "(*T[K]).Load", "T.Load", "Load"] {
             assert_eq!(picked(symbol, &[("a.go", 1, 3)], &[("a.go", go)]), "a.go:3");
+        }
+    }
+
+    #[test]
+    fn a_namesake_does_not_stand_in_for_a_declaration_the_parser_misses() {
+        let class = "class A {\n  handle = () => {}\n}\nfunction handle() {}\n";
+        let other = "function handle() {}\nclass Q {\n  b() {}\n}\n";
+        let two = "let a = 1,\n  b = 2\n";
+        let files = [("a.ts", class), ("b.ts", other), ("c.ts", two)];
+        for (symbol, sites, want) in [
+            ("A.handle", [("a.ts", 2, 2), ("b.ts", 1, 1)], "a.ts:2"),
+            ("A.handle", [("a.ts", 2, 2), ("a.ts", 4, 4)], "a.ts:2"),
+            ("A.handle", [("a.ts", 2, 4), ("b.ts", 1, 1)], "a.ts:2"),
+            ("b", [("c.ts", 2, 2), ("b.ts", 3, 3)], "c.ts:2"),
+        ] {
+            assert_eq!(picked(symbol, &sites, &files), want, "{symbol} {sites:?}");
         }
     }
 
