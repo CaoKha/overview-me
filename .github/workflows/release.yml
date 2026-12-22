@@ -45,46 +45,51 @@ jobs:
           fi
 
   build:
-    name: Build ${{ matrix.target }}
+    name: Build ${{ matrix.targets }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          # Hosted macOS runners are scarce, and a job that gets none fails the release: use one for both.
+          - { targets: aarch64-apple-darwin x86_64-apple-darwin, os: macos-latest }
+          - { targets: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { targets: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    env:
+      TARGETS: ${{ matrix.targets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
       - name: Rust toolchain
-        env:
-          TARGET: ${{ matrix.target }}
-        run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+        run: rustup toolchain install stable --profile minimal --target "${TARGETS// /,}" && rustup default stable
       - name: musl toolchain
-        if: contains(matrix.target, 'musl')
+        if: contains(matrix.targets, 'musl')
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
       - name: Build
         # Static musl binaries run on any Linux; tree-sitter's C code needs musl-gcc for that.
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: |
+          for target in $TARGETS; do
+            cargo build --release --locked --target "$target"
+          done
       - name: Package
         run: |
-          name="overview-me-${{ matrix.target }}.tar.gz"
-          tar -C "target/${{ matrix.target }}/release" -czf "$name" overview-me
-          shasum -a 256 "$name" > "$name.sha256"
-          tar -xzOf "$name" overview-me > /dev/null
+          for target in $TARGETS; do
+            name="overview-me-$target.tar.gz"
+            tar -C "target/$target/release" -czf "$name" overview-me
+            shasum -a 256 "$name" > "$name.sha256"
+            tar -xzOf "$name" overview-me > /dev/null
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: overview-me-${{ matrix.target }}
-          path: overview-me-${{ matrix.target }}.tar.gz*
+          name: overview-me-${{ runner.os }}-${{ runner.arch }}
+          path: overview-me-*.tar.gz*
           if-no-files-found: error
 
   release:
