@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.1](https://github.com/CaoKha/overview-me/compare/v0.42.0...v0.42.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* cite each stop's code line in Read order ([#179](https://github.com/CaoKha/overview-me/issues/179)) ([2d9a0eb](https://github.com/CaoKha/overview-me/commit/2d9a0eb128d46c3606630a5b28b7e822376cbbe9))
+
 ## [0.42.0](https://github.com/CaoKha/overview-me/compare/v0.41.0...v0.42.0) (2026-12-20)
 
 
