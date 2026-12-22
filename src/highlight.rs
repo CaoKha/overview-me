@@ -89,6 +89,22 @@ impl Grammar {
             _ => None,
         }
     }
+
+    fn language(self) -> Language {
+        match self {
+            Self::Code(lang) => lang.language(),
+            Self::Bash => tree_sitter_bash::LANGUAGE.into(),
+            Self::Java => tree_sitter_java::LANGUAGE.into(),
+            Self::Json => tree_sitter_json::LANGUAGE.into(),
+            Self::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
+            Self::Yaml => tree_sitter_yaml::LANGUAGE.into(),
+        }
+    }
+}
+
+/// The grammar that parses `path`, or `None` for a file kind without one.
+pub(crate) fn language(path: &str) -> Option<Language> {
+    Grammar::of(path).map(Grammar::language)
 }
 
 /// Highlights files, building each language's queries once.
@@ -155,35 +171,14 @@ fn push(lines: &mut [Vec<Value>], line: usize, from: usize, to: usize, class: Op
 }
 
 fn config(grammar: Grammar) -> Option<HighlightConfiguration> {
+    let data = |highlights, keys| configured(grammar.language(), highlights, "", keys);
     let lang = match grammar {
         Grammar::Code(lang) => lang,
-        Grammar::Bash => {
-            return data(
-                tree_sitter_bash::LANGUAGE.into(),
-                tree_sitter_bash::HIGHLIGHT_QUERY,
-                false,
-            );
-        }
-        Grammar::Java => {
-            return data(
-                tree_sitter_java::LANGUAGE.into(),
-                tree_sitter_java::HIGHLIGHTS_QUERY,
-                false,
-            );
-        }
-        Grammar::Json => {
-            return data(tree_sitter_json::LANGUAGE.into(), JSON_HIGHLIGHTS, true);
-        }
-        Grammar::Toml => {
-            return data(tree_sitter_toml_ng::LANGUAGE.into(), TOML_HIGHLIGHTS, true);
-        }
-        Grammar::Yaml => {
-            return data(
-                tree_sitter_yaml::LANGUAGE.into(),
-                tree_sitter_yaml::HIGHLIGHTS_QUERY,
-                true,
-            );
-        }
+        Grammar::Bash => return data(tree_sitter_bash::HIGHLIGHT_QUERY, false),
+        Grammar::Java => return data(tree_sitter_java::HIGHLIGHTS_QUERY, false),
+        Grammar::Json => return data(JSON_HIGHLIGHTS, true),
+        Grammar::Toml => return data(TOML_HIGHLIGHTS, true),
+        Grammar::Yaml => return data(tree_sitter_yaml::HIGHLIGHTS_QUERY, true),
     };
     // TypeScript's queries add to JavaScript's, and TSX adds JSX's; the more specific come first.
     let (highlights, locals) = match lang {
@@ -219,11 +214,7 @@ fn config(grammar: Grammar) -> Option<HighlightConfiguration> {
         ),
         Lang::Go => (tree_sitter_go::HIGHLIGHTS_QUERY.to_owned(), String::new()),
     };
-    configured(lang.language(), &highlights, &locals, false)
-}
-
-fn data(language: Language, highlights: &str, keys: bool) -> Option<HighlightConfiguration> {
-    configured(language, highlights, "", keys)
+    configured(grammar.language(), &highlights, &locals, false)
 }
 
 /// `keys` colors `property` captures, which `CLASSES` lists last.

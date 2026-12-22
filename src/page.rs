@@ -23,6 +23,7 @@ use crate::facts::{self, Changes};
 use crate::git::Git;
 use crate::map::{ChangeMap, Risk, Site, read_json};
 use crate::rules::Rules;
+use crate::stop_line::{Source, has_name, stop_line};
 use crate::validate::{is_numbered, is_sha};
 
 const PREVIEW_BUDGET: usize = 8 * 1024 * 1024;
@@ -181,7 +182,8 @@ pub fn run(
     );
     let sections = if let Some((map, at)) = pr_map.as_ref().zip(head) {
         let changes = facts::changes_in(git, rules, &map.base, at, map.path.as_deref())?;
-        Some(read_order(map, &changes, &mut |file, line| {
+        let text_at = |path: &str| file_at(at, path);
+        Some(read_order(map, &changes, &text_at, &mut |file, line| {
             let span = format!("{file}:{line}");
             match citation_problem(&span, at, &file_at) {
                 Some(problem) => page_errs.push(format!("map citation {problem}")),
@@ -393,13 +395,23 @@ fn reject_read_order(text: &str) -> Result<()> {
     Ok(())
 }
 
-/// `## Read order`: the map's tour with each stop's main site and caption, then the stops to
+/// `## Read order`: the map's tour with each stop's line to open and caption, then the stops to
 /// skim and the changed files no stop covers.
 fn read_order(
     map: &ChangeMap,
     changes: &Changes,
+    text_at: &dyn Fn(&str) -> Option<Rc<str>>,
     cite: &mut dyn FnMut(&str, u32) -> String,
 ) -> String {
+    let files: HashSet<&str> = map
+        .nodes
+        .iter()
+        .flat_map(|node| node.sites.iter().map(|site| site.file.as_str()))
+        .collect();
+    let sources = files
+        .into_iter()
+        .filter_map(|file| Some((file, Source::parse(file, &text_at(file)?))))
+        .collect();
     let mut md = format!("## {READ_ORDER}\n\n");
     for (i, node) in map
         .tour
@@ -407,9 +419,8 @@ fn read_order(
         .filter_map(|id| map.nodes.iter().find(|node| node.id == *id))
         .enumerate()
     {
-        let site = node.sites.first().map_or_else(String::new, |site| {
-            format!(" {}", cite(&site.file, site.start))
-        });
+        let site = stop_line(node, &sources)
+            .map_or_else(String::new, |(file, line)| format!(" {}", cite(file, line)));
         let _ = writeln!(
             md,
             "{}. {}{site}: {}",
@@ -889,7 +900,7 @@ fn nameless_line(
     let (path, from, last) = path_lines(span)?;
     let text = file_at(sha, path)?;
     let lines: Vec<&str> = text.lines().collect();
-    let named = |i: usize| lines[i - 1].chars().any(char::is_alphanumeric);
+    let named = |i: usize| has_name(lines[i - 1]);
     if from != last || named(from) {
         return None;
     }
@@ -1357,6 +1368,33 @@ mod tests {
             "\n\n## Read order\n\n1. N1 `src/app.rs:2`: Add the second line\n\nSkim: N1.\n\nNot in the map: 1 test file (app.test.js)\n"
         ));
         assert_eq!(std::fs::read_to_string(md).expect("read overview"), source);
+    }
+
+    #[test]
+    fn read_order_cites_the_declaration_not_the_first_changed_line() {
+        let repo = TempRepo::new("page-map-stop-line");
+        repo.write("src/lib.rs", "fn a() {\n    1;\n}\n");
+        let base = repo.commit("base");
+        repo.write(
+            "src/lib.rs",
+            "fn a() {\n    1;\n}\n\n/// Adds b.\n#[inline]\nfn b() {\n    2;\n}\n",
+        );
+        let head = repo.commit("head");
+        let map = serde_json::json!({
+            "version": 1, "base": base, "head": head, "edges": [], "tour": ["N1"],
+            "nodes": [{
+                "id": "N1", "symbol": "b", "lane": "code", "risk": "read", "caption": "Add b",
+                "sites": [{"file": "src/lib.rs", "start": 4, "end": 9}]
+            }]
+        });
+        repo.write(&format!("{head}.json"), &map.to_string());
+        let md = repo.path().join(format!("{head}.review.md"));
+        std::fs::write(&md, "# T\n").expect("write overview");
+
+        let html = render_page(&Git::new(repo.path()), &md, false).expect("render page");
+
+        let html = std::fs::read_to_string(html).expect("read page");
+        assert!(html.contains("\n1. N1 `src/lib.rs:7`: Add b\n"));
     }
 
     #[test]
