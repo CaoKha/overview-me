@@ -3,17 +3,17 @@
    Palettes in assets/themes/ override the colors (see DESIGN.md). */
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#F6F7F4, #000000); --card: light-dark(#FFFFFF, #151514);
-  --popover: light-dark(#EEF0EA, #242523); --border: light-dark(#D9DCD3, #333531);
-  --fg: light-dark(#151514, #F2F3EF); --accent: light-dark(#5F625B, #A3A69D);
-  --muted: light-dark(#6B6D66, #8A8D85); --edge: light-dark(#A9ADA3, #575954);
-  --hl: light-dark(#3D6B00, #9FF625);
-  --ok: light-dark(#3D6B00, #9FF625); --ok-bg: light-dark(#E4F5CC, #183201);
-  --warn: light-dark(#936500, #F5C451); --warn-bg: light-dark(#FFF2CC, #2E2405);
-  --bad: light-dark(#C21F37, #F43F56); --bad-bg: light-dark(#FDE3E7, #3A0C14);
-  --id: light-dark(#A25809, #F7931A); --id-bg: light-dark(#FBEBD6, #2E1C05);
-  --link: light-dark(#2F5F9E, #7FB2F0);
-  --secondary: light-dark(#E3E5DF, #333531); --on-hl: light-dark(#FFFFFF, #000000);
+  --bg: light-dark(#DDDEDB, #000000); --card: light-dark(#E7E8E5, #151514);
+  --popover: light-dark(#EEEFEC, #242523); --border: light-dark(#C0C3BA, #333531);
+  --fg: light-dark(#151514, #F2F3EF); --accent: light-dark(#52554E, #A3A69D);
+  --muted: light-dark(#5F605A, #8A8D85); --edge: light-dark(#8D9187, #575954);
+  --hl: light-dark(#4B6635, #9FF625);
+  --ok: light-dark(#4A6632, #9FF625); --ok-bg: light-dark(#D3DECC, #183201);
+  --warn: light-dark(#78571E, #F5C451); --warn-bg: light-dark(#E5D8C6, #2E2405);
+  --bad: light-dark(#894B4B, #F43F56); --bad-bg: light-dark(#ECD3D2, #3A0C14);
+  --id: light-dark(#83522A, #F7931A); --id-bg: light-dark(#E9D6C8, #2E1C05);
+  --link: light-dark(#395B89, #7FB2F0);
+  --secondary: light-dark(#D0D1CE, #333531); --on-hl: light-dark(#EEEFEC, #000000);
   --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --r: 8px; --r-block: 12px;
