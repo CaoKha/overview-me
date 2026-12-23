@@ -393,11 +393,8 @@ function drawFlow(arch, spec, before) {
             });
             ranges.append(b);
           });
-          // The file name alone keeps the row short; hover shows the path and the button copies it.
-          const name = el('code', null, path.slice(path.lastIndexOf('/') + 1));
-          name.title = path;
           const ref = el('span', 'ref');
-          ref.append(name, ranges, copyPathButton(path));
+          ref.append(fileName(path), ranges, copyPathButton(path));
           li.append(ref);
         }
         list.append(li);
