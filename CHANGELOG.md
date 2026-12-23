@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.43.0](https://github.com/CaoKha/overview-me/compare/v0.42.1...v0.43.0) (2026-12-23)
+
+
+### Features
+
+* soften light mode in every palette ([#185](https://github.com/CaoKha/overview-me/issues/185)) ([9366483](https://github.com/CaoKha/overview-me/commit/93664832ca88d0e5a8dc360fdc21dbda14d509f7))
+* switch a file name to its full path with a click ([#183](https://github.com/CaoKha/overview-me/issues/183)) ([ceb6e64](https://github.com/CaoKha/overview-me/commit/ceb6e64321be4815aecfe4d590f36661cf1782fd))
+* walk a path explorer's path on a chart beside its steps ([#182](https://github.com/CaoKha/overview-me/issues/182)) ([37272af](https://github.com/CaoKha/overview-me/commit/37272afd8e172d8eb2bfc622ae1da68b913ba8c5))
+
+
+### Bug Fixes
+
+* make the light/dark switch work inside the claude.ai viewer ([#184](https://github.com/CaoKha/overview-me/issues/184)) ([8def9f7](https://github.com/CaoKha/overview-me/commit/8def9f77ae1f43b88725f0d267038c0ee907206a))
+
 ## [0.42.1](https://github.com/CaoKha/overview-me/compare/v0.42.0...v0.42.1) (2026-12-22)
 
 
