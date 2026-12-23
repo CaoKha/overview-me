@@ -12,24 +12,13 @@
   (function () {
     var root = document.documentElement;
     var read = function (key) { try { return localStorage.getItem(key); } catch (_) { return null; } };
-    var theme = null, source = 'system';
-    try {
-      var param = new URLSearchParams(window.location.search).get('theme');
-      if (param === 'light' || param === 'dark') { theme = param; source = 'url'; }
-    } catch (_) {}
-    if (!theme) {
-      var stored = read('overview-me:theme');
-      if (stored === 'light' || stored === 'dark') { theme = stored; source = 'saved'; }
-    }
-    if (!theme) {
-      var host = root.getAttribute('data-theme');
-      if (host === 'light' || host === 'dark') { theme = host; source = 'host'; }
-    }
-    if (!theme) {
-      theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-    }
-    root.setAttribute('data-theme', theme);
-    root.setAttribute('data-theme-source', source);
+    var valid = function (mode) { return mode === 'light' || mode === 'dark' ? mode : null; };
+    var param = null;
+    try { param = new URLSearchParams(window.location.search).get('theme'); } catch (_) {}
+    var picked = valid(param) || valid(read('overview-me:theme'));
+    var system = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    root.setAttribute('data-mode', picked || valid(root.getAttribute('data-theme')) || system);
+    if (picked) root.setAttribute('data-mode-picked', '');
     var palette = read('overview-me:palette');
     if (palette === null) palette = 'catppuccin-macchiato';
     if (palette) root.setAttribute('data-palette', palette);
