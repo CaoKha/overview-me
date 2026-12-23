@@ -2,36 +2,36 @@
    Colors map as in its terminal themes (pine green, foam blue, rose cyan). Dawn --hl is pine:
    iris is under 4.5:1 with --on-hl. Text colors are tuned to meet 4.5:1 on their surfaces. */
 :root[data-palette="rose-pine"] {
-  --bg: light-dark(#FAF4ED, #191724); --card: light-dark(#FFFAF3, #1F1D2E);
-  --popover: light-dark(#F2E9E1, #26233A); --border: light-dark(#DFDAD9, #403D52);
-  --fg: light-dark(#575279, #E0DEF4); --accent: light-dark(#615D77, #9894B0);
-  --muted: light-dark(#6C667B, #8E8AA3); --edge: light-dark(#9893A5, #524F67);
-  --hl: light-dark(#286983, #C4A7E7); --on-hl: light-dark(#FAF4ED, #191724);
-  --ok: light-dark(#286983, #51A3C3);
-  --ok-bg: light-dark(color-mix(in srgb, #286983 15%, #FFFAF3), color-mix(in srgb, #51A3C3 15%, #1F1D2E));
-  --warn: light-dark(#8F590F, #F6C177);
-  --warn-bg: light-dark(color-mix(in srgb, #8F590F 15%, #FFFAF3), color-mix(in srgb, #F6C177 15%, #1F1D2E));
-  --bad: light-dark(#9C4B62, #EB7093);
-  --bad-bg: light-dark(color-mix(in srgb, #9C4B62 15%, #FFFAF3), color-mix(in srgb, #EB7093 15%, #1F1D2E));
-  --id: light-dark(#B03C37, #EBBCBA);
-  --id-bg: light-dark(color-mix(in srgb, #B03C37 15%, #FFFAF3), color-mix(in srgb, #EBBCBA 15%, #1F1D2E));
-  --link: light-dark(#3F6C74, #9CCFD8);
-  --secondary: light-dark(#DFDAD9, #403D52);
+  --bg: light-dark(#E2DCD5, #191724); --card: light-dark(#EDE7E0, #1F1D2E);
+  --popover: light-dark(#F3EDE6, #26233A); --border: light-dark(#C5C0BF, #403D52);
+  --fg: light-dark(#3B365B, #E0DEF4); --accent: light-dark(#545069, #9894B0);
+  --muted: light-dark(#625C70, #8E8AA3); --edge: light-dark(#908D98, #524F67);
+  --hl: light-dark(#366073, #C4A7E7); --on-hl: light-dark(#F3EDE6, #191724);
+  --ok: light-dark(#306379, #51A3C3);
+  --ok-bg: light-dark(#C2DFED, color-mix(in srgb, #51A3C3 15%, #1F1D2E));
+  --warn: light-dark(#80531C, #F6C177);
+  --warn-bg: light-dark(#EBD6C2, color-mix(in srgb, #F6C177 15%, #1F1D2E));
+  --bad: light-dark(#8B485A, #EB7093);
+  --bad-bg: light-dark(#F0D1D7, color-mix(in srgb, #EB7093 15%, #1F1D2E));
+  --id: light-dark(#9C3C37, #EBBCBA);
+  --id-bg: light-dark(#F1D2CE, color-mix(in srgb, #EBBCBA 15%, #1F1D2E));
+  --link: light-dark(#3B5F66, #9CCFD8);
+  --secondary: light-dark(#D5CFC8, #403D52);
 }
 :root[data-palette="rose-pine-moon"] {
-  --bg: light-dark(#FAF4ED, #232136); --card: light-dark(#FFFAF3, #2A273F);
-  --popover: light-dark(#F2E9E1, #393552); --border: light-dark(#DFDAD9, #44415A);
-  --fg: light-dark(#575279, #E0DEF4); --accent: light-dark(#615D77, #AEABC1);
-  --muted: light-dark(#6C667B, #A3A0B4); --edge: light-dark(#9893A5, #56526E);
-  --hl: light-dark(#286983, #C4A7E7); --on-hl: light-dark(#FAF4ED, #232136);
-  --ok: light-dark(#286983, #6CB0CB);
-  --ok-bg: light-dark(color-mix(in srgb, #286983 15%, #FFFAF3), color-mix(in srgb, #6CB0CB 15%, #2A273F));
-  --warn: light-dark(#8F590F, #F6C177);
-  --warn-bg: light-dark(color-mix(in srgb, #8F590F 15%, #FFFAF3), color-mix(in srgb, #F6C177 15%, #2A273F));
-  --bad: light-dark(#9C4B62, #EE87A4);
-  --bad-bg: light-dark(color-mix(in srgb, #9C4B62 15%, #FFFAF3), color-mix(in srgb, #EE87A4 15%, #2A273F));
-  --id: light-dark(#B03C37, #EA9A97);
-  --id-bg: light-dark(color-mix(in srgb, #B03C37 15%, #FFFAF3), color-mix(in srgb, #EA9A97 15%, #2A273F));
-  --link: light-dark(#3F6C74, #9CCFD8);
-  --secondary: light-dark(#DFDAD9, #44415A);
+  --bg: light-dark(#E2DCD5, #232136); --card: light-dark(#EDE7E0, #2A273F);
+  --popover: light-dark(#F3EDE6, #393552); --border: light-dark(#C5C0BF, #44415A);
+  --fg: light-dark(#3B365B, #E0DEF4); --accent: light-dark(#545069, #AEABC1);
+  --muted: light-dark(#625C70, #A3A0B4); --edge: light-dark(#908D98, #56526E);
+  --hl: light-dark(#366073, #C4A7E7); --on-hl: light-dark(#F3EDE6, #232136);
+  --ok: light-dark(#306379, #6CB0CB);
+  --ok-bg: light-dark(#C2DFED, color-mix(in srgb, #6CB0CB 15%, #2A273F));
+  --warn: light-dark(#80531C, #F6C177);
+  --warn-bg: light-dark(#EBD6C2, color-mix(in srgb, #F6C177 15%, #2A273F));
+  --bad: light-dark(#8B485A, #EE87A4);
+  --bad-bg: light-dark(#F0D1D7, color-mix(in srgb, #EE87A4 15%, #2A273F));
+  --id: light-dark(#9C3C37, #EA9A97);
+  --id-bg: light-dark(#F1D2CE, color-mix(in srgb, #EA9A97 15%, #2A273F));
+  --link: light-dark(#3B5F66, #9CCFD8);
+  --secondary: light-dark(#D5CFC8, #44415A);
 }

@@ -2119,29 +2119,30 @@ mod tests {
         css_hex(value)
     }
 
+    fn css_luminance(c: [f64; 3]) -> f64 {
+        let channel = |x: f64| {
+            if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2])
+    }
+
     fn css_token_ratio(tokens: &HashMap<String, String>, light: bool, a: &str, b: &str) -> f64 {
         let get = |name: &str| {
             let key = format!("--{name}");
             let value = tokens.get(&key).unwrap_or_else(|| panic!("missing {key}"));
             resolve_css_color(value, light, tokens, 0)
         };
-        fn luminance(c: [f64; 3]) -> f64 {
-            let channel = |x: f64| {
-                if x <= 0.04045 {
-                    x / 12.92
-                } else {
-                    ((x + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2])
-        }
-        let (l1, l2) = (luminance(get(a)), luminance(get(b)));
+        let (l1, l2) = (css_luminance(get(a)), css_luminance(get(b)));
         let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
         (hi + 0.05) / (lo + 0.05)
     }
 
-    #[test]
-    fn builtin_palettes_meet_text_contrast() {
+    /// Plain and each built-in palette, by name, with the tokens it leaves out taken from Plain.
+    fn builtin_palettes() -> Vec<(String, HashMap<String, String>)> {
         let rules = css_rules(include_str!("../assets/styles/tokens.css"));
         let base = rules
             .into_iter()
@@ -2178,6 +2179,25 @@ mod tests {
                 palettes.push((name.to_string(), tokens));
             }
         }
+        palettes
+    }
+
+    #[test]
+    fn builtin_palettes_have_soft_light_surfaces() {
+        for (name, tokens) in builtin_palettes() {
+            for (surface, max) in [("bg", 0.75), ("card", 0.82), ("popover", 0.87)] {
+                let color = resolve_css_color(&format!("var(--{surface})"), true, &tokens, 0);
+                let luminance = css_luminance(color);
+                assert!(
+                    luminance <= max,
+                    "{name} (light): --{surface} has luminance {luminance:.2}, above {max}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn builtin_palettes_meet_text_contrast() {
         let pairs = [
             ("fg", "bg"),
             ("fg", "card"),
@@ -2204,7 +2224,7 @@ mod tests {
             ("hl", "card"),
             ("hl", "bg"),
         ];
-        for (name, tokens) in &palettes {
+        for (name, tokens) in &builtin_palettes() {
             for (light, mode) in [(true, "light"), (false, "dark")] {
                 for (fg, bg) in pairs {
                     let ratio = css_token_ratio(tokens, light, fg, bg);

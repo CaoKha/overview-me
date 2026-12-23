@@ -2,19 +2,19 @@
    Mixes stand in for tones Solarized lacks: popover and border, and a violet --hl that
    keeps 4.5:1 with --on-hl. Text colors are tuned to meet 4.5:1 on their surfaces. */
 :root[data-palette="solarized"] {
-  --bg: light-dark(#EEE8D5, #002B36); --card: light-dark(#FDF6E3, #073642);
-  --popover: light-dark(#D7D6C8, #1F4751); --border: light-dark(#C8CCC2, #385861);
-  --fg: light-dark(#4C5F66, #A5B1B1); --accent: light-dark(#47565C, #B2BCBE);
-  --muted: light-dark(#525E5E, #A1B1B6); --edge: light-dark(#93A1A1, #586E75);
-  --hl: light-dark(#5862AD, #9295CE); --on-hl: light-dark(#FDF6E3, #002B36);
-  --ok: light-dark(#5B6900, #A1BA00);
-  --ok-bg: light-dark(color-mix(in srgb, #5B6900 15%, #FDF6E3), color-mix(in srgb, #A1BA00 15%, #073642));
-  --warn: light-dark(#7C5E00, #D9A400);
-  --warn-bg: light-dark(color-mix(in srgb, #7C5E00 15%, #FDF6E3), color-mix(in srgb, #D9A400 15%, #073642));
-  --bad: light-dark(#BA221F, #ED9593);
-  --bad-bg: light-dark(color-mix(in srgb, #BA221F 15%, #FDF6E3), color-mix(in srgb, #ED9593 15%, #073642));
-  --id: light-dark(#AA3F12, #F09570);
-  --id-bg: light-dark(color-mix(in srgb, #AA3F12 15%, #FDF6E3), color-mix(in srgb, #F09570 15%, #073642));
-  --link: light-dark(#195D8C, #79BAE7);
-  --secondary: light-dark(#D3D6CE, #133E4A);
+  --bg: light-dark(#E4DDCA, #002B36); --card: light-dark(#EEE8D5, #073642);
+  --popover: light-dark(#F5EEDB, #1F4751); --border: light-dark(#BFC3B9, #385861);
+  --fg: light-dark(#2C3E45, #A5B1B1); --accent: light-dark(#47565C, #B2BCBE);
+  --muted: light-dark(#525E5E, #A1B1B6); --edge: light-dark(#859292, #586E75);
+  --hl: light-dark(#4E568B, #9295CE); --on-hl: light-dark(#F5EEDB, #002B36);
+  --ok: light-dark(#576319, #A1BA00);
+  --ok-bg: light-dark(#D7DEC3, color-mix(in srgb, #A1BA00 15%, #073642));
+  --warn: light-dark(#725918, #D9A400);
+  --warn-bg: light-dark(#E4D9C0, color-mix(in srgb, #D9A400 15%, #073642));
+  --bad: light-dark(#AA3029, #ED9593);
+  --bad-bg: light-dark(#F1D2CD, color-mix(in srgb, #ED9593 15%, #073642));
+  --id: light-dark(#9B4221, #F09570);
+  --id-bg: light-dark(#F0D3C9, color-mix(in srgb, #F09570 15%, #073642));
+  --link: light-dark(#285D84, #79BAE7);
+  --secondary: light-dark(#D7D0BE, #133E4A);
 }

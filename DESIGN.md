@@ -13,6 +13,10 @@ code highlighting and mermaid diagrams included, follows it.
   `--card` and `--popover`; `--fg` on `--secondary`; `--ok`, `--warn`, `--bad` and `--id` on
   `--card` and their own `-bg`; `--on-hl` on `--hl`; and `--hl` on `--card` and `--bg`.
   `builtin_palettes_meet_text_contrast` in `src/page.rs` checks Plain and every built-in palette.
+- Light mode is soft, not white. The page is a mid tone and each layer above it is a little lighter:
+  `--bg`, then `--card`, then `--popover`. `builtin_palettes_have_soft_light_surfaces` in `src/page.rs`
+  caps their luminance at 0.75, 0.82 and 0.87 (white is 1). The three share one tint, and accents are
+  calmer than in the official palettes.
 
 ## Color tokens
 
@@ -20,7 +24,7 @@ code highlighting and mermaid diagrams included, follows it.
 |---|---|
 | `--bg` | Page background |
 | `--card` | Cards, tables, panels, code |
-| `--popover` | Detail panel, inline code |
+| `--popover` | Detail panel (with a shadow in light mode), inline code |
 | `--border` | Borders and dividers |
 | `--fg` | Body text |
 | `--accent` | Secondary text, icons; attributes in code |
@@ -64,8 +68,8 @@ A palette is one rule that overrides any of the color tokens:
 Tokens it leaves out keep their value from `tokens.css`.
 
 - Built-in palettes live in `assets/themes/` and are listed in `STYLE` in `src/page.rs`.
-  Each pairs a light variant with a dark one, with text colors tuned from the official palette to
-  meet the contrast rule above:
+  Each pairs a light variant with a dark one, tuned from the official palette to meet the contrast
+  and light mode rules above:
 
   | Palette | Light | Dark |
   |---|---|---|
