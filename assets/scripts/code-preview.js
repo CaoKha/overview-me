@@ -10,8 +10,11 @@ function codePreview(text, at) {
       path: m[1], whole: !!file.whole, bare: true } : null;
   }
   const from = Number(m[2]), to = Number(m[3] || m[2]);
-  const file = codeFiles[key]?.find((window) => from >= window.start && to >= from && to < window.start + window.lines.length);
-  return file ? { key: `${key}:${file.start}`, file, from, to, path: m[1], whole: !!file.whole } : null;
+  const file = codeFiles[key]?.find((window) => from >= window.start && to >= from && from < window.start + window.lines.length);
+  if (!file) return null;
+  // A long range can run past the embedded lines: `cut` counts the cited lines the preview leaves out.
+  const cut = Math.max(0, to - (file.start + file.lines.length - 1));
+  return { key: `${key}:${file.start}`, file, from, to, cut, path: m[1], whole: !!file.whole };
 }
 const escapeHtml = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 // One line from its tree-sitter spans: [column, length, class] triples in UTF-16 units, colored as .tok-<class>.
@@ -73,6 +76,8 @@ function codePre(...previews) {
     pre.append(codeLine(preview, i, highlightedLines(preview), previews.some((p) => !p.bare && n >= p.from && n <= p.to) ? ' cited' : ''));
     last = n;
   }
+  const cut = Math.max(...previews.map((p) => p.to)) - last;
+  if (cut > 0) pre.append(codeGap(cut));
   return pre;
 }
 const MAX_LCS_CELLS = 4_000_000;
@@ -127,6 +132,7 @@ function codeDiffPre(pairs) {
       pre.append(codeLine(preview, index, highlighted[added ? 1 : 0],
         `${kind ? ` ${kind}` : ''}${!added && bases.some((p) => !p.bare && n >= p.from && n <= p.to) ? ' cited' : ''}`, kind ? added ? '+' : '−' : ''));
     }
+    if (base.cut || head?.cut) pre.append(codeGap(Math.max(base.cut || 0, head?.cut || 0)));
   });
   return pre;
 }

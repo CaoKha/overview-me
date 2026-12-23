@@ -30,7 +30,9 @@ function legend(spec) {
   return box;
 }
 
-function drawFlow(arch, spec, before) {
+// With `onPick`, for a path explorer's chart, opening a box also calls it with the box key, and boxes trace
+// no arrows: `mark` lights them.
+function drawFlow(arch, spec, before, onPick) {
   const side = before ? 'before' : 'after';
   uid += 1;
   const id = uid;
@@ -121,6 +123,7 @@ function drawFlow(arch, spec, before) {
   if (hits.length) arch.append(hitSvg);
 
   function draw() {
+    if (!arch.isConnected) return;
     arch.style.paddingBottom = '';
     const base = arch.getBoundingClientRect();
     svg.setAttribute('width', base.width);
@@ -234,6 +237,7 @@ function drawFlow(arch, spec, before) {
 
   // A box traces all its arrows; with `only`, just that arrow.
   function focusOn(nid, only) {
+    if (onPick) return;
     arch.classList.add('focus');
     boxes[nid].classList.add('near');
     edges.forEach((e, i) => {
@@ -245,6 +249,7 @@ function drawFlow(arch, spec, before) {
     });
   }
   function clear() {
+    if (onPick) return;
     arch.classList.remove('focus');
     for (const b of Object.values(boxes)) b.classList.remove('near');
     edges.forEach((e, i) => {
@@ -404,7 +409,7 @@ function drawFlow(arch, spec, before) {
       }
       body.append(list);
     }
-    const close = showPanel({ before, label: `${n.label} files`, title, tree: others.length ? 'Show all changed files' : many && 'Show folder tree', wrap: previews || found.some((f) => f.start), live: true, body: [body], onClose: unpinned });
+    const close = showPanel({ before, label: `${n.label} files`, title, tree: others.length ? 'Show all changed files' : many && 'Show folder tree', wrap: previews || linked.some((e) => sites(e).some((s) => codePreview(s, at))), live: true, body: [body], onClose: unpinned });
     const pre = pane.querySelector('pre.code');
     if (pre) scrollCode(pre);
     return close;
@@ -422,6 +427,7 @@ function drawFlow(arch, spec, before) {
   // The card sits at the end of body, so a keyboard pin moves focus into it and closing it from
   // inside returns focus to what opened it (the box, or a node id chip in the text), where it is.
   function pin(k, fromKey) {
+    onPick?.(k);
     const close = showDetail(k);
     pinned = k;
     clear();
@@ -474,7 +480,18 @@ function drawFlow(arch, spec, before) {
 
   // Highlights the boxes that hold a previewed path:line (only the best match: lines, then file,
   // then folder) and returns them with a way to scroll to each; null clears the highlight.
-  return { locate, trace };
+  return { locate, trace, mark, unpin, boxes, edges };
+  // Marks the current box and the arrow taken to it; `back` points that arrow at its source, for a return.
+  function mark(key, arrow, back) {
+    for (const [k, b] of Object.entries(boxes)) b.classList.toggle('current', k === key);
+    edges.forEach((e, i) => {
+      const on = i === arrow;
+      paths[i].classList.toggle('current', on);
+      paths[i].setAttribute('marker-end', on && back ? 'none' : `url(#${on ? 'h' : restMarker(e)}${id})`);
+      paths[i].setAttribute('marker-start', on && back ? `url(#h${id})` : 'none');
+      labels[i]?.classList.toggle('current', on);
+    });
+  }
   function locate(preview) {
     for (const b of Object.values(boxes)) b.classList.remove('located');
     if (!preview) return [];
