@@ -12,15 +12,16 @@
 .explorer-unreachable { color: var(--warn); margin: 0; }
 /* The chosen path as a chart beside its steps: the current step's box is filled and the arrow into it is lit. */
 .explorer-walk { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 28px; align-items: start; }
-.explorer-figure { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+/* The chart stays on screen, scrolled to the current box, while longer steps scroll past it. */
+.explorer-figure { display: flex; flex-direction: column; gap: 10px; min-width: 0; position: sticky; top: calc(var(--bar) + env(safe-area-inset-top, 0px)); }
 .explorer-nav { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--accent); font-variant-numeric: tabular-nums; }
-.explorer .btn:disabled { opacity: 0.45; cursor: default; }
-.explorer-chart { overflow: auto; border: 1px solid var(--border); border-radius: var(--r); background: var(--card); }
+.explorer .btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.explorer-chart { max-height: calc(100vh - var(--bar) - 72px); overflow: auto; border: 1px solid var(--border); border-radius: var(--r); background: var(--card); }
 .explorer-chart .arch { min-width: 0; gap: 42px; }
 .explorer-chart .box { position: relative; }
 .explorer-chart .tier.aside .lane-boxes { justify-content: flex-end; }
 .explorer-chart .box.current { background: var(--hl); border-color: var(--hl); color: var(--on-hl); }
-.box-steps { position: absolute; top: -10px; left: -10px; min-width: 20px; height: 20px; padding: 0 5px; border: 1px solid var(--border); border-radius: 999px; background: var(--popover); color: var(--fg); font: 500 11px/18px var(--font-mono); text-align: center; }
+.box-steps { position: absolute; top: -10px; left: -10px; min-width: 20px; height: 20px; padding: 0 5px; border: 1px solid var(--border); border-radius: 999px; background: var(--popover); color: var(--fg); font: 500 11px/18px var(--font-mono); text-align: center; white-space: nowrap; }
 .box.current .box-steps { border-color: var(--hl); background: var(--card); color: var(--hl); }
 .edges path.line.current { stroke: var(--hl); stroke-width: 2.5; stroke-dasharray: none; }
 .edge-label.current { color: var(--hl); font-weight: 500; }
@@ -34,9 +35,9 @@ ol.explorer-steps > li.current { background: var(--card); box-shadow: inset 0 0 
 li.stop > .step-num { color: var(--bad); border-color: var(--bad); }
 li.current > .step-num { border-color: var(--hl); background: var(--hl); color: var(--on-hl); }
 @media (min-width: 900px) { .explorer-walk.charted { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
-/* Stacked: the chart stays on screen, scrolled to the current box, while the steps pass under it. */
+/* Stacked: the steps pass under the chart. */
 @media (max-width: 899px) {
-  .explorer-figure { position: sticky; top: calc(var(--bar) + env(safe-area-inset-top, 0px)); z-index: 3; padding-block: 8px; background: var(--bg); }
+  .explorer-figure { z-index: 3; padding-block: 8px; background: var(--bg); }
   .explorer-chart { max-height: 40vh; }
   ol.explorer-steps > li { scroll-margin: calc(var(--bar) + 40vh + 72px) 0 16px; }
 }

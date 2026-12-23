@@ -4,7 +4,7 @@
 const NS = 'http://www.w3.org/2000/svg';
 let uid = 0;
 const nodeKind = (n) => ['removed', 'added', 'existing'].find((k) => (n.kind || '').split(/\s+/).includes(k)) || 'changed';
-// One { before, side, spec, el, locate, trace } per flow diagram; `before` when it sits in a Before
+// One { before, side, spec, el } per flow diagram, with what drawFlow returns; `before` when it sits in a Before
 // panel, `side` is 'before' or 'after' inside a Before or After panel, else ''.
 const flows = [];
 // How well a box path holds path:from-to: 3 its lines, 2 its file, 1 its folder, 0 not at all.
@@ -13,6 +13,23 @@ function pathScore(boxPath, path, from, to) {
   const m = boxPath.match(PATH_RE);
   if (!m || m[1] !== path) return 0;
   return m[2] && Number(m[2]) <= to && from <= Number(m[3] || m[2]) ? 3 : 2;
+}
+
+// The arrow a path takes to its step `i`, as [edge index, back]: from the step before, else back along
+// the arrow to it (a return), else from the latest earlier step that has an arrow to this box. The
+// index is -1 when there is none.
+function arrowTaken(edges, keys, i) {
+  const hop = (from, to) => edges.findIndex((e) => e[0] === from && e[1] === to);
+  if (i === 0) return [-1, false];
+  const forward = hop(keys[i - 1], keys[i]);
+  if (forward >= 0) return [forward, false];
+  const back = hop(keys[i], keys[i - 1]);
+  if (back >= 0) return [back, true];
+  for (let j = i - 2; j >= 0; j -= 1) {
+    const earlier = hop(keys[j], keys[i]);
+    if (earlier >= 0) return [earlier, false];
+  }
+  return [-1, false];
 }
 
 function legend(spec) {
@@ -296,7 +313,8 @@ function drawFlow(arch, spec, before, onPick) {
         // Same index only for a file missing on the other side, such as a rename.
         const twinPath = same.length ? same[nth] : twinPaths[i];
         const other = twinPath ? codePreview(twinPath, previewRev(!before)) : null;
-        return !other ? [preview, null] : before ? [preview, other] : [other, preview];
+        // Lines cut from one side would read as added or removed.
+        return !other || preview.cut || other.cut ? [preview, null] : before ? [preview, other] : [other, preview];
       };
       const pairs = (f) => files.get(f).map(pair).filter(Boolean);
       previews = [...files.keys()].some((f) => pairs(f).length);
@@ -435,6 +453,11 @@ function drawFlow(arch, spec, before, onPick) {
     boxes[k].classList.add('pinned');
     if (fromKey) close.focus({ preventScroll: true });
   }
+  // In a chart, a box whose files are still open from an earlier step is picked again, not closed.
+  function toggle(k, fromKey) {
+    if (pinned === k && (!onPick || boxes[k].classList.contains('current'))) unpin();
+    else pin(k, fromKey);
+  }
   function unpin() {
     if (pinned) closePanel[side]?.();
   }
@@ -445,9 +468,9 @@ function drawFlow(arch, spec, before, onPick) {
       b.addEventListener(on, () => { if (!pinned) focusOn(k); });
       b.addEventListener(off, () => { if (!pinned) clear(); });
     }
-    b.addEventListener('click', (ev) => { ev.stopPropagation(); if (pinned === k) unpin(); else pin(k); });
+    b.addEventListener('click', (ev) => { ev.stopPropagation(); toggle(k); });
     b.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); if (pinned === k) unpin(); else pin(k, true); }
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(k, true); }
     });
   }
   arch.addEventListener('click', unpin);
@@ -456,8 +479,7 @@ function drawFlow(arch, spec, before, onPick) {
   if (window.ResizeObserver) new ResizeObserver(draw).observe(arch);
   else window.addEventListener('resize', draw);
 
-  // Explorer paths, per explorer: their boxes, and for each two consecutive steps the arrow between
-  // them (the one going back when there is none forward). An empty path clears that explorer's.
+  // Explorer paths, per explorer: their boxes and the arrows taken to them. An empty path clears that explorer's.
   const traces = new Map();
   function trace(owner, keys) {
     if (keys.length) traces.set(owner, keys);
@@ -467,20 +489,13 @@ function drawFlow(arch, spec, before, onPick) {
     for (const path of traces.values()) {
       path.forEach((k, i) => {
         on.add(k);
-        if (i === 0) return;
-        const hop = (from, to) => edges.findIndex((e) => e[0] === from && e[1] === to);
-        const forward = hop(path[i - 1], k);
-        const arrow = forward >= 0 ? forward : hop(k, path[i - 1]);
-        if (arrow >= 0) lit.add(arrow);
+        lit.add(arrowTaken(edges, path, i)[0]);
       });
     }
     for (const [k, b] of Object.entries(boxes)) b.classList.toggle('traced', on.has(k));
     paths.forEach((p, i) => p.classList.toggle('traced', lit.has(i)));
   }
 
-  // Highlights the boxes that hold a previewed path:line (only the best match: lines, then file,
-  // then folder) and returns them with a way to scroll to each; null clears the highlight.
-  return { locate, trace, mark, unpin, boxes, edges };
   // Marks the current box and the arrow taken to it; `back` points that arrow at its source, for a return.
   function mark(key, arrow, back) {
     for (const [k, b] of Object.entries(boxes)) b.classList.toggle('current', k === key);
@@ -492,6 +507,10 @@ function drawFlow(arch, spec, before, onPick) {
       labels[i]?.classList.toggle('current', on);
     });
   }
+
+  // Highlights the boxes that hold a previewed path:line (only the best match: lines, then file,
+  // then folder) and returns them with a way to scroll to each; null clears the highlight.
+  return { locate, trace, mark, unpin, boxes, edges };
   function locate(preview) {
     for (const b of Object.values(boxes)) b.classList.remove('located');
     if (!preview) return [];

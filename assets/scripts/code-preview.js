@@ -76,8 +76,8 @@ function codePre(...previews) {
     pre.append(codeLine(preview, i, highlightedLines(preview), previews.some((p) => !p.bare && n >= p.from && n <= p.to) ? ' cited' : ''));
     last = n;
   }
-  const cut = Math.max(...previews.map((p) => p.to)) - last;
-  if (cut > 0) pre.append(codeGap(cut));
+  const cut = Math.max(...previews.map((p) => p.cut || 0));
+  if (cut) pre.append(codeGap(cut));
   return pre;
 }
 const MAX_LCS_CELLS = 4_000_000;
@@ -132,7 +132,7 @@ function codeDiffPre(pairs) {
       pre.append(codeLine(preview, index, highlighted[added ? 1 : 0],
         `${kind ? ` ${kind}` : ''}${!added && bases.some((p) => !p.bare && n >= p.from && n <= p.to) ? ' cited' : ''}`, kind ? added ? '+' : '−' : ''));
     }
-    if (base.cut || head?.cut) pre.append(codeGap(Math.max(base.cut || 0, head?.cut || 0)));
+    if (base.cut) pre.append(codeGap(base.cut));
   });
   return pre;
 }

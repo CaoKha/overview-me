@@ -70,37 +70,24 @@ function walkPath(walk, flow, steps, items) {
   for (const [from, to] of edges) {
     if (Math.abs(rowOf(from) - rowOf(to)) > 1) rows[rowOf(to)].classList.add('aside');
   }
-  // The arrow taken to step i: from the step before, else back along the arrow to it (a return),
-  // else from the latest earlier step that has an arrow to this box. None when the flow draws none.
-  const arrowTo = (i) => {
-    const hop = (from, to) => edges.findIndex((e) => e[0] === from && e[1] === to);
-    if (i === 0) return [-1, false];
-    const forward = hop(keys[i - 1], keys[i]);
-    if (forward >= 0) return [forward, false];
-    const back = hop(keys[i], keys[i - 1]);
-    if (back >= 0) return [back, true];
-    for (let j = i - 2; j >= 0; j -= 1) {
-      const earlier = hop(keys[j], keys[i]);
-      if (earlier >= 0) return [earlier, false];
-    }
-    return [-1, false];
-  };
   function select(i) {
     current = i;
-    mark(keys[i], ...arrowTo(i));
+    mark(keys[i], ...arrowTaken(edges, keys, i));
     items.forEach((li, j) => {
       li.classList.toggle('current', j === i);
       if (j === i) li.setAttribute('aria-current', 'step');
       else li.removeAttribute('aria-current');
     });
     count.textContent = `Step ${i + 1} of ${steps.length}`;
-    prev.disabled = i === 0;
-    next.disabled = i === steps.length - 1;
+    // Not `disabled`: that drops the keyboard focus at the first and last step.
+    prev.setAttribute('aria-disabled', String(i === 0));
+    next.setAttribute('aria-disabled', String(i === steps.length - 1));
     const box = boxes[keys[i]].getBoundingClientRect();
     const frame = chart.getBoundingClientRect();
     chart.scrollTop += box.top + box.height / 2 - frame.top - frame.height / 2;
   }
   function go(i) {
+    if (!steps[i]) return;
     select(i);
     items[i].scrollIntoView({ block: 'nearest' });
   }
