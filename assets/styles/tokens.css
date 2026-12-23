@@ -7,12 +7,12 @@
   --popover: light-dark(#EEEFEC, #242523); --border: light-dark(#C0C3BA, #333531);
   --fg: light-dark(#151514, #F2F3EF); --accent: light-dark(#52554E, #A3A69D);
   --muted: light-dark(#5F605A, #8A8D85); --edge: light-dark(#8D9187, #575954);
-  --hl: light-dark(#446428, #9FF625);
-  --ok: light-dark(#41681C, #9FF625); --ok-bg: light-dark(#D1E0C7, #183201);
-  --warn: light-dark(#7C560B, #F5C451); --warn-bg: light-dark(#E8D8C0, #2E2405);
-  --bad: light-dark(#AC2A37, #F43F56); --bad-bg: light-dark(#F1D1D0, #3A0C14);
-  --id: light-dark(#8B4D13, #F7931A); --id-bg: light-dark(#EDD5C3, #2E1C05);
-  --link: light-dark(#345C91, #7FB2F0);
+  --hl: light-dark(#4B6635, #9FF625);
+  --ok: light-dark(#4A6632, #9FF625); --ok-bg: light-dark(#D3DECC, #183201);
+  --warn: light-dark(#78571E, #F5C451); --warn-bg: light-dark(#E5D8C6, #2E2405);
+  --bad: light-dark(#894B4B, #F43F56); --bad-bg: light-dark(#ECD3D2, #3A0C14);
+  --id: light-dark(#83522A, #F7931A); --id-bg: light-dark(#E9D6C8, #2E1C05);
+  --link: light-dark(#395B89, #7FB2F0);
   --secondary: light-dark(#D0D1CE, #333531); --on-hl: light-dark(#EEEFEC, #000000);
   --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;

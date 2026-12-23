@@ -15,8 +15,8 @@ code highlighting and mermaid diagrams included, follows it.
   `builtin_palettes_meet_text_contrast` in `src/page.rs` checks Plain and every built-in palette.
 - Light mode is soft, not white. The page is a mid tone and each layer above it is a little lighter:
   `--bg`, then `--card`, then `--popover`. `builtin_palettes_have_soft_light_surfaces` in `src/page.rs`
-  caps their luminance at 0.75, 0.82 and 0.87 (white is 1). The three share one tint, and accents are
-  calmer than in the official palettes.
+  caps their luminance at 0.75, 0.82 and 0.87 (white is 1). The three share one tint. Accents and text are
+  low in saturation, so a filled button or a link never glares.
 
 ## Color tokens
 

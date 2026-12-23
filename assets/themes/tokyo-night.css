@@ -3,17 +3,17 @@
 :root[data-palette="tokyo-night"] {
   --bg: light-dark(#DCDDE2, #1A1B26); --card: light-dark(#E6E7EC, #24283B);
   --popover: light-dark(#EDEEF3, #292E42); --border: light-dark(#BFC1CB, #3B4261);
-  --fg: light-dark(#143489, #C0CAF5); --accent: light-dark(#465278, #A9B1D6);
+  --fg: light-dark(#2E3B56, #C0CAF5); --accent: light-dark(#465278, #A9B1D6);
   --muted: light-dark(#545B7B, #8C95BE); --edge: light-dark(#8C8F99, #565F89);
-  --hl: light-dark(#2A5AA1, #7AA2F7); --on-hl: light-dark(#EDEEF3, #1A1B26);
+  --hl: light-dark(#44628E, #7AA2F7); --on-hl: light-dark(#EDEEF3, #1A1B26);
   --ok: light-dark(#4E6437, #9ECE6A);
-  --ok-bg: light-dark(#D2DFC7, color-mix(in srgb, #9ECE6A 15%, #24283B));
+  --ok-bg: light-dark(#D4DECB, color-mix(in srgb, #9ECE6A 15%, #24283B));
   --warn: light-dark(#715938, #E0AF68);
-  --warn-bg: light-dark(#E8D7C0, color-mix(in srgb, #E0AF68 15%, #24283B));
-  --bad: light-dark(#AE2740, #F87F95);
-  --bad-bg: light-dark(#F1D1D2, color-mix(in srgb, #F87F95 15%, #24283B));
-  --id: light-dark(#8B4E1A, #FF9E64);
-  --id-bg: light-dark(#EED5C4, color-mix(in srgb, #FF9E64 15%, #24283B));
+  --warn-bg: light-dark(#E5D8C6, color-mix(in srgb, #E0AF68 15%, #24283B));
+  --bad: light-dark(#894A4F, #F87F95);
+  --bad-bg: light-dark(#ECD3D4, color-mix(in srgb, #F87F95 15%, #24283B));
+  --id: light-dark(#83512B, #FF9E64);
+  --id-bg: light-dark(#E9D6C9, color-mix(in srgb, #FF9E64 15%, #24283B));
   --link: light-dark(#1E5F7B, #7DCFFF);
   --secondary: light-dark(#CFD0D5, #3B4261);
 }
