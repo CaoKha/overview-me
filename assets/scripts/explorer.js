@@ -1,6 +1,7 @@
 // ```explorer blocks: one row of options per input; the path that matches the chosen options is
 // listed as steps. Built before node ids and `path:line` spans are processed, so its steps get
-// chips and previews like the rest of the page. explorer-trace.js highlights the path in its flow.
+// chips and previews like the rest of the page. explorer-trace.js draws the path's chart beside the
+// steps and highlights the path in its flow.
 const explorers = [];
 for (const code of out.querySelectorAll('pre > code.language-explorer')) {
   const pre = code.parentElement;
@@ -38,7 +39,10 @@ function buildExplorer(spec, index) {
   });
   const outcome = el('p', 'explorer-outcome');
   outcome.setAttribute('aria-live', 'polite');
-  root.append(outcome);
+  const walk = el('div', 'explorer-walk');
+  const body = el('div', 'explorer-body');
+  walk.append(body);
+  root.append(outcome, walk);
   const views = spec.paths.map((path) => {
     if (path.unreachable) return el('p', 'explorer-unreachable', path.unreachable);
     const list = el('ol', 'steps explorer-steps');
@@ -55,10 +59,11 @@ function buildExplorer(spec, index) {
     // Steps on the Before side link and preview at the base commit.
     const side = spec.paths[i].when?.side;
     if (side === 'before' || side === 'after') view.dataset.side = side;
-    root.append(view);
+    body.append(view);
   });
   const explorer = {
     root,
+    walk,
     spec,
     choice,
     onShow: null,
@@ -68,7 +73,7 @@ function buildExplorer(spec, index) {
       views.forEach((view, j) => { view.hidden = j !== i; });
       const path = spec.paths[i];
       outcome.textContent = !path ? 'No path for these options.' : path.unreachable ? 'Not reachable.' : path.outcome || '';
-      explorer.onShow?.(path);
+      explorer.onShow?.(path, views[i]);
     },
   };
   return explorer;

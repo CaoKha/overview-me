@@ -1,6 +1,6 @@
 # Explorer blocks
 
-A ```` ```explorer ```` block lets the reader pick the conditions the code branches on and see the path that one choice takes. The page lists that path's steps and highlights its boxes and arrows in the flow diagram above the block. Write one when the flow branches on conditions a reader would ask about, such as account type, input shape, a feature flag or an error. Skip it when one path tells the story.
+A ```` ```explorer ```` block lets the reader pick the conditions the code branches on and see the path that one choice takes. The page draws that path's boxes and arrows as a chart beside its steps. The reader moves through it one step at a time: the chart fills the current step's box and lights the arrow taken to it. Clicking a box in the chart goes to its step and opens its files. The page also highlights the whole path in the flow diagram above the block. You write no chart: the page takes it from that flow block. Write one when the flow branches on conditions a reader would ask about, such as account type, input shape, a feature flag or an error. Skip it when one path tells the story.
 
 ```json
 {
@@ -26,9 +26,10 @@ A ```` ```explorer ```` block lets the reader pick the conditions the code branc
 1. Take the inputs from real branch conditions: the `if`, `match` or guard the code tests. As many inputs and options as the flow needs; each option is a value the code treats differently.
 2. Trace each path in the code before writing it, at the commit its diagram shows.
 3. Give each step the box it runs in, one sentence on what it does or decides, and the `path:line` that does or decides it.
-4. End a path with `"stop": true` only where the code ends it: a refusal, an error, a hidden control. Mark a combination `unreachable` only when the code makes it impossible, and say why.
-5. Share a path between combinations by leaving an input out of `when`: it then matches every option of that input.
-6. The first option of each input is selected when the page opens: put the case the reader should see first.
+4. List the steps in the order the code runs them. The chart lights the flow's arrow from the step before; else that arrow reversed, when a call returns to its caller; else the arrow from the latest earlier step that has one. A step with none of these lights only its box: if the code does have that call, event or request, add the arrow to the flow block. Never add one only to fill the chart.
+5. End a path with `"stop": true` only where the code ends it: a refusal, an error, a hidden control. Mark a combination `unreachable` only when the code makes it impossible, and say why.
+6. Share a path between combinations by leaving an input out of `when`: it then matches every option of that input.
+7. The first option of each input is selected when the page opens: put the case the reader should see first.
 
 ## Fields
 

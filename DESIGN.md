@@ -30,7 +30,7 @@ code highlighting and mermaid diagrams included, follows it.
 | `--accent` | Secondary text, icons; attributes in code |
 | `--muted` | Hints, comments, line numbers |
 | `--edge` | Flow diagram edges, resize handles |
-| `--hl` | Highlight: focus rings, active controls, highlighted edges |
+| `--hl` | Highlight: focus rings, active controls, highlighted edges, the current path explorer step |
 | `--on-hl` | Text and icons on `--hl` |
 | `--ok`, `--ok-bg` | Added, passing; strings in code |
 | `--warn`, `--warn-bg` | Warnings, located flow boxes; functions and titles in code |
