@@ -7,8 +7,8 @@ code highlighting and mermaid diagrams included, follows it.
 ## Rules
 
 - No raw colors outside `assets/styles/tokens.css` and `assets/themes/`. Use `var(--token)`.
-- Each color token is `light-dark(<light>, <dark>)`. `data-theme="light"` or `data-theme="dark"`
-  on `<html>` picks the mode; otherwise the system preference does.
+- Each color token is `light-dark(<light>, <dark>)`. `data-mode="light"` or `data-mode="dark"`
+  on `<html>` picks the mode.
 - Text meets WCAG AA (at least 4.5:1): `--fg`, `--accent`, `--muted` and `--link` on `--bg`,
   `--card` and `--popover`; `--fg` on `--secondary`; `--ok`, `--warn`, `--bad` and `--id` on
   `--card` and their own `-bg`; `--on-hl` on `--hl`; and `--hl` on `--card` and `--bg`.
@@ -43,9 +43,12 @@ file has a light and a dark rendering.
 - A pre-paint script in `assets/overview.html` picks the mode before first paint so the page
   never flashes the wrong one: `?theme=light|dark` in the URL wins, then the saved choice
   (`localStorage` `overview-me:theme`), then the host's `data-theme` on `<html>`, else the system
-  preference. It sets `data-theme` and `data-theme-source` on `<html>`.
+  preference. It sets `data-mode` on `<html>`, and `data-mode-picked` for the first two.
+- `data-theme` belongs to the host: the page only reads it. The claude.ai artifact viewer sets it, with
+  an inline `color-scheme`, after the page has loaded.
 - The light/dark button in the page header flips the mode and saves the reader's choice. Until
-  there is a saved choice (or a URL or host override), live OS theme changes keep updating the page.
+  there is a saved choice (or a URL override), the page follows the host's `data-theme`, else live OS
+  theme changes.
 - Changing the mode dispatches `themechange` so mermaid diagrams redraw with the new resolved
   colors.
 

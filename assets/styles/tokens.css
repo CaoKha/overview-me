@@ -1,5 +1,5 @@
 /* Color, font and size tokens. Each color is light-dark(<light>, <dark>): the reader's light/dark
-   switch or the host's data-theme="light" or "dark" picks the mode, else the system preference.
+   switch, the host's data-theme or the system preference sets data-mode, which picks the mode.
    Palettes in assets/themes/ override the colors (see DESIGN.md). */
 :root {
   color-scheme: light dark;
@@ -19,5 +19,6 @@
   --r: 8px; --r-block: 12px;
   --bar: 56px;
 }
-:root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="dark"] { color-scheme: dark; }
+/* !important: a host such as the claude.ai artifact viewer can set an inline color-scheme on the root. */
+:root[data-mode="light"] { color-scheme: light !important; }
+:root[data-mode="dark"] { color-scheme: dark !important; }
