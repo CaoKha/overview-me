@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.44.0](https://github.com/CaoKha/overview-me/compare/v0.43.0...v0.44.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* an overview saved in the old format needs a rewrite, which the skills do on their next run. Before and After no longer sit side by side, and the chart beside the steps is gone.
+
+### Features
+
+* overview pages a newcomer can follow ([#190](https://github.com/CaoKha/overview-me/issues/190)) ([f6d9c10](https://github.com/CaoKha/overview-me/commit/f6d9c10545265d774bbfb2663d6cbb8b3108d690))
+
 ## [0.43.0](https://github.com/CaoKha/overview-me/compare/v0.42.1...v0.43.0) (2026-12-23)
 
 
