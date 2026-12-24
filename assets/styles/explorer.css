@@ -1,46 +1,41 @@
-/* Path explorer: option rows, the chosen path's chart and steps, and its trace in the flow. */
-.explorer { display: flex; flex-direction: column; gap: 12px; }
+/* The walk: option rows, one step of the chosen path, Back and Next, and its trace in the flow. It
+   stays on screen while the reader scrolls its flow. */
+.explorer { position: sticky; top: calc(var(--bar) + 8px + env(safe-area-inset-top, 0px)); z-index: 4; display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; background: var(--popover); border: 1px solid var(--border); border-radius: var(--r-block); }
 .explorer [hidden] { display: none; }
 .explorer-input { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
-.explorer-legend { font-size: 13px; color: var(--accent); min-width: 120px; }
+.explorer-legend { font-size: 13px; color: var(--accent); min-width: 100px; }
 .explorer-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .explorer .btn { padding: 5px 12px; font-size: 13px; }
-.explorer .btn[aria-pressed="true"] { background: var(--hl); color: var(--on-hl); }
-.explorer .btn:focus-visible { outline: 2px solid var(--hl); outline-offset: 1px; }
-.explorer-outcome { font-weight: 600; margin: 4px 0 0; }
+.explorer .btn[aria-pressed="true"], .explorer .btn.next { background: var(--hl); color: var(--on-hl); }
+.explorer .btn[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+.explorer-reading { display: flex; flex-direction: column; gap: 6px; }
+ol.explorer-steps > li { grid-template-columns: 30px minmax(0, 1fr); font-size: 18px; line-height: 1.45; }
+ol.explorer-steps > li::before { content: attr(data-step); width: 28px; height: 28px; font-size: 14px; background: var(--hl); color: var(--on-hl); border-color: var(--hl); }
+ol.explorer-steps > li.stop::before { content: "✕"; background: var(--bad-bg); color: var(--bad); border-color: var(--bad); }
+ol.explorer-steps code { font-size: 12px; background: none; padding: 0; }
+.explorer-outcome { font-weight: 600; }
 .explorer-outcome:empty { display: none; }
-.explorer-unreachable { color: var(--warn); margin: 0; }
-/* The chosen path as a chart beside its steps: the current step's box is filled and the arrow into it is lit. */
-.explorer-walk { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 28px; align-items: start; }
-/* The chart stays on screen, scrolled to the current box, while longer steps scroll past it. */
-.explorer-figure { display: flex; flex-direction: column; gap: 10px; min-width: 0; position: sticky; top: calc(var(--bar) + env(safe-area-inset-top, 0px)); }
-.explorer-nav { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--accent); font-variant-numeric: tabular-nums; }
-.explorer .btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
-.explorer-chart { max-height: calc(100vh - var(--bar) - 72px); overflow: auto; border: 1px solid var(--border); border-radius: var(--r); background: var(--card); }
-.explorer-chart .arch { min-width: 0; gap: 42px; }
-.explorer-chart .box { position: relative; }
-.explorer-chart .tier.aside .lane-boxes { justify-content: flex-end; }
-.explorer-chart .box.current { background: var(--hl); border-color: var(--hl); color: var(--on-hl); }
-.box-steps { position: absolute; top: -10px; left: -10px; min-width: 20px; height: 20px; padding: 0 5px; border: 1px solid var(--border); border-radius: 999px; background: var(--popover); color: var(--fg); font: 500 11px/18px var(--font-mono); text-align: center; white-space: nowrap; }
-.box.current .box-steps { border-color: var(--hl); background: var(--card); color: var(--hl); }
-.edges path.line.current { stroke: var(--hl); stroke-width: 2.5; stroke-dasharray: none; }
-.edge-label.current { color: var(--hl); font-weight: 500; }
-ol.explorer-steps { gap: 4px; }
-ol.explorer-steps > li { padding: 8px 10px; border-radius: var(--r); cursor: pointer; }
-ol.explorer-steps > li::before { display: none; }
-ol.explorer-steps > li:hover { background: var(--card); }
-ol.explorer-steps > li.current { background: var(--card); box-shadow: inset 0 0 0 1px var(--hl); }
-.step-num { width: 24px; height: 24px; margin-top: 1px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: none; color: var(--accent); font: 12px/1 var(--font-mono); cursor: pointer; }
-.step-num:focus-visible { outline: 2px solid var(--hl); outline-offset: 1px; }
-li.stop > .step-num { color: var(--bad); border-color: var(--bad); }
-li.current > .step-num { border-color: var(--hl); background: var(--hl); color: var(--on-hl); }
-@media (min-width: 900px) { .explorer-walk.charted { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
-/* Stacked: the steps pass under the chart. */
-@media (max-width: 899px) {
-  .explorer-figure { z-index: 3; padding-block: 8px; background: var(--bg); }
-  .explorer-chart { max-height: 40vh; }
-  ol.explorer-steps > li { scroll-margin: calc(var(--bar) + 40vh + 72px) 0 16px; }
-}
+.explorer-nav { display: flex; align-items: center; gap: 8px; }
+.explorer-nav .btn { min-height: 36px; font-size: 14px; }
+.explorer-dots { display: flex; gap: 6px; margin-right: auto; }
+.explorer-dots i { width: 22px; height: 6px; border-radius: 3px; background: var(--border); }
+.explorer-dots i.done { background: var(--hl); }
 .explorer .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.box.traced { border-color: var(--hl); box-shadow: 0 0 0 2px color-mix(in srgb, var(--hl) 40%, transparent); }
+.box.traced { border-color: var(--hl); }
+.box.now { background: var(--hl); color: var(--on-hl); }
+.box.now .sym { color: inherit; }
 .edges path.line.traced { stroke: var(--hl); stroke-width: 2; }
+/* What the walk has not reached yet. Hovering a box dims the rest its own way (see flow.css). */
+.arch.walking:not(.focus) .box:not(.traced, .located) { opacity: 0.45; }
+.arch.walking:not(.focus) .edge-label:not(.traced) { color: var(--muted); }
+.arch.walking:not(.focus) .edges path.line:not(.traced) { opacity: 0.25; }
+
+@media (min-width: 1200px) { .explorer { top: calc(12px + env(safe-area-inset-top, 0px)); } }
+@media (max-width: 640px) {
+  .explorer { padding: 10px 12px; }
+  /* The open panel covers the lower half: leave the rest to the diagram. */
+  body:has(.detail:not([hidden])) .explorer { position: static; }
+  .explorer-legend { min-width: 0; }
+  ol.explorer-steps > li { font-size: 16px; }
+  .explorer-dots i { width: 12px; }
+}

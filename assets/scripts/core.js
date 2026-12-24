@@ -1,11 +1,13 @@
-// Shared by every file: the config, embedded code and diffs, the markdown rendered into <main>, and
+// Shared by every file: the config, embedded code, diffs and pictures, the markdown rendered into <main>, and
 // DOM helpers. forge: https web URL of the repo or null; sha: commit of the `path:line` references
 // or null (then read from "sha <40 hex>" in the header line); base: commit for references under
 // Before; head: commit for previews, including when unpushed. nodeDiffs: a PR map's stops by id,
 // `{ symbol, caption, files: [{ path, from?, hunks: [{ old, new, lines, hl? }] | null }] }`.
+// images: the example cards' pictures as data URLs, by `<commit>:<path>`.
 const cfg = JSON.parse(document.getElementById('config').textContent);
 const codeFiles = JSON.parse(document.getElementById('code').textContent);
 const nodeDiffs = JSON.parse(document.getElementById('diffs').textContent);
+const images = JSON.parse(document.getElementById('images').textContent);
 const md = document.getElementById('md').textContent.replace(/<\\(\/script|!--)/gi, '<$1');
 const out = document.getElementById('out');
 out.innerHTML = marked.parse(md);

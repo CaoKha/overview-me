@@ -1,11 +1,12 @@
-//! ```` ```explorer ```` blocks: inputs the reader picks, and for each combination of their options
-//! the path it takes through the flow diagram above the block.
+//! ```` ```explorer ```` blocks, the walk: the path the code takes through the flow diagram above the
+//! block, one for each combination of the options the reader can pick.
 
 use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::limits::{self, over, wordy};
 use crate::page::FlowSide;
 use crate::validate::is_numbered;
 
@@ -20,6 +21,7 @@ const SIDE_OPTIONS: [&str; 2] = ["after", "before"];
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Explorer {
+    #[serde(default)]
     inputs: Vec<Input>,
     paths: Vec<Case>,
 }
@@ -128,7 +130,11 @@ pub fn check(
             if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 err(format!("{at}: \"{field}\" is empty"));
             }
-            for id in unknown_ids(value.as_deref().unwrap_or_default()) {
+            let value = value.as_deref().unwrap_or_default();
+            if let Some(problem) = wordy(&format!("\"{field}\""), value, limits::STEP_WORDS) {
+                err(format!("{at}: {problem}"));
+            }
+            for id in unknown_ids(value) {
                 err(format!("{at}: {id} is not a node in the map"));
             }
         }
@@ -137,8 +143,14 @@ pub fn check(
                 "{at}: name \"side\" in \"when\": its steps are drawn on one diagram"
             ));
         }
+        if let Some(problem) = over(&at, case.steps.len(), limits::STEPS, "steps") {
+            err(problem);
+        }
         for (j, step) in case.steps.iter().enumerate() {
             let at = format!("{at}, step {}", j + 1);
+            if let Some(problem) = wordy(&at, &step.text, limits::STEP_WORDS) {
+                err(problem);
+            }
             if step.text.trim().is_empty() {
                 err(format!("{at}: \"text\" is empty"));
             }
@@ -182,11 +194,15 @@ pub fn check(
             })
             .map(|(i, _)| i)
             .collect();
-        let shown = combo
-            .iter()
-            .map(|(name, option)| format!("{name}={option}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let shown = if combo.is_empty() {
+            "the walk".to_owned()
+        } else {
+            combo
+                .iter()
+                .map(|(name, option)| format!("{name}={option}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         match matching[..] {
             [] => gaps.push(format!("no path for {shown}")),
             [_] => {}
@@ -247,9 +263,6 @@ pub fn check(
 }
 
 fn check_inputs(inputs: &[Input], err: &mut impl FnMut(String)) {
-    if inputs.is_empty() {
-        err("needs an input".to_owned());
-    }
     let mut names = HashSet::new();
     for input in inputs {
         let at = format!("input {:?}", input.name);
@@ -354,6 +367,39 @@ mod tests {
             ]
         });
         assert_eq!(errors(&explorer, &flows), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_walk_needs_no_input_but_exactly_one_path() {
+        let flows = [(FlowSide::Neither, flow(&["a"]))];
+        let walk = json!({ "paths": [{ "steps": [step("a", "a.rs:1")] }] });
+        assert_eq!(errors(&walk, &flows), Vec::<String>::new());
+        assert_eq!(
+            errors(&json!({ "paths": [] }), &flows),
+            ["no path for the walk"]
+        );
+    }
+
+    #[test]
+    fn a_walk_keeps_to_few_short_steps() {
+        let words = |n: usize| vec!["word"; n].join(" ");
+        let path = |steps: usize, text: usize| {
+            let step = json!({ "box": "a", "text": words(text), "at": "a.rs:1" });
+            json!({ "paths": [{ "outcome": words(text), "steps": vec![step; steps] }] })
+        };
+        let flows = [(FlowSide::Neither, flow(&["a"]))];
+        assert_eq!(errors(&path(7, 15), &flows), Vec::<String>::new());
+        assert_eq!(
+            errors(&path(8, 15), &flows),
+            ["path 1 has 8 steps, the limit is 7"]
+        );
+        assert_eq!(
+            errors(&path(1, 16), &flows),
+            [
+                "path 1: \"outcome\" has 16 words, the limit is 15",
+                "path 1, step 1 has 16 words, the limit is 15",
+            ]
+        );
     }
 
     #[test]

@@ -9,14 +9,15 @@
 .edges path.line.dashed { stroke-dasharray: 5 4; }
 .edges path.line.on { stroke: var(--hl); stroke-width: 2; }
 .arch.focus .edges path.line:not(.on) { opacity: 0.12; }
-/* The tier stacks above the visible edges. The transparent hit paths stay above both. */
+/* Boxes and names stack above the visible edges, which stack above the lanes. The transparent hit paths stay above all. */
 .edge-hits { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 2; }
 .edge-hits path { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: help; }
-.tier { display: flex; gap: 14px; position: relative; z-index: 1; }
-.lane { flex: 1 1 0; min-width: 0; border: 1px dashed var(--border); border-radius: 10px; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; background: color-mix(in srgb, var(--bg) 55%, transparent); }
-.lane-name, .group-name { align-self: flex-start; font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.06em; color: var(--muted); }
-.lane-name { text-transform: uppercase; background: var(--card); }
-.lane-group { min-width: 0; border: 1px dashed var(--border); border-radius: 8px; padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+.tier { display: flex; gap: 14px; }
+.tier :is(.box, .lane-name, .group-name, .lane-note) { position: relative; z-index: 1; }
+.lane { flex: 1 1 0; min-width: 0; border: 1px dashed var(--border); border-radius: 10px; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 16px; background: color-mix(in srgb, var(--bg) 55%, transparent); }
+.lane-name, .group-name { align-self: flex-start; font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.06em; color: var(--muted); background: var(--card); }
+.lane-name { text-transform: uppercase; }
+.lane-group { min-width: 0; border: 1px dashed var(--border); border-radius: 8px; padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 16px; }
 /* Wide column gap for side arrows; a wrapped row keeps room for arrows and labels between rows. */
 .lane-boxes { display: flex; flex-wrap: wrap; gap: 36px 56px; }
 .lane-boxes:has(> .lane-group) { align-items: flex-start; }
@@ -28,6 +29,7 @@
 .box.removed .label { text-decoration: line-through; }
 .box.store { border-radius: 14px; font-family: var(--font-mono); font-size: 13.5px; }
 .box .n { margin-right: 6px; }
+.box .sym { display: block; font-family: var(--font-mono); font-size: 12px; font-weight: 400; color: var(--accent); overflow-wrap: anywhere; }
 .arch.focus .box:not(.near) { opacity: 0.35; }
 .box.near { border-color: var(--hl); }
 .box:focus-visible { outline: 2px solid var(--hl); outline-offset: 2px; }

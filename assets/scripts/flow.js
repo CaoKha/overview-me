@@ -1,4 +1,4 @@
-// ```flow blocks: {"nodes": {id: {label, n?, kind?, note?, paths?}}, "tiers": [[{name, ids, groups?: [{name, ids}], note?, flex?}]],
+// ```flow blocks: {"nodes": {id: {label, sym?, n?, kind?, note?, paths?}}, "tiers": [[{name, ids, groups?: [{name, ids}], note?, flex?}]],
 // "edges": [[from, to, label?, style?, at?]]}. kind: existing | added | removed, plus store; style:
 // dashed | added | removed; at: the references behind the arrow, as path:line.
 const NS = 'http://www.w3.org/2000/svg';
@@ -47,9 +47,7 @@ function legend(spec) {
   return box;
 }
 
-// With `onPick`, for a path explorer's chart, opening a box also calls it with the box key, and boxes trace
-// no arrows: `mark` lights them.
-function drawFlow(arch, spec, before, onPick) {
+function drawFlow(arch, spec, before) {
   const side = before ? 'before' : 'after';
   uid += 1;
   const id = uid;
@@ -80,6 +78,7 @@ function drawFlow(arch, spec, before, onPick) {
         b.tabIndex = 0;
         if (n.n) b.append(el('span', 'n', n.n));
         b.append(el('span', 'label', n.label));
+        if (n.sym) b.append(el('span', 'sym', n.sym));
         const group = groupById.get(nid);
         if (group && !groupBoxes.has(group)) {
           const container = el('div', 'lane-group');
@@ -99,7 +98,15 @@ function drawFlow(arch, spec, before, onPick) {
   }
 
   const edges = spec.edges.filter((e) => boxes[e[0]] && boxes[e[1]] && e[0] !== e[1]);
-  const restMarker = (e) => (e[3] === 'added' ? 'g' : e[3] === 'removed' ? 'r' : 'a');
+  // The arrows the walk took, and those it took back to where they start, for a return.
+  const taken = new Set();
+  const returned = new Set();
+  const setMarker = (i, on) => {
+    const style = edges[i][3];
+    const head = on || taken.has(i) ? 'h' : style === 'added' ? 'g' : style === 'removed' ? 'r' : 'a';
+    paths[i].setAttribute('marker-end', returned.has(i) && head !== 'h' ? 'none' : `url(#${head}${id})`);
+    paths[i].setAttribute('marker-start', returned.has(i) ? `url(#h${id})` : 'none');
+  };
   const sites = (e) => (Array.isArray(e[4]) ? e[4].filter((a) => typeof a === 'string') : []);
   const arrowName = (e) => `${spec.nodes[e[0]].label} → ${spec.nodes[e[1]].label}`;
   const siteButton = (text, site) => {
@@ -118,9 +125,9 @@ function drawFlow(arch, spec, before, onPick) {
   edges.forEach((e, i) => {
     const p = document.createElementNS(NS, 'path');
     p.setAttribute('class', `line ${e[3] || ''}`.trim());
-    p.setAttribute('marker-end', `url(#${restMarker(e)}${id})`);
     svg.append(p);
     paths.push(p);
+    setMarker(i, false);
     if (e[2]) {
       const lb = el('span', `edge-label ${e[3] || ''}`.trim(), e[2]);
       arch.append(lb);
@@ -140,7 +147,6 @@ function drawFlow(arch, spec, before, onPick) {
   if (hits.length) arch.append(hitSvg);
 
   function draw() {
-    if (!arch.isConnected) return;
     arch.style.paddingBottom = '';
     const base = arch.getBoundingClientRect();
     svg.setAttribute('width', base.width);
@@ -179,18 +185,6 @@ function drawFlow(arch, spec, before, onPick) {
         pos[`${p.i}:${p.self}`] = { x, y, side };
       });
     }
-    // Turn around a title just above a top port, then enter or leave the box vertically.
-    const aroundTitle = (x, y) => {
-      const crossed = titles.filter((r) => x >= r.x - 3 && x <= r.x + r.w + 3
-        && y >= r.y + r.h && y - r.y - r.h < 38);
-      if (!crossed.length) return [];
-      const left = Math.min(...crossed.map((r) => r.x)) - 6;
-      const right = Math.max(...crossed.map((r) => r.x + r.w)) + 6;
-      const top = Math.min(...crossed.map((r) => r.y)) - 4;
-      const turn = (Math.max(...crossed.map((r) => r.y + r.h)) + y) / 2;
-      const side = x - left <= right - x ? left : right;
-      return [[x, turn], [side, turn], [side, top]];
-    };
     let extra = 0;
     edges.forEach((e, i) => {
       const s = pos[`${i}:0`], t = pos[`${i}:1`];
@@ -198,14 +192,8 @@ function drawFlow(arch, spec, before, onPick) {
       if (t.side === 'top') ey -= 4; else if (t.side === 'bottom') ey += 4; else if (t.side === 'left') ex -= 4; else ex += 4;
       let d;
       if (s.side === 'top' || s.side === 'bottom') {
-        const from = s.side === 'top' ? aroundTitle(s.x, s.y) : [];
-        const to = t.side === 'top' ? aroundTitle(ex, ey) : [];
-        const [sx, sy] = from.at(-1) || [s.x, s.y];
-        const [tx, ty] = to.at(-1) || [ex, ey];
-        const dy = Math.abs(ty - sy) / 2, sg = s.side === 'bottom' ? 1 : -1;
-        const legs = (points) => points.map(([x, y]) => ` L${x},${y}`).join('');
-        d = `M${s.x},${s.y}${legs(from)} C${sx},${sy + sg * dy} ${tx},${ty - sg * dy} ${tx},${ty}`;
-        if (to.length) d += legs([...to.reverse().slice(1), [ex, ey]]);
+        const dy = Math.abs(ey - s.y) / 2, sg = s.side === 'bottom' ? 1 : -1;
+        d = `M${s.x},${s.y} C${s.x},${s.y + sg * dy} ${ex},${ey - sg * dy} ${ex},${ey}`;
       } else {
         const dx = Math.max(30, Math.abs(ex - s.x) / 2), sx = s.side === 'right' ? 1 : -1;
         d = `M${s.x},${s.y} C${s.x + sx * dx},${s.y} ${ex - sx * dx},${ey} ${ex},${ey}`;
@@ -254,24 +242,22 @@ function drawFlow(arch, spec, before, onPick) {
 
   // A box traces all its arrows; with `only`, just that arrow.
   function focusOn(nid, only) {
-    if (onPick) return;
     arch.classList.add('focus');
     boxes[nid].classList.add('near');
     edges.forEach((e, i) => {
       const on = only === undefined ? e[0] === nid || e[1] === nid : i === only;
       paths[i].classList.toggle('on', on);
-      paths[i].setAttribute('marker-end', `url(#${on ? 'h' : restMarker(e)}${id})`);
+      setMarker(i, on);
       if (labels[i]) labels[i].classList.toggle('on', on);
       if (on) { boxes[e[0]].classList.add('near'); boxes[e[1]].classList.add('near'); }
     });
   }
   function clear() {
-    if (onPick) return;
     arch.classList.remove('focus');
     for (const b of Object.values(boxes)) b.classList.remove('near');
     edges.forEach((e, i) => {
       paths[i].classList.remove('on');
-      paths[i].setAttribute('marker-end', `url(#${restMarker(e)}${id})`);
+      setMarker(i, false);
       if (labels[i]) labels[i].classList.remove('on');
     });
   }
@@ -282,6 +268,7 @@ function drawFlow(arch, spec, before, onPick) {
     const title = [];
     if (n.n) title.push(el('span', 'n', n.n));
     title.push(el('span', null, n.label));
+    if (n.sym) title.push(el('code', null, n.sym));
     const kind = nodeKind(n);
     const twin = kind === 'changed' ? flows.find((f) => f.before !== before && f.spec.nodes[k])?.spec.nodes[k] : null;
     const twinPaths = Array.isArray(twin?.paths) ? twin.paths : [];
@@ -442,7 +429,6 @@ function drawFlow(arch, spec, before, onPick) {
   // The card sits at the end of body, so a keyboard pin moves focus into it and closing it from
   // inside returns focus to what opened it (the box, or a node id chip in the text), where it is.
   function pin(k, fromKey) {
-    onPick?.(k);
     const close = showDetail(k);
     pinned = k;
     clear();
@@ -450,24 +436,20 @@ function drawFlow(arch, spec, before, onPick) {
     boxes[k].classList.add('pinned');
     if (fromKey) close.focus({ preventScroll: true });
   }
-  // In a chart, a box whose files are still open from an earlier step is picked again, not closed.
-  function toggle(k, fromKey) {
-    if (pinned === k && (!onPick || boxes[k].classList.contains('current'))) unpin();
-    else pin(k, fromKey);
-  }
   function unpin() {
     if (pinned) closePanel[side]?.();
   }
   for (const [k, b] of Object.entries(boxes)) {
     b.setAttribute('role', 'button');
-    b.setAttribute('aria-label', `${spec.nodes[k].n ? `${spec.nodes[k].n} ` : ''}${spec.nodes[k].label}: show files`);
+    const { n, label, sym } = spec.nodes[k];
+    b.setAttribute('aria-label', `${[n, label, sym].filter(Boolean).join(' ')}: show files`);
     for (const [on, off] of [['mouseenter', 'mouseleave'], ['focus', 'blur']]) {
       b.addEventListener(on, () => { if (!pinned) focusOn(k); });
       b.addEventListener(off, () => { if (!pinned) clear(); });
     }
-    b.addEventListener('click', (ev) => { ev.stopPropagation(); toggle(k); });
+    b.addEventListener('click', (ev) => { ev.stopPropagation(); if (pinned === k) unpin(); else pin(k); });
     b.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(k, true); }
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); if (pinned === k) unpin(); else pin(k, true); }
     });
   }
   arch.addEventListener('click', unpin);
@@ -476,38 +458,40 @@ function drawFlow(arch, spec, before, onPick) {
   if (window.ResizeObserver) new ResizeObserver(draw).observe(arch);
   else window.addEventListener('resize', draw);
 
-  // Explorer paths, per explorer: their boxes and the arrows taken to them. An empty path clears that explorer's.
+  // The boxes a reader has walked so far, per explorer, and the arrows taken to them. The last box is
+  // the current one; boxes not reached yet are dimmed. An empty path clears that explorer's.
   const traces = new Map();
   function trace(owner, keys) {
     if (keys.length) traces.set(owner, keys);
     else traces.delete(owner);
     const on = new Set();
-    const lit = new Set();
+    const now = new Set();
+    taken.clear();
+    returned.clear();
     for (const path of traces.values()) {
+      now.add(path.at(-1));
       path.forEach((k, i) => {
         on.add(k);
-        lit.add(arrowTaken(edges, path, i)[0]);
+        const [arrow, back] = arrowTaken(edges, path, i);
+        (back ? returned : taken).add(arrow);
       });
     }
-    for (const [k, b] of Object.entries(boxes)) b.classList.toggle('traced', on.has(k));
-    paths.forEach((p, i) => p.classList.toggle('traced', lit.has(i)));
-  }
-
-  // Marks the current box and the arrow taken to it; `back` points that arrow at its source, for a return.
-  function mark(key, arrow, back) {
-    for (const [k, b] of Object.entries(boxes)) b.classList.toggle('current', k === key);
-    edges.forEach((e, i) => {
-      const on = i === arrow;
-      paths[i].classList.toggle('current', on);
-      paths[i].setAttribute('marker-end', on && back ? 'none' : `url(#${on ? 'h' : restMarker(e)}${id})`);
-      paths[i].setAttribute('marker-start', on && back ? `url(#h${id})` : 'none');
-      labels[i]?.classList.toggle('current', on);
+    arch.classList.toggle('walking', on.size > 0);
+    for (const [k, b] of Object.entries(boxes)) {
+      b.classList.toggle('traced', on.has(k));
+      b.classList.toggle('now', now.has(k));
+    }
+    paths.forEach((p, i) => {
+      const lit = taken.has(i) || returned.has(i);
+      p.classList.toggle('traced', lit);
+      labels[i]?.classList.toggle('traced', lit);
+      setMarker(i, p.classList.contains('on'));
     });
   }
 
   // Highlights the boxes that hold a previewed path:line (only the best match: lines, then file,
   // then folder) and returns them with a way to scroll to each; null clears the highlight.
-  return { locate, trace, mark, unpin, boxes, edges };
+  return { locate, trace };
   function locate(preview) {
     for (const b of Object.values(boxes)) b.classList.remove('located');
     if (!preview) return [];
@@ -524,6 +508,8 @@ function drawFlow(arch, spec, before, onPick) {
     return keys.map((k) => {
       boxes[k].classList.add('located');
       const reveal = () => {
+        showSide(before);
+        openSection(boxes[k].closest('section'));
         const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
         // On phones the preview is a bottom sheet, so the box goes to the top of the screen.
         boxes[k].scrollIntoView({ block: innerWidth <= 640 ? 'start' : 'center', behavior: smooth ? 'smooth' : 'auto' });

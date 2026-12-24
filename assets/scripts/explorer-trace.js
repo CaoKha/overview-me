@@ -1,107 +1,56 @@
-// Highlights an explorer's chosen path in its flow: the last flow above the explorer, or with a
-// `side` input the last Before or After flow above it (`overview-me page` checks the steps against the same flow).
-// Then draws the path's chart beside its steps.
+// Puts the walk above the flow it goes through and shows its steps there: the last flow above the
+// block, or with a `side` input the last Before and After flows, one at a time. `overview-me page`
+// allows one walk and checks its steps against the same flow.
 for (const explorer of explorers) {
-  const above = flows.filter((f) => f.el.compareDocumentPosition(explorer.root) & Node.DOCUMENT_POSITION_FOLLOWING);
-  const sided = explorer.spec.inputs.some((i) => i.name === 'side');
-  let closeFiles = null;
-  explorer.onShow = (path, view) => {
-    // The chart is redrawn for the new path, so the files of a box in the old one close with it.
-    closeFiles?.();
-    closeFiles = null;
-    for (const f of above) f.trace(explorer, []);
-    explorer.walk.querySelector('.explorer-figure')?.remove();
-    explorer.walk.classList.remove('charted');
-    if (!path?.steps) return;
-    const target = above.filter((f) => !sided || f.side === explorer.choice.side).at(-1);
-    target?.trace(explorer, path.steps.map((s) => s.box));
-    if (target) closeFiles = walkPath(explorer.walk, target, path.steps, [...view.children]);
+  const { root, sided, choice } = explorer;
+  const above = flows.filter((f) => f.el.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const walked = sided
+    ? ['before', 'after'].map((side) => above.filter((f) => f.side === side).at(-1)).filter(Boolean)
+    : above.slice(-1);
+  const section = root.closest('section') || out;
+  // A Before panel can hold a line of text and no flow, when the flow is new.
+  const panels = sided ? [...section.querySelectorAll('.panel')] : [];
+  const first = panels[0] || walked.map((f) => f.el).find((flow) => section.contains(flow));
+  first?.before(root);
+  let opened = false;
+  explorer.onShow = (boxes) => {
+    for (const panel of panels) panel.hidden = !panel.classList.contains(choice.side);
+    for (const f of walked) {
+      f.trace(explorer, !sided || f.side === choice.side ? boxes : []);
+      const box = f.el.querySelector('.box.now')?.getBoundingClientRect();
+      if (!box) continue;
+      // On a narrow screen the diagram scrolls sideways: bring the current box in.
+      const scroll = f.el.querySelector('.arch-scroll');
+      const frame = scroll.getBoundingClientRect();
+      scroll.scrollLeft += box.left + box.width / 2 - frame.left - frame.width / 2;
+      // A step the reader takes also brings its box into the part of the screen that shows the
+      // diagram: below the walk, or the section bar when the walk scrolls away, and above a phone's
+      // open sheet.
+      const stuck = first && getComputedStyle(root).position === 'sticky';
+      const bar = parseFloat(getComputedStyle(root).getPropertyValue('--bar'));
+      const sheet = innerWidth <= 640 && document.querySelector('.detail:not([hidden])');
+      const below = box.bottom + 16 - (sheet ? sheet.getBoundingClientRect().top : innerHeight);
+      const above = box.top - 16 - (stuck ? root.getBoundingClientRect().bottom : bar);
+      const by = below > 0 ? below : Math.min(above, 0);
+      const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (opened && by) scrollBy({ top: by, behavior: smooth ? 'smooth' : 'auto' });
+    }
   };
+  // The arrow keys turn the walk, unless the focus is somewhere that has its own use for them.
+  addEventListener('keydown', (ev) => {
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[ev.key];
+    if (!by || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    const focus = document.activeElement;
+    if (focus === document.body || [root, ...walked.map((f) => f.el)].some((e) => e.contains(focus))) explorer.go(by);
+  });
   explorer.show();
+  opened = true;
 }
 
-// Draws the path's own boxes and arrows from `flow` beside its steps, and moves through them one step at a time.
-function walkPath(walk, flow, steps, items) {
-  const keys = steps.map((s) => s.box);
-  const spec = {
-    nodes: flow.spec.nodes,
-    tiers: flow.spec.tiers.map((tier) => tier
-      .map((lane) => ({ name: lane.name, ids: lane.ids.filter((k) => keys.includes(k)) }))
-      .filter((lane) => lane.ids.length)).filter((tier) => tier.length),
-    edges: flow.spec.edges.filter((e) => keys.includes(e[0]) && keys.includes(e[1])),
-  };
-  const button = (text, label) => {
-    const b = el('button', 'btn', text);
-    b.type = 'button';
-    b.setAttribute('aria-label', label);
-    return b;
-  };
-  const prev = button('← Prev', 'Previous step');
-  const next = button('Next →', 'Next step');
-  const count = el('span');
-  count.setAttribute('aria-live', 'polite');
-  const nav = el('div', 'explorer-nav');
-  nav.append(prev, next, count);
-  const arch = el('div', 'arch');
-  const chart = el('div', 'explorer-chart');
-  chart.append(arch);
-  const figure = el('div', 'explorer-figure');
-  // Its files open at the commit of the diagram's side, like those of the steps.
-  if (flow.side) figure.dataset.side = flow.side;
-  figure.append(nav, chart);
-  walk.prepend(figure);
-  walk.classList.add('charted');
-
-  let current = 0;
-  // A box the path visits twice goes to its next visit, unless the current step is already in it.
-  const { boxes, edges, mark, unpin } = drawFlow(arch, spec, flow.before, (k) => {
-    if (keys[current] === k) return;
-    const later = keys.indexOf(k, current + 1);
-    go(later >= 0 ? later : keys.indexOf(k));
-  });
-  for (const [k, box] of Object.entries(boxes)) {
-    const visits = keys.flatMap((key, i) => (key === k ? [i + 1] : []));
-    box.append(el('span', 'box-steps', visits.join(' · ')));
-    box.setAttribute('aria-label', `Step ${visits.join(' and ')}, ${box.getAttribute('aria-label')}`);
+// Turns the walk to one side, so a box there can be scrolled to.
+function showSide(before) {
+  const side = before ? 'before' : 'after';
+  for (const explorer of explorers) {
+    if (explorer.sided && explorer.choice.side !== side) explorer.choose('side', side);
   }
-  // An arrow that skips a row would run behind the boxes in between: move the row it enters to the right.
-  const rowOf = (k) => spec.tiers.findIndex((tier) => tier.some((lane) => lane.ids.includes(k)));
-  const rows = arch.querySelectorAll('.tier');
-  for (const [from, to] of edges) {
-    if (Math.abs(rowOf(from) - rowOf(to)) > 1) rows[rowOf(to)].classList.add('aside');
-  }
-  function select(i) {
-    current = i;
-    mark(keys[i], ...arrowTaken(edges, keys, i));
-    items.forEach((li, j) => {
-      li.classList.toggle('current', j === i);
-      if (j === i) li.setAttribute('aria-current', 'step');
-      else li.removeAttribute('aria-current');
-    });
-    count.textContent = `Step ${i + 1} of ${steps.length}`;
-    // Not `disabled`: that drops the keyboard focus at the first and last step.
-    prev.setAttribute('aria-disabled', String(i === 0));
-    next.setAttribute('aria-disabled', String(i === steps.length - 1));
-    const box = boxes[keys[i]].getBoundingClientRect();
-    const frame = chart.getBoundingClientRect();
-    chart.scrollTop += box.top + box.height / 2 - frame.top - frame.height / 2;
-  }
-  function go(i) {
-    if (!steps[i]) return;
-    select(i);
-    items[i].scrollIntoView({ block: 'nearest' });
-  }
-  prev.addEventListener('click', () => go(current - 1));
-  next.addEventListener('click', () => go(current + 1));
-  items.forEach((li, i) => {
-    li.querySelector(':scope > .step-num')?.remove();
-    const num = el('button', 'step-num', li.classList.contains('stop') ? '✕' : String(i + 1));
-    num.type = 'button';
-    num.setAttribute('aria-label', `Go to step ${i + 1}`);
-    li.prepend(num);
-    // Links and previews in a step keep their own click.
-    li.onclick = (ev) => { if (ev.target === num || !ev.target.closest('a, button, pre')) select(i); };
-  });
-  select(0);
-  return unpin;
 }

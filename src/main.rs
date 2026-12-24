@@ -2,12 +2,15 @@
 //! Claude writes the map and flow diagrams. The CLI checks them against git and renders the page.
 
 mod base;
+mod example;
 mod explorer;
 mod facts;
 mod git;
 mod highlight;
+mod limits;
 mod map;
 mod page;
+mod picture;
 mod reference;
 mod rules;
 mod scope;
