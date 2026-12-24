@@ -35,16 +35,14 @@ const PREVIEW_BUDGET: usize = 8 * 1024 * 1024;
 const DIFF_BUDGET: usize = 4 * 1024 * 1024;
 /// With `PREVIEW_BUDGET` and `DIFF_BUDGET`, keeps a page under the 16 MiB a Claude artifact holds.
 const IMAGE_BUDGET: usize = 2 * 1024 * 1024;
-/// Git holds this text in place of a file kept in Git LFS.
-const LFS_POINTER: &[u8] = b"version https://git-lfs";
-/// Picture files an example card can show.
-const IMAGE_TYPES: [(&str, &str); 6] = [
-    ("gif", "image/gif"),
-    ("jpeg", "image/jpeg"),
-    ("jpg", "image/jpeg"),
-    ("png", "image/png"),
-    ("svg", "image/svg+xml"),
-    ("webp", "image/webp"),
+/// Picture files an example card can show: extension, media type, and the bytes one starts with.
+const IMAGE_TYPES: [(&str, &str, &[u8]); 6] = [
+    ("gif", "image/gif", b"GIF8"),
+    ("jpeg", "image/jpeg", b"\xFF\xD8\xFF"),
+    ("jpg", "image/jpeg", b"\xFF\xD8\xFF"),
+    ("png", "image/png", b"\x89PNG\r\n\x1A\n"),
+    ("svg", "image/svg+xml", b"<"),
+    ("webp", "image/webp", b"RIFF"),
 ];
 const TEMPLATE: &str = include_str!("../assets/overview.html");
 /// The page stylesheet, in cascade order.
@@ -243,6 +241,7 @@ pub fn run(
     let mut flow_errs = Vec::new();
     let mut flows_above: Vec<(FlowSide, Value)> = Vec::new();
     let mut walk_line = None;
+    let has_sentence = !opening_sentence(&text).trim().is_empty();
     let mut errs = walk_blocks(&text, &mut |side, block| {
         let mut cite = |side: FlowSide, span: &str| {
             if path_lines(span).is_none() {
@@ -335,6 +334,11 @@ pub fn run(
                 let mut embed = |side: FlowSide, path: &str| {
                     embed_image(git, commit(side), path, &mut images).err()
                 };
+                if !has_sentence {
+                    flow_errs.push(format!(
+                        "example block at line {line}: the page has no text under `## In one sentence`"
+                    ));
+                }
                 flow_errs.extend(example::check(text, line, &mut cite, &mut embed));
             }
             Block::Explorer { line, text } => {
@@ -1048,31 +1052,36 @@ pub fn check_page(
 }
 
 /// Problems in `## In one sentence`: over `max` words, or a word only someone who knows the code
-/// can read: code, a `path:line`, or a word `in_repo` knows as a file or node id.
+/// can read: code, a call, a `path:line`, or a word `in_repo` knows as a file or node id.
 fn check_sentence(md: &str, max: usize, in_repo: &dyn Fn(&str) -> bool) -> Vec<String> {
-    let mut fences = Fences::default();
-    let text = md
-        .lines()
-        .filter(|line| !fences.fenced(line))
-        .skip_while(|line| !is_sentence_heading(line))
-        .skip(1)
-        .take_while(|line| !is_heading(line))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = opening_sentence(md);
     let what = "\"In one sentence\"";
     let mut errs: Vec<String> = wordy(what, &text, max).into_iter().collect();
     if text.contains('`') {
         errs.push(format!("{what} has code: say it in everyday words"));
     }
     for word in text.split_whitespace() {
+        let is_call = word.contains("()");
         let word = word.trim_matches(|c: char| !c.is_alphanumeric());
         // A time or a ratio such as 10.30:45 has the shape of a citation too.
         let is_citation = cited(word).is_some_and(|(path, ..)| path.contains(char::is_alphabetic));
-        if word.contains("::") || is_citation || in_repo(word) {
+        if is_call || word.contains("::") || is_citation || in_repo(word) {
             errs.push(format!("{what} names {word}: say it in everyday words"));
         }
     }
     errs
+}
+
+/// The text under `## In one sentence`, empty when the page has none.
+fn opening_sentence(md: &str) -> String {
+    let mut fences = Fences::default();
+    md.lines()
+        .filter(|line| !fences.fenced(line))
+        .skip_while(|line| !is_sentence_heading(line))
+        .skip(1)
+        .take_while(|line| !is_heading(line))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn is_heading(line: &str) -> bool {
@@ -1096,9 +1105,9 @@ fn embed_image(
         return Err(format!("`{path}`: no commit to read it at"));
     };
     let extension = path.rsplit('.').next().unwrap_or_default();
-    let Some((_, mime)) = IMAGE_TYPES
+    let Some((_, mime, start)) = IMAGE_TYPES
         .iter()
-        .find(|(known, _)| extension.eq_ignore_ascii_case(known))
+        .find(|(known, ..)| extension.eq_ignore_ascii_case(known))
     else {
         return Err(format!("`{path}` is not a picture the page can show"));
     };
@@ -1106,8 +1115,12 @@ fn embed_image(
     let bytes = git
         .run_bytes(&["cat-file", "blob", &key])
         .map_err(|_| format!("`{path}`: no such file at {}", short(at)))?;
-    if bytes.starts_with(LFS_POINTER) {
-        return Err(format!("`{path}` is a Git LFS pointer, not the picture"));
+    // Text can open with a byte order mark and blank lines; no other type starts with either.
+    let content = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    if !content.trim_ascii_start().starts_with(start) {
+        return Err(format!(
+            "`{path}` holds no {extension} picture (a file kept in Git LFS is only a pointer)"
+        ));
     }
     let url = format!("data:{mime};base64,{}", BASE64_STANDARD.encode(bytes));
     images.insert(key, Value::String(url));
@@ -2208,13 +2221,14 @@ mod tests {
             ["\"In one sentence\" has 26 words, the limit is 25"]
         );
         assert_eq!(
-            check("Runs `x` in src/page.rs, (N2), a.rs:3 and page::run."),
+            check("Runs `x` in src/page.rs, (N2), a.rs:3, page::run and check_page()."),
             [
                 "\"In one sentence\" has code: say it in everyday words",
                 "\"In one sentence\" names src/page.rs: say it in everyday words",
                 "\"In one sentence\" names N2: say it in everyday words",
                 "\"In one sentence\" names a.rs:3: say it in everyday words",
                 "\"In one sentence\" names page::run: say it in everyday words",
+                "\"In one sentence\" names check_page: say it in everyday words",
             ]
         );
     }
@@ -2225,11 +2239,12 @@ mod tests {
         let md = pr_fixture(&repo);
         let base = repo.git(&["rev-parse", "HEAD~1"]);
         let head = repo.git(&["rev-parse", "HEAD"]);
-        repo.write("shot.png", "picture");
+        repo.write("shot.gif", "GIF89a");
+        repo.write("shot.svg", "\u{FEFF}\n<svg/>");
         let with_picture = repo.commit("add a picture");
         let page = |sha: &str, before: &str, image: &str| {
             format!(
-                "# T\nmain · sha {sha}\n\n## Example\n```example\n{}\n```\n",
+                "# T\nmain · sha {sha}\n## In one sentence\nIt works.\n## Example\n```example\n{}\n```\n",
                 serde_json::json!([
                     { "tag": "Before", "side": "before", "code": "old", "at": before },
                     { "tag": "After", "side": "after", "image": image, "alt": "The page", "at": "src/app.rs:2" }
@@ -2237,7 +2252,7 @@ mod tests {
             )
         };
         let git = Git::new(repo.path());
-        std::fs::write(&md, page(&head, "src/app.rs:9", "shot.png")).expect("write overview");
+        std::fs::write(&md, page(&head, "src/app.rs:9", "shot.gif")).expect("write overview");
         let err = render_page(&git, &md, false)
             .expect_err("no such line at the base, no such picture at the head")
             .to_string();
@@ -2245,11 +2260,11 @@ mod tests {
             err.lines().skip(1).collect::<Vec<_>>(),
             [
                 format!(
-                    "  example block at line 5: card 1: `src/app.rs:9`: the file has 2 lines at {}",
+                    "  example block at line 6: card 1: `src/app.rs:9`: the file has 2 lines at {}",
                     &base[..10]
                 ),
                 format!(
-                    "  example block at line 5: card 2: `shot.png`: no such file at {}",
+                    "  example block at line 6: card 2: `shot.gif`: no such file at {}",
                     &head[..10]
                 ),
             ]
@@ -2265,17 +2280,31 @@ mod tests {
         assert_eq!(
             err.lines().skip(1).collect::<Vec<_>>(),
             [
-                "  example block at line 5: card 1: `src/app.rs:1`: no base commit to read it at",
-                "  example block at line 5: card 2: `lfs.png` is a Git LFS pointer, not the picture",
+                "  example block at line 6: card 1: `src/app.rs:1`: no base commit to read it at",
+                "  example block at line 6: card 2: `lfs.png` holds no png picture (a file kept in Git LFS is only a pointer)",
             ]
         );
         let valid =
-            page(&with_picture, "src/app.rs:1", "shot.png").replace(r#""side":"before","#, "");
-        std::fs::write(&codebase, valid).expect("write overview");
+            page(&with_picture, "src/app.rs:1", "shot.gif").replace(r#""side":"before","#, "");
+        std::fs::write(
+            &codebase,
+            valid.replace("## In one sentence", "## In one sentense"),
+        )
+        .expect("write overview");
+        let err = render_page(&git, &codebase, false)
+            .expect_err("a misspelled heading would skip the sentence's limits")
+            .to_string();
+        assert_eq!(
+            err.lines().skip(1).collect::<Vec<_>>(),
+            ["  example block at line 6: the page has no text under `## In one sentence`"]
+        );
+        std::fs::write(&codebase, &valid).expect("write overview");
         let html = render_page(&git, &codebase, false).expect("a valid example renders");
         let html = std::fs::read_to_string(html).expect("read page");
-        let picture = format!(r#""{with_picture}:shot.png":"data:image/png;base64,cGljdHVyZQ==""#);
+        let picture = format!(r#""{with_picture}:shot.gif":"data:image/gif;base64,R0lGODlh""#);
         assert!(html.contains(&picture), "the page holds the picture");
+        std::fs::write(&codebase, valid.replace("shot.gif", "shot.svg")).expect("write overview");
+        render_page(&git, &codebase, false).expect("an SVG may open with a byte order mark");
     }
 
     #[test]
