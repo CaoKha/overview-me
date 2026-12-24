@@ -26,8 +26,7 @@ if (mermaidBlocks.length) {
     return `rgb(${r}, ${g}, ${b})`;
   };
   const draw = async () => {
-    const theme = document.documentElement.dataset.theme;
-    const dark = theme ? theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    const dark = document.documentElement.dataset.mode === 'dark';
     const font = getComputedStyle(document.body);
     const [card, popover, fg, edge] = ['card', 'popover', 'fg', 'edge'].map(token);
     mermaid.initialize({

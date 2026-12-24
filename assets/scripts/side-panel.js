@@ -16,9 +16,6 @@ const sidePanels = Object.fromEntries(['before', 'after'].map((side) => {
 const panelHasFocus = (side) => sidePanels[side].contains(document.activeElement);
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Escape') return;
-  // A focused file name's tooltip goes first: Esc hides it, keeping the panel open and focus in it.
-  const tip = document.activeElement?.closest('.detail .tip');
-  if (tip) return tip.closest('.detail').querySelector('.close').focus();
   const side = Object.keys(sidePanels).find(panelHasFocus);
   if (side) closePanel[side]?.();
   else { closePanel.before?.(); closePanel.after?.(); }
@@ -28,14 +25,20 @@ addEventListener('resize', () => {
   if (innerWidth > 640 || !closePanel.before || !closePanel.after) return;
   closePanel[sidePanels.before.style.zIndex === '10' ? 'after' : 'before']();
 });
-// A path shown as its file name. The full path is its native `title` on hover, and a tooltip on
-// keyboard focus or on tap, where a `title` never shows.
+// A path shown as its file name: a button that switches between the name and the full path. A path
+// without folders has nothing more to show, so it is plain text.
 function fileName(path) {
-  const code = el('code', 'tip', path.replace(/^.*\/(?=.)/, ''));
-  code.title = path;
-  code.dataset.tip = path;
-  code.tabIndex = 0;
-  return code;
+  const name = path.replace(/^.*\/(?=.)/, '');
+  if (name === path) return el('code', null, path);
+  const b = el('button', 'btn file-name', name);
+  b.type = 'button';
+  b.setAttribute('aria-pressed', 'false');
+  b.addEventListener('click', () => {
+    const full = b.getAttribute('aria-pressed') !== 'true';
+    b.setAttribute('aria-pressed', String(full));
+    b.textContent = full ? path : name;
+  });
+  return b;
 }
 // Opens the side panel with `title` and its tools in the head (copy when there is a path, the
 // folder tree toggle labelled `tree` when the tree can show more, wrap when it can show code, open

@@ -1,5 +1,5 @@
 /* The clicked box: its files in a viewport side panel, or a bottom sheet on phones. */
-.detail { position: fixed; top: var(--panel-top, 16px); left: var(--panel-left, auto); right: 16px; max-height: calc(100vh - 32px); overflow-y: auto; overscroll-behavior: contain; width: min(var(--panel-width, 440px), calc(100vw - 32px)); z-index: 10; border: 1px solid var(--border); border-radius: var(--r-block); background: var(--popover); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.detail { position: fixed; top: var(--panel-top, 16px); left: var(--panel-left, auto); right: 16px; max-height: calc(100vh - 32px); overflow-y: auto; overscroll-behavior: contain; width: min(var(--panel-width, 440px), calc(100vw - 32px)); z-index: 10; border: 1px solid var(--border); border-radius: var(--r-block); background: var(--popover); box-shadow: 0 12px 32px light-dark(color-mix(in srgb, var(--fg) 18%, transparent), transparent); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .detail.before { left: var(--panel-left, 16px); right: auto; }
 .detail[hidden] { display: none; }
 .panel-resize { position: absolute; z-index: 1; touch-action: none; user-select: none; }
@@ -74,13 +74,8 @@ html:not(.tree-all) .file-split.single > :is(.file-tree, .tree-resize) { display
 .file-pane { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; flex-shrink: 0; }
 .file-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .file-bar code { min-width: 0; overflow-wrap: anywhere; user-select: all; }
-/* A file name's full path, across its bar, on keyboard focus or on tap. Hover shows its native `title`. */
-:is(.detail-head, .file-bar) { position: relative; }
-.tip { cursor: help; }
-.tip:focus-visible { outline: 2px solid var(--hl); outline-offset: 2px; }
-.tip::after { content: attr(data-tip); display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 1; pointer-events: none; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--fg); font-weight: 400; overflow-wrap: anywhere; }
-.tip:focus-visible::after { display: block; }
-@media (any-pointer: coarse) { .tip:focus::after { display: block; } }
+/* A file name; pressed, its full path, which wraps in a narrow panel. */
+.btn.file-name { min-width: 0; font-family: var(--font-mono); text-align: left; white-space: normal; overflow-wrap: anywhere; }
 :is(.file-bar, .detail ul.paths) .ranges { color: var(--muted); font-size: 12px; }
 .file-pane pre.code { max-height: 480px; }
 .detail ul.paths code { flex: 0 1 auto; min-width: 0; user-select: all; }

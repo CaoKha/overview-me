@@ -7,12 +7,16 @@ code highlighting and mermaid diagrams included, follows it.
 ## Rules
 
 - No raw colors outside `assets/styles/tokens.css` and `assets/themes/`. Use `var(--token)`.
-- Each color token is `light-dark(<light>, <dark>)`. `data-theme="light"` or `data-theme="dark"`
-  on `<html>` picks the mode; otherwise the system preference does.
+- Each color token is `light-dark(<light>, <dark>)`. `data-mode="light"` or `data-mode="dark"`
+  on `<html>` picks the mode.
 - Text meets WCAG AA (at least 4.5:1): `--fg`, `--accent`, `--muted` and `--link` on `--bg`,
   `--card` and `--popover`; `--fg` on `--secondary`; `--ok`, `--warn`, `--bad` and `--id` on
   `--card` and their own `-bg`; `--on-hl` on `--hl`; and `--hl` on `--card` and `--bg`.
   `builtin_palettes_meet_text_contrast` in `src/page.rs` checks Plain and every built-in palette.
+- Light mode is soft, not white. The page is a mid tone and each layer above it is a little lighter:
+  `--bg`, then `--card`, then `--popover`. `builtin_palettes_have_soft_light_surfaces` in `src/page.rs`
+  caps their luminance at 0.75, 0.82 and 0.87 (white is 1). The three share one tint. Accents and text are
+  low in saturation, so a filled button or a link never glares.
 
 ## Page layout
 
@@ -38,13 +42,13 @@ A box says what it does in `--font-sans`, with its symbol in small `--font-mono`
 |---|---|
 | `--bg` | Page background |
 | `--card` | Cards, tables, panels, code |
-| `--popover` | Detail panel, inline code |
+| `--popover` | Detail panel (with a shadow in light mode), inline code |
 | `--border` | Borders and dividers |
 | `--fg` | Body text |
 | `--accent` | Secondary text, icons; attributes in code |
 | `--muted` | Hints, comments, line numbers |
 | `--edge` | Flow diagram edges, resize handles |
-| `--hl` | Highlight: focus rings, active controls, highlighted edges |
+| `--hl` | Highlight: focus rings, active controls, highlighted edges, the current step of the walk |
 | `--on-hl` | Text and icons on `--hl` |
 | `--ok`, `--ok-bg` | Added, passing; strings in code |
 | `--warn`, `--warn-bg` | Warnings, located flow boxes; functions and titles in code |
@@ -61,9 +65,12 @@ file has a light and a dark rendering.
 - A pre-paint script in `assets/overview.html` picks the mode before first paint so the page
   never flashes the wrong one: `?theme=light|dark` in the URL wins, then the saved choice
   (`localStorage` `overview-me:theme`), then the host's `data-theme` on `<html>`, else the system
-  preference. It sets `data-theme` and `data-theme-source` on `<html>`.
+  preference. It sets `data-mode` on `<html>`, and `data-mode-picked` for the first two.
+- `data-theme` belongs to the host: the page only reads it. The claude.ai artifact viewer sets it, with
+  an inline `color-scheme`, after the page has loaded.
 - The light/dark button in the page header flips the mode and saves the reader's choice. Until
-  there is a saved choice (or a URL or host override), live OS theme changes keep updating the page.
+  there is a saved choice (or a URL override), the page follows the host's `data-theme`, else live OS
+  theme changes.
 - Changing the mode dispatches `themechange` so mermaid diagrams redraw with the new resolved
   colors.
 
@@ -82,8 +89,8 @@ A palette is one rule that overrides any of the color tokens:
 Tokens it leaves out keep their value from `tokens.css`.
 
 - Built-in palettes live in `assets/themes/` and are listed in `STYLE` in `src/page.rs`.
-  Each pairs a light variant with a dark one, with text colors tuned from the official palette to
-  meet the contrast rule above:
+  Each pairs a light variant with a dark one, tuned from the official palette to meet the contrast
+  and light mode rules above:
 
   | Palette | Light | Dark |
   |---|---|---|

@@ -1,19 +1,19 @@
 /* Nord palette, light and dark. https://www.nordtheme.com
    Text colors are tuned to meet 4.5:1 on their surfaces. */
 :root[data-palette="nord"] {
-  --bg: light-dark(#ECEFF4, #2E3440); --card: light-dark(#F7F9FB, #3B4252);
-  --popover: light-dark(#E5E9F0, #434C5E); --border: light-dark(#D8DEE9, #4C566A);
-  --fg: light-dark(#2E3440, #ECEFF4); --accent: light-dark(#4C566A, #D8DEE9);
-  --muted: light-dark(#606978, #B5BDCA); --edge: light-dark(#A3ABB8, #616E88);
-  --hl: light-dark(#4E6E97, #88C0D0); --on-hl: light-dark(#ECEFF4, #2E3440);
-  --ok: light-dark(#526C3D, #C0D3B0);
-  --ok-bg: light-dark(color-mix(in srgb, #526C3D 15%, #F7F9FB), color-mix(in srgb, #C0D3B0 15%, #3B4252));
-  --warn: light-dark(#815E16, #EBCB8B);
-  --warn-bg: light-dark(color-mix(in srgb, #815E16 15%, #F7F9FB), color-mix(in srgb, #EBCB8B 15%, #3B4252));
-  --bad: light-dark(#A5434C, #E7C4C7);
-  --bad-bg: light-dark(color-mix(in srgb, #A5434C 15%, #F7F9FB), color-mix(in srgb, #E7C4C7 15%, #3B4252));
-  --id: light-dark(#9C4D33, #E8C5B9);
-  --id-bg: light-dark(color-mix(in srgb, #9C4D33 15%, #F7F9FB), color-mix(in srgb, #E8C5B9 15%, #3B4252));
-  --link: light-dark(#48668C, #AFC4D8);
-  --secondary: light-dark(#D8DEE9, #4C566A);
+  --bg: light-dark(#DADDE2, #2E3440); --card: light-dark(#E5E8ED, #3B4252);
+  --popover: light-dark(#ECEFF4, #434C5E); --border: light-dark(#BCC2CC, #4C566A);
+  --fg: light-dark(#2E3440, #ECEFF4); --accent: light-dark(#495367, #D8DEE9);
+  --muted: light-dark(#57606F, #B5BDCA); --edge: light-dark(#8A9099, #616E88);
+  --hl: light-dark(#4C627F, #88C0D0); --on-hl: light-dark(#ECEFF4, #2E3440);
+  --ok: light-dark(#4E643D, #C0D3B0);
+  --ok-bg: light-dark(#D3DECC, color-mix(in srgb, #C0D3B0 15%, #3B4252));
+  --warn: light-dark(#765921, #EBCB8B);
+  --warn-bg: light-dark(#E4D9C6, color-mix(in srgb, #EBCB8B 15%, #3B4252));
+  --bad: light-dark(#884A4D, #E7C4C7);
+  --bad-bg: light-dark(#ECD3D3, color-mix(in srgb, #E7C4C7 15%, #3B4252));
+  --id: light-dark(#884D3A, #E8C5B9);
+  --id-bg: light-dark(#ECD4CD, color-mix(in srgb, #E8C5B9 15%, #3B4252));
+  --link: light-dark(#435C7B, #AFC4D8);
+  --secondary: light-dark(#CDD0D5, #4C566A);
 }

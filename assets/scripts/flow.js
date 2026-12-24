@@ -4,7 +4,7 @@
 const NS = 'http://www.w3.org/2000/svg';
 let uid = 0;
 const nodeKind = (n) => ['removed', 'added', 'existing'].find((k) => (n.kind || '').split(/\s+/).includes(k)) || 'changed';
-// One { before, side, spec, el, locate, trace } per flow diagram; `before` when it sits in a Before
+// One { before, side, spec, el } per flow diagram, with what drawFlow returns; `before` when it sits in a Before
 // panel, `side` is 'before' or 'after' inside a Before or After panel, else ''.
 const flows = [];
 // How well a box path holds path:from-to: 3 its lines, 2 its file, 1 its folder, 0 not at all.
@@ -13,6 +13,23 @@ function pathScore(boxPath, path, from, to) {
   const m = boxPath.match(PATH_RE);
   if (!m || m[1] !== path) return 0;
   return m[2] && Number(m[2]) <= to && from <= Number(m[3] || m[2]) ? 3 : 2;
+}
+
+// The arrow a path takes to its step `i`, as [edge index, back]: from the step before, else back along
+// the arrow to it (a return), else from the latest earlier step that has an arrow to this box. The
+// index is -1 when there is none.
+function arrowTaken(edges, keys, i) {
+  const hop = (from, to) => edges.findIndex((e) => e[0] === from && e[1] === to);
+  if (i === 0) return [-1, false];
+  const forward = hop(keys[i - 1], keys[i]);
+  if (forward >= 0) return [forward, false];
+  const back = hop(keys[i], keys[i - 1]);
+  if (back >= 0) return [back, true];
+  for (let j = i - 2; j >= 0; j -= 1) {
+    const earlier = hop(keys[j], keys[i]);
+    if (earlier >= 0) return [earlier, false];
+  }
+  return [-1, false];
 }
 
 function legend(spec) {
@@ -81,10 +98,14 @@ function drawFlow(arch, spec, before) {
   }
 
   const edges = spec.edges.filter((e) => boxes[e[0]] && boxes[e[1]] && e[0] !== e[1]);
+  // The arrows the walk took, and those it took back to where they start, for a return.
+  const taken = new Set();
+  const returned = new Set();
   const setMarker = (i, on) => {
     const style = edges[i][3];
-    const head = on || paths[i].classList.contains('traced') ? 'h' : style === 'added' ? 'g' : style === 'removed' ? 'r' : 'a';
-    paths[i].setAttribute('marker-end', `url(#${head}${id})`);
+    const head = on || taken.has(i) ? 'h' : style === 'added' ? 'g' : style === 'removed' ? 'r' : 'a';
+    paths[i].setAttribute('marker-end', returned.has(i) && head !== 'h' ? 'none' : `url(#${head}${id})`);
+    paths[i].setAttribute('marker-start', returned.has(i) ? `url(#h${id})` : 'none');
   };
   const sites = (e) => (Array.isArray(e[4]) ? e[4].filter((a) => typeof a === 'string') : []);
   const arrowName = (e) => `${spec.nodes[e[0]].label} → ${spec.nodes[e[1]].label}`;
@@ -297,7 +318,8 @@ function drawFlow(arch, spec, before) {
         // Same index only for a file missing on the other side, such as a rename.
         const twinPath = same.length ? same[nth] : twinPaths[i];
         const other = twinPath ? codePreview(twinPath, previewRev(!before)) : null;
-        return !other ? [preview, null] : before ? [preview, other] : [other, preview];
+        // Lines cut from one side would read as added or removed.
+        return !other || preview.cut || other.cut ? [preview, null] : before ? [preview, other] : [other, preview];
       };
       const pairs = (f) => files.get(f).map(pair).filter(Boolean);
       previews = [...files.keys()].some((f) => pairs(f).length);
@@ -399,11 +421,8 @@ function drawFlow(arch, spec, before) {
             });
             ranges.append(b);
           });
-          // The file name alone keeps the row short; hover shows the path and the button copies it.
-          const name = el('code', null, path.slice(path.lastIndexOf('/') + 1));
-          name.title = path;
           const ref = el('span', 'ref');
-          ref.append(name, ranges, copyPathButton(path));
+          ref.append(fileName(path), ranges, copyPathButton(path));
           li.append(ref);
         }
         list.append(li);
@@ -457,25 +476,22 @@ function drawFlow(arch, spec, before) {
   if (window.ResizeObserver) new ResizeObserver(draw).observe(arch);
   else window.addEventListener('resize', draw);
 
-  // The boxes a reader has walked so far, per explorer, and for each step the arrow that led there:
-  // from the box before it, else back to that box, else from an earlier box. The last box is the
-  // current one; boxes not reached yet are dimmed. An empty path clears that explorer's.
+  // The boxes a reader has walked so far, per explorer, and the arrows taken to them. The last box is
+  // the current one; boxes not reached yet are dimmed. An empty path clears that explorer's.
   const traces = new Map();
   function trace(owner, keys) {
     if (keys.length) traces.set(owner, keys);
     else traces.delete(owner);
     const on = new Set();
     const now = new Set();
-    const lit = new Set();
+    taken.clear();
+    returned.clear();
     for (const path of traces.values()) {
       now.add(path.at(-1));
       path.forEach((k, i) => {
         on.add(k);
-        if (i === 0) return;
-        const hop = (from, to) => edges.findIndex((e) => e[0] === from && e[1] === to);
-        const [last, ...earlier] = path.slice(0, i).reverse();
-        const arrow = [hop(last, k), hop(k, last), ...earlier.map((from) => hop(from, k))].find((a) => a >= 0);
-        if (arrow !== undefined) lit.add(arrow);
+        const [arrow, back] = arrowTaken(edges, path, i);
+        (back ? returned : taken).add(arrow);
       });
     }
     arch.classList.toggle('walking', on.size > 0);
@@ -483,8 +499,12 @@ function drawFlow(arch, spec, before) {
       b.classList.toggle('traced', on.has(k));
       b.classList.toggle('now', now.has(k));
     }
-    paths.forEach((p, i) => { p.classList.toggle('traced', lit.has(i)); setMarker(i, p.classList.contains('on')); });
-    labels.forEach((l, i) => l.classList.toggle('traced', lit.has(i)));
+    paths.forEach((p, i) => {
+      const lit = taken.has(i) || returned.has(i);
+      p.classList.toggle('traced', lit);
+      labels[i]?.classList.toggle('traced', lit);
+      setMarker(i, p.classList.contains('on'));
+    });
   }
 
   // Highlights the boxes that hold a previewed path:line (only the best match: lines, then file,

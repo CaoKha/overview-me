@@ -1,19 +1,19 @@
 /* One Dark palette: One Light in light mode, One Dark in dark mode. https://github.com/atom/one-dark-syntax
    Text colors are tuned to meet 4.5:1 on their surfaces. */
 :root[data-palette="one-dark"] {
-  --bg: light-dark(#FAFAFA, #282C34); --card: light-dark(#FFFFFF, #2C313A);
-  --popover: light-dark(#EBEBEC, #3A3F4B); --border: light-dark(#DBDBDC, #3E4451);
-  --fg: light-dark(#383A42, #ABB2BF); --accent: light-dark(#5E606A, #B0B7C3);
-  --muted: light-dark(#676972, #A5ABB4); --edge: light-dark(#B9BBC2, #5C6370);
-  --hl: light-dark(#2B69F1, #C77BDE); --on-hl: light-dark(#FFFFFF, #282C34);
-  --ok: light-dark(#3A7439, #98C379);
-  --ok-bg: light-dark(color-mix(in srgb, #3A7439 15%, #FFFFFF), color-mix(in srgb, #98C379 15%, #2C313A));
-  --warn: light-dark(#8B5F01, #E5C07B);
-  --warn-bg: light-dark(color-mix(in srgb, #8B5F01 15%, #FFFFFF), color-mix(in srgb, #E5C07B 15%, #2C313A));
-  --bad: light-dark(#C12A1D, #EA9BA1);
-  --bad-bg: light-dark(color-mix(in srgb, #C12A1D 15%, #FFFFFF), color-mix(in srgb, #EA9BA1 15%, #2C313A));
-  --id: light-dark(#A626A4, #D7A87B);
-  --id-bg: light-dark(color-mix(in srgb, #A626A4 15%, #FFFFFF), color-mix(in srgb, #D7A87B 15%, #2C313A));
-  --link: light-dark(#016D9C, #6EB6F0);
-  --secondary: light-dark(#E5E5E6, #3E4451);
+  --bg: light-dark(#DBDDE3, #282C34); --card: light-dark(#E5E8ED, #2C313A);
+  --popover: light-dark(#ECEEF4, #3A3F4B); --border: light-dark(#BFC1C7, #3E4451);
+  --fg: light-dark(#383A42, #ABB2BF); --accent: light-dark(#51535C, #B0B7C3);
+  --muted: light-dark(#5D5F68, #A5ABB4); --edge: light-dark(#8D8F95, #5C6370);
+  --hl: light-dark(#49608F, #C77BDE); --on-hl: light-dark(#ECEEF4, #282C34);
+  --ok: light-dark(#3D683B, #98C379);
+  --ok-bg: light-dark(#D0DFCF, color-mix(in srgb, #98C379 15%, #2C313A));
+  --warn: light-dark(#78561D, #E5C07B);
+  --warn-bg: light-dark(#E5D8C6, color-mix(in srgb, #E5C07B 15%, #2C313A));
+  --bad: light-dark(#894C42, #EA9BA1);
+  --bad-bg: light-dark(#ECD4CF, color-mix(in srgb, #EA9BA1 15%, #2C313A));
+  --id: light-dark(#7A4E78, #D7A87B);
+  --id-bg: light-dark(#E5D4E3, color-mix(in srgb, #D7A87B 15%, #2C313A));
+  --link: light-dark(#216083, #6EB6F0);
+  --secondary: light-dark(#CED0D6, #3E4451);
 }
