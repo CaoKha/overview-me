@@ -45,9 +45,9 @@ overview-me ref [--file <md>]                       # default branch, sha and op
 - Claude reads the diff and the code, writes the change map, and puts the flow diagrams inline in the overview markdown. `validate` checks the map against git. Every changed line, deleted file and move must belong to exactly one stop, and every edge must cite a line at head.
 - Tests never become stops.
 - Maps live in `$(git rev-parse --git-common-dir)/overview-me/<head-sha>.json`, outside the repo and shared by all worktrees. The same store holds PR overviews at `<head-sha>.review.md`, the codebase overview at `codebase.md`, and feature overviews at `features/<slug>.md`. `validate` deletes per-SHA store files older than 30 days and keeps the map being checked, files for its head, `codebase.*` and `features/`.
-- `page` checks flow blocks, explorer blocks, line citations and node ids, and appends Read order from the map. It renders HTML next to the markdown by default, using `assets/overview.html` and the styles and scripts compiled into the binary. See `assets/README.md`.
+- `page` checks `flow`, `example` and `explorer` blocks, the size limits in `src/limits.rs`, line citations and node ids, and appends Read order from the map. It renders HTML next to the markdown by default, using `assets/overview.html` and the styles and scripts compiled into the binary. See `assets/README.md`.
 - Test paths come from `rules.json` and can be overridden with `--rules`.
-- Skills live in `skills/<name>/SKILL.md`. Text that more than one skill needs is in `references/` (the CLI, showing the page, `flow` and `explorer` blocks, filling the change map), so change it there once.
+- Skills live in `skills/<name>/SKILL.md`. Text that more than one skill needs is in `references/` (the CLI, the page layout with `example` blocks and limits, showing the page, `flow` and `explorer` blocks, filling the change map), so change it there once.
 
 ## Limits
 

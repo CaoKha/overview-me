@@ -1,4 +1,4 @@
-// ```flow blocks: {"nodes": {id: {label, n?, kind?, note?, paths?}}, "tiers": [[{name, ids, groups?: [{name, ids}], note?, flex?}]],
+// ```flow blocks: {"nodes": {id: {label, sym?, n?, kind?, note?, paths?}}, "tiers": [[{name, ids, groups?: [{name, ids}], note?, flex?}]],
 // "edges": [[from, to, label?, style?, at?]]}. kind: existing | added | removed, plus store; style:
 // dashed | added | removed; at: the references behind the arrow, as path:line.
 const NS = 'http://www.w3.org/2000/svg';
@@ -61,6 +61,7 @@ function drawFlow(arch, spec, before) {
         b.tabIndex = 0;
         if (n.n) b.append(el('span', 'n', n.n));
         b.append(el('span', 'label', n.label));
+        if (n.sym) b.append(el('span', 'sym', n.sym));
         const group = groupById.get(nid);
         if (group && !groupBoxes.has(group)) {
           const container = el('div', 'lane-group');
@@ -80,7 +81,11 @@ function drawFlow(arch, spec, before) {
   }
 
   const edges = spec.edges.filter((e) => boxes[e[0]] && boxes[e[1]] && e[0] !== e[1]);
-  const restMarker = (e) => (e[3] === 'added' ? 'g' : e[3] === 'removed' ? 'r' : 'a');
+  const setMarker = (i, on) => {
+    const style = edges[i][3];
+    const head = on || paths[i].classList.contains('traced') ? 'h' : style === 'added' ? 'g' : style === 'removed' ? 'r' : 'a';
+    paths[i].setAttribute('marker-end', `url(#${head}${id})`);
+  };
   const sites = (e) => (Array.isArray(e[4]) ? e[4].filter((a) => typeof a === 'string') : []);
   const arrowName = (e) => `${spec.nodes[e[0]].label} → ${spec.nodes[e[1]].label}`;
   const siteButton = (text, site) => {
@@ -99,9 +104,9 @@ function drawFlow(arch, spec, before) {
   edges.forEach((e, i) => {
     const p = document.createElementNS(NS, 'path');
     p.setAttribute('class', `line ${e[3] || ''}`.trim());
-    p.setAttribute('marker-end', `url(#${restMarker(e)}${id})`);
     svg.append(p);
     paths.push(p);
+    setMarker(i, false);
     if (e[2]) {
       const lb = el('span', `edge-label ${e[3] || ''}`.trim(), e[2]);
       arch.append(lb);
@@ -239,7 +244,7 @@ function drawFlow(arch, spec, before) {
     edges.forEach((e, i) => {
       const on = only === undefined ? e[0] === nid || e[1] === nid : i === only;
       paths[i].classList.toggle('on', on);
-      paths[i].setAttribute('marker-end', `url(#${on ? 'h' : restMarker(e)}${id})`);
+      setMarker(i, on);
       if (labels[i]) labels[i].classList.toggle('on', on);
       if (on) { boxes[e[0]].classList.add('near'); boxes[e[1]].classList.add('near'); }
     });
@@ -249,7 +254,7 @@ function drawFlow(arch, spec, before) {
     for (const b of Object.values(boxes)) b.classList.remove('near');
     edges.forEach((e, i) => {
       paths[i].classList.remove('on');
-      paths[i].setAttribute('marker-end', `url(#${restMarker(e)}${id})`);
+      setMarker(i, false);
       if (labels[i]) labels[i].classList.remove('on');
     });
   }
@@ -260,6 +265,7 @@ function drawFlow(arch, spec, before) {
     const title = [];
     if (n.n) title.push(el('span', 'n', n.n));
     title.push(el('span', null, n.label));
+    if (n.sym) title.push(el('code', null, n.sym));
     const kind = nodeKind(n);
     const twin = kind === 'changed' ? flows.find((f) => f.before !== before && f.spec.nodes[k])?.spec.nodes[k] : null;
     const twinPaths = Array.isArray(twin?.paths) ? twin.paths : [];
@@ -434,7 +440,8 @@ function drawFlow(arch, spec, before) {
   }
   for (const [k, b] of Object.entries(boxes)) {
     b.setAttribute('role', 'button');
-    b.setAttribute('aria-label', `${spec.nodes[k].n ? `${spec.nodes[k].n} ` : ''}${spec.nodes[k].label}: show files`);
+    const { n, label, sym } = spec.nodes[k];
+    b.setAttribute('aria-label', `${[n, label, sym].filter(Boolean).join(' ')}: show files`);
     for (const [on, off] of [['mouseenter', 'mouseleave'], ['focus', 'blur']]) {
       b.addEventListener(on, () => { if (!pinned) focusOn(k); });
       b.addEventListener(off, () => { if (!pinned) clear(); });
@@ -450,26 +457,34 @@ function drawFlow(arch, spec, before) {
   if (window.ResizeObserver) new ResizeObserver(draw).observe(arch);
   else window.addEventListener('resize', draw);
 
-  // Explorer paths, per explorer: their boxes, and for each two consecutive steps the arrow between
-  // them (the one going back when there is none forward). An empty path clears that explorer's.
+  // The boxes a reader has walked so far, per explorer, and for each step the arrow that led
+  // there: from the box before it, else back to that box, else from an earlier box. The last box is the current one;
+  // boxes not reached yet are dimmed. An empty path clears that explorer's.
   const traces = new Map();
   function trace(owner, keys) {
     if (keys.length) traces.set(owner, keys);
     else traces.delete(owner);
     const on = new Set();
+    const now = new Set();
     const lit = new Set();
     for (const path of traces.values()) {
+      now.add(path.at(-1));
       path.forEach((k, i) => {
         on.add(k);
         if (i === 0) return;
         const hop = (from, to) => edges.findIndex((e) => e[0] === from && e[1] === to);
-        const forward = hop(path[i - 1], k);
-        const arrow = forward >= 0 ? forward : hop(k, path[i - 1]);
-        if (arrow >= 0) lit.add(arrow);
+        const [last, ...earlier] = path.slice(0, i).reverse();
+        const arrow = [hop(last, k), hop(k, last), ...earlier.map((from) => hop(from, k))].find((a) => a >= 0);
+        if (arrow !== undefined) lit.add(arrow);
       });
     }
-    for (const [k, b] of Object.entries(boxes)) b.classList.toggle('traced', on.has(k));
-    paths.forEach((p, i) => p.classList.toggle('traced', lit.has(i)));
+    arch.classList.toggle('walking', on.size > 0);
+    for (const [k, b] of Object.entries(boxes)) {
+      b.classList.toggle('traced', on.has(k));
+      b.classList.toggle('now', now.has(k));
+    }
+    paths.forEach((p, i) => { p.classList.toggle('traced', lit.has(i)); setMarker(i, p.classList.contains('on')); });
+    labels.forEach((l, i) => l.classList.toggle('traced', lit.has(i)));
   }
 
   // Highlights the boxes that hold a previewed path:line (only the best match: lines, then file,
@@ -491,6 +506,7 @@ function drawFlow(arch, spec, before) {
     return keys.map((k) => {
       boxes[k].classList.add('located');
       const reveal = () => {
+        showSide(before);
         const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
         // On phones the preview is a bottom sheet, so the box goes to the top of the screen.
         boxes[k].scrollIntoView({ block: innerWidth <= 640 ? 'start' : 'center', behavior: smooth ? 'smooth' : 'auto' });

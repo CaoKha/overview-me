@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 
 use crate::facts::{self, Changes, Unit};
 use crate::git::Git;
+use crate::limits::{CAPTION_CHARS, over};
 use crate::map::{ChangeMap, Node};
 use crate::rules::{LANE_MAX, MAX_LANES, Rules};
 use crate::symbols::{self, Parsed, Role};
@@ -360,6 +361,12 @@ pub fn check(
         if n.caption.trim().is_empty() {
             problems.push(format!("{}: caption is empty", n.id));
         }
+        problems.extend(over(
+            &format!("{}: caption", n.id),
+            n.caption.chars().count(),
+            CAPTION_CHARS,
+            "characters",
+        ));
         if n.lane.trim().is_empty() || n.lane.chars().count() > LANE_MAX {
             problems.push(format!(
                 "{}: lane must be 1 to {LANE_MAX} characters, got {:?}",
@@ -597,6 +604,18 @@ mod tests {
     fn valid_map_has_no_problems() {
         let (map, changes) = fixture();
         assert_eq!(problems(&map, &changes), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_caption_is_one_line_of_read_order() {
+        let (mut map, changes) = fixture();
+        map.nodes[0].caption = "é".repeat(120);
+        assert_eq!(problems(&map, &changes), Vec::<String>::new());
+        map.nodes[0].caption.push('x');
+        assert_eq!(
+            problems(&map, &changes),
+            ["N1: caption has 121 characters, the limit is 120"]
+        );
     }
 
     #[test]

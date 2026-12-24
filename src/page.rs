@@ -3,9 +3,10 @@
 //!
 //! The page itself is `assets/overview.html` with `assets/styles/` and `assets/scripts/` inlined,
 //! compiled in (see `assets/README.md`). It styles the markdown as a review
-//! sheet, links `path:line` code spans to the forge with embedded code previews, puts
-//! "### Before" and "### After" side by side, and draws ```` ```flow ```` blocks as lane
-//! diagrams: hovering a box traces its edges, clicking it shows its file paths with copy buttons.
+//! sheet, links `path:line` code spans to the forge with embedded code previews, draws
+//! ```` ```example ```` blocks as cards and ```` ```flow ```` blocks as lane diagrams (hovering a box
+//! traces its edges, clicking it shows its file paths), and walks the reader through a diagram
+//! with an ```` ```explorer ```` block.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -16,19 +17,33 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 
 use anyhow::{Context, Result, bail};
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::Value;
 
+use crate::example;
 use crate::explorer;
 use crate::facts::{self, Changes};
 use crate::git::Git;
+use crate::limits::{self, over, wordy};
 use crate::map::{ChangeMap, Risk, Site, read_json};
 use crate::rules::Rules;
 use crate::stop_line::{Source, has_name, stop_line};
 use crate::validate::{is_numbered, is_sha};
 
 const PREVIEW_BUDGET: usize = 8 * 1024 * 1024;
-/// With `PREVIEW_BUDGET`, keeps a page under the 16 MiB a Claude artifact holds.
 const DIFF_BUDGET: usize = 4 * 1024 * 1024;
+/// With `PREVIEW_BUDGET` and `DIFF_BUDGET`, keeps a page under the 16 MiB a Claude artifact holds.
+const IMAGE_BUDGET: usize = 2 * 1024 * 1024;
+/// Picture files an example card can show.
+const IMAGE_TYPES: [(&str, &str); 6] = [
+    ("gif", "image/gif"),
+    ("jpeg", "image/jpeg"),
+    ("jpg", "image/jpeg"),
+    ("png", "image/png"),
+    ("svg", "image/svg+xml"),
+    ("webp", "image/webp"),
+];
 const TEMPLATE: &str = include_str!("../assets/overview.html");
 /// The page stylesheet, in cascade order.
 const STYLE: &str = concat!(
@@ -45,6 +60,7 @@ const STYLE: &str = concat!(
     include_str!("../assets/styles/lists.css"),
     include_str!("../assets/styles/tables.css"),
     include_str!("../assets/styles/compare.css"),
+    include_str!("../assets/styles/example.css"),
     include_str!("../assets/styles/flow.css"),
     include_str!("../assets/styles/explorer.css"),
     include_str!("../assets/styles/toc.css"),
@@ -55,6 +71,7 @@ const STYLE: &str = concat!(
 /// The page script: parts of one module scope, in run order.
 const SCRIPT: &str = concat!(
     include_str!("../assets/scripts/core.js"),
+    include_str!("../assets/scripts/example.js"),
     include_str!("../assets/scripts/explorer.js"),
     include_str!("../assets/scripts/header.js"),
     include_str!("../assets/scripts/sections.js"),
@@ -109,8 +126,9 @@ pub(crate) fn open(html: &Path) -> bool {
 /// map's base) link to the forge.
 ///
 /// # Errors
-/// When a ```` ```flow ```` or ```` ```explorer ```` block is invalid (every problem is listed), a theme holds
-/// `</style`, or a file cannot be read or written.
+/// When the page says more than `limits` allows or a ```` ```flow ````, ```` ```example ```` or
+/// ```` ```explorer ```` block is invalid (every problem is listed), a theme holds `</style`, or a
+/// file cannot be read or written.
 pub fn run(
     git: &Git,
     rules: &Rules,
@@ -180,6 +198,14 @@ pub fn run(
         &file_at,
         &mut |at, span| citations.push((at.to_owned(), span.to_owned())),
     );
+    page_errs.extend(check_sentence(
+        &text,
+        if is_pr {
+            limits::PR_SENTENCE_WORDS
+        } else {
+            limits::SENTENCE_WORDS
+        },
+    ));
     let sections = if let Some((map, at)) = pr_map.as_ref().zip(head) {
         let changes = facts::changes_in(git, rules, &map.base, at, map.path.as_deref())?;
         let text_at = |path: &str| file_at(at, path);
@@ -200,106 +226,112 @@ pub fn run(
     } else {
         None
     };
+    // The commit that references on a side point at.
+    let commit = |side: FlowSide| match side {
+        FlowSide::Before => base.as_deref(),
+        FlowSide::After | FlowSide::Neither => cited_at.as_deref(),
+    };
+    let mut images = serde_json::Map::new();
     let mut flow_errs = Vec::new();
     let mut flows_above: Vec<(FlowSide, Value)> = Vec::new();
-    let mut errs = walk_blocks(&text, &mut |side, block| match block {
-        Block::Flow(spec) => {
-            if let Some(node_ids) = &node_ids {
-                let boxes = spec["nodes"].as_object().into_iter().flat_map(|n| n.iter());
-                for (key, node) in boxes {
-                    let Some(id) = node["n"].as_str() else {
-                        continue;
-                    };
-                    if !node_ids.contains(id) {
-                        flow_errs.push(format!("flow box {id} is not a node in the map"));
-                    } else if side == FlowSide::After
-                        && let Some(map) = &pr_map
-                        && let Some(stop) = map.nodes.iter().find(|stop| stop.id == id)
-                        && !stop.sites.is_empty()
-                        && !node["kind"].as_str().is_some_and(|kind| {
-                            kind.split_whitespace().any(|kind| kind == "removed")
-                        })
-                        && !node["paths"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .any(|path| stop.sites.iter().any(|site| overlaps_site(path, site)))
-                    {
-                        flow_errs.push(format!(
-                            "After flow box {key} ({id}) has no path overlapping a site of {id}"
-                        ));
-                    }
-                }
+    let mut errs = walk_blocks(&text, &mut |side, block| {
+        let mut cite = |side: FlowSide, span: &str| {
+            if path_lines(span).is_none() {
+                return Some(format!("`{span}` is not a `path:line`"));
             }
-            let at = if side == FlowSide::Before {
-                base.as_deref()
-            } else {
-                cited_at.as_deref()
-            };
-            if let Some(at) = at {
-                let boxes = spec["nodes"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|nodes| nodes.values())
-                    .flat_map(|n| n["paths"].as_array().into_iter().flatten());
-                // The references behind an arrow, which its boxes list under their files.
-                let arrows = spec["edges"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|e| e.get(4).and_then(Value::as_array).into_iter().flatten());
-                // A box lists its node's sites, which may sit on a blank or brace line; an arrow's
-                // references name code.
-                let spans = boxes
-                    .map(|s| (s, false))
-                    .chain(arrows.map(|s| (s, true)))
-                    .filter_map(|(s, names)| Some((s.as_str()?, names)));
-                for (span, names) in spans {
-                    if path_lines(span).is_some() {
-                        let problem = citation_problem(span, at, &file_at)
-                            .or_else(|| names.then(|| nameless_line(span, at, &file_at)).flatten());
-                        match problem {
-                            Some(problem) => flow_errs.push(format!("flow box {problem}")),
-                            None => citations.push((at.to_owned(), span.to_owned())),
-                        }
-                    } else if !span.ends_with('/') {
-                        match file_at(at, span) {
-                            Some(text) if text.is_empty() => {}
-                            // A box's file without lines previews from its top; a short file is embedded whole.
-                            Some(_) => citations.push((at.to_owned(), format!("{span}:1"))),
-                            None => flow_errs
-                                .push(format!("flow box `{span}`: no such file at {}", short(at))),
+            let at = commit(side)?;
+            let problem =
+                citation_problem(span, at, &file_at).or_else(|| nameless_line(span, at, &file_at));
+            if problem.is_none() {
+                citations.push((at.to_owned(), span.to_owned()));
+            }
+            problem
+        };
+        match block {
+            Block::Flow(spec) => {
+                if let Some(node_ids) = &node_ids {
+                    let boxes = spec["nodes"].as_object().into_iter().flat_map(|n| n.iter());
+                    for (key, node) in boxes {
+                        let Some(id) = node["n"].as_str() else {
+                            continue;
+                        };
+                        if !node_ids.contains(id) {
+                            flow_errs.push(format!("flow box {id} is not a node in the map"));
+                        } else if side == FlowSide::After
+                            && let Some(map) = &pr_map
+                            && let Some(stop) = map.nodes.iter().find(|stop| stop.id == id)
+                            && !stop.sites.is_empty()
+                            && !node["kind"].as_str().is_some_and(|kind| {
+                                kind.split_whitespace().any(|kind| kind == "removed")
+                            })
+                            && !node["paths"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .any(|path| stop.sites.iter().any(|site| overlaps_site(path, site)))
+                        {
+                            flow_errs.push(format!(
+                                "After flow box {key} ({id}) has no path overlapping a site of {id}"
+                            ));
                         }
                     }
                 }
+                if let Some(at) = commit(side) {
+                    let boxes = spec["nodes"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|nodes| nodes.values())
+                        .flat_map(|n| n["paths"].as_array().into_iter().flatten());
+                    // The references behind an arrow, which its boxes list under their files.
+                    let arrows = spec["edges"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|e| e.get(4).and_then(Value::as_array).into_iter().flatten());
+                    // A box lists its node's sites, which may sit on a blank or brace line; an arrow's
+                    // references name code.
+                    let spans = boxes
+                        .map(|s| (s, false))
+                        .chain(arrows.map(|s| (s, true)))
+                        .filter_map(|(s, names)| Some((s.as_str()?, names)));
+                    for (span, names) in spans {
+                        if path_lines(span).is_some() {
+                            let problem = citation_problem(span, at, &file_at).or_else(|| {
+                                names.then(|| nameless_line(span, at, &file_at)).flatten()
+                            });
+                            match problem {
+                                Some(problem) => flow_errs.push(format!("flow box {problem}")),
+                                None => citations.push((at.to_owned(), span.to_owned())),
+                            }
+                        } else if !span.ends_with('/') {
+                            match file_at(at, span) {
+                                Some(text) if text.is_empty() => {}
+                                // A box's file without lines previews from its top; a short file is embedded whole.
+                                Some(_) => citations.push((at.to_owned(), format!("{span}:1"))),
+                                None => flow_errs.push(format!(
+                                    "flow box `{span}`: no such file at {}",
+                                    short(at)
+                                )),
+                            }
+                        }
+                    }
+                }
+                flows_above.push((side, spec.clone()));
             }
-            flows_above.push((side, spec.clone()));
-        }
-        Block::Explorer { line, text } => {
-            let mut cite = |side: FlowSide, span: &str| {
-                if path_lines(span).is_none() {
-                    return Some(format!("`{span}` is not a `path:line`"));
-                }
-                let at = if side == FlowSide::Before {
-                    base.as_deref()
-                } else {
-                    cited_at.as_deref()
-                }?;
-                let problem = citation_problem(span, at, &file_at)
-                    .or_else(|| nameless_line(span, at, &file_at));
-                if problem.is_none() {
-                    citations.push((at.to_owned(), span.to_owned()));
-                }
-                problem
-            };
-            flow_errs.extend(explorer::check(
+            Block::Example { line, text } => {
+                let mut embed = |side: FlowSide, path: &str| {
+                    embed_image(git, commit(side), path, &mut images).err()
+                };
+                flow_errs.extend(example::check(text, line, &mut cite, &mut embed));
+            }
+            Block::Explorer { line, text } => flow_errs.extend(explorer::check(
                 text,
                 line,
                 &flows_above,
                 node_ids.as_ref(),
                 &mut cite,
-            ));
+            )),
         }
     });
     errs.extend(flow_errs);
@@ -360,6 +392,7 @@ pub fn run(
         &changed,
         &snippets,
         &diffs,
+        &Value::Object(images),
         &themes,
     );
     std::fs::write(&out, page).with_context(|| format!("writing {}", out.display()))?;
@@ -754,6 +787,7 @@ fn read_themes(paths: &[PathBuf]) -> Result<String> {
 /// `head` remains available for embedded `snippets` even when forge links are disabled.
 /// `changed` is the files the change touches (see `changed_files`), or null.
 /// `diffs` is each stop's diff for its chips (see `node_diffs`).
+/// `images` is the example cards' pictures (see `embed_image`).
 /// `themes` is extra palette CSS, added after the page stylesheet (see `read_themes`).
 #[allow(clippy::too_many_arguments)]
 pub fn render(
@@ -766,6 +800,7 @@ pub fn render(
     changed: &Value,
     snippets: &Value,
     diffs: &Value,
+    images: &Value,
     themes: &str,
 ) -> String {
     let config = serde_json::json!({ "forge": forge, "sha": sha, "base": base, "head": head, "changed": changed })
@@ -778,6 +813,7 @@ pub fn render(
         ("CONFIG", script_json(config)),
         ("CODE", script_json(snippets.to_string())),
         ("DIFFS", script_json(diffs.to_string())),
+        ("IMAGES", script_json(images.to_string())),
     ];
     // One pass over the template, so placeholder-like text inside the values is left alone.
     let mut out = String::with_capacity(TEMPLATE.len() + STYLE.len() + SCRIPT.len() + md.len());
@@ -991,6 +1027,77 @@ pub fn check_page(
     errs
 }
 
+/// Problems in `## In one sentence`: over `max` words, or a word only someone who knows the code
+/// can read (code, a path, a node id).
+fn check_sentence(md: &str, max: usize) -> Vec<String> {
+    let mut fences = Fences::default();
+    let text = md
+        .lines()
+        .filter(|line| !fences.fenced(line))
+        .skip_while(|line| !is_sentence_heading(line))
+        .skip(1)
+        .take_while(|line| !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let what = "\"In one sentence\"";
+    let mut errs: Vec<String> = wordy(what, &text, max).into_iter().collect();
+    if text.contains('`') {
+        errs.push(format!("{what} has code: say it in everyday words"));
+    }
+    for word in text.split_whitespace() {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let is_file = word.contains('/') && Path::new(word).extension().is_some();
+        if is_numbered(word, "N") || is_file || cited(word).is_some() {
+            errs.push(format!("{what} names {word}: say it in everyday words"));
+        }
+    }
+    errs
+}
+
+fn is_sentence_heading(line: &str) -> bool {
+    line.strip_prefix("## ")
+        .is_some_and(|title| title.trim().eq_ignore_ascii_case("In one sentence"))
+}
+
+/// Adds the picture at `path` to `images` as a data URL under `<commit>:<path>`, so the page works
+/// without the repo. The error is the problem to show.
+fn embed_image(
+    git: &Git,
+    at: Option<&str>,
+    path: &str,
+    images: &mut serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    let Some(at) = at else {
+        return Err(format!("`{path}`: no commit to read it at"));
+    };
+    let extension = path.rsplit('.').next().unwrap_or_default();
+    let Some((_, mime)) = IMAGE_TYPES
+        .iter()
+        .find(|(known, _)| extension.eq_ignore_ascii_case(known))
+    else {
+        return Err(format!("`{path}` is not a picture the page can show"));
+    };
+    let key = format!("{at}:{path}");
+    let bytes = git
+        .run_bytes(&["cat-file", "blob", &key])
+        .map_err(|_| format!("`{path}`: no such file at {}", short(at)))?;
+    let url = format!("data:{mime};base64,{}", BASE64_STANDARD.encode(bytes));
+    images.insert(key, Value::String(url));
+    let used: usize = images
+        .values()
+        .filter_map(Value::as_str)
+        .map(str::len)
+        .sum();
+    if used > IMAGE_BUDGET {
+        return Err(format!(
+            "`{path}`: the pictures take {} KiB on the page, the limit is {}",
+            used / 1024,
+            IMAGE_BUDGET / 1024
+        ));
+    }
+    Ok(())
+}
+
 /// Problems in the ```` ```flow ```` blocks of `md` (empty when all are valid).
 #[cfg(test)]
 pub fn check_flows(md: &str) -> Vec<String> {
@@ -1004,13 +1111,15 @@ pub(crate) enum FlowSide {
     Neither,
 }
 
-/// A fenced block the page draws: a flow diagram, or a path explorer with the line it starts on.
+/// A fenced block the page draws: a flow diagram, or an example or explorer with the line it
+/// starts on.
 enum Block<'a> {
     Flow(&'a Value),
+    Example { line: usize, text: &'a str },
     Explorer { line: usize, text: &'a str },
 }
 
-/// Calls `on_block` with each valid flow block and each explorer block, in page order.
+/// Calls `on_block` with each valid flow block and each example and explorer block, in page order.
 fn walk_blocks(md: &str, on_block: &mut dyn FnMut(FlowSide, Block)) -> Vec<String> {
     let (mut side, mut fences) = (FlowSide::Neither, Fences::default());
     let mut errs = Vec::new();
@@ -1025,22 +1134,21 @@ fn walk_blocks(md: &str, on_block: &mut dyn FnMut(FlowSide, Block)) -> Vec<Strin
                 continue;
             }
             let text = lines.join("\n");
-            if *lang == "explorer" {
-                on_block(
-                    side,
-                    Block::Explorer {
-                        line: *start,
-                        text: &text,
-                    },
-                );
-            } else if let Some(spec) = check_flow(&text, *start, &mut errs) {
-                on_block(side, Block::Flow(&spec));
+            let (line, text) = (*start, text.as_str());
+            match *lang {
+                "example" => on_block(side, Block::Example { line, text }),
+                "explorer" => on_block(side, Block::Explorer { line, text }),
+                _ => {
+                    if let Some(spec) = check_flow(text, line, &mut errs) {
+                        on_block(side, Block::Flow(&spec));
+                    }
+                }
             }
             block = None;
         } else if fenced && !was_open {
             // The page takes a block's language from the first word of its info string.
             let info = line.trim_start().trim_start_matches(['`', '~']);
-            if let Some(lang @ ("flow" | "explorer")) = info.split_whitespace().next() {
+            if let Some(lang @ ("flow" | "example" | "explorer")) = info.split_whitespace().next() {
                 block = Some((lang, i + 1, Vec::new()));
             }
         } else if !fenced {
@@ -1084,9 +1192,27 @@ fn check_flow(text: &str, line: usize, errs: &mut Vec<String>) -> Option<Value> 
         err("needs \"nodes\" (object) and \"tiers\" (array)".into());
         return None;
     };
+    let edges = spec.get("edges").and_then(Value::as_array);
+    let edges = edges.map(Vec::as_slice).unwrap_or_default();
+    [
+        over("the diagram", nodes.len(), limits::BOXES, "boxes"),
+        over("the diagram", edges.len(), limits::ARROWS, "arrows"),
+    ]
+    .into_iter()
+    .flatten()
+    .for_each(&mut err);
     for (id, n) in nodes {
-        if n.get("label").and_then(Value::as_str).is_none() {
-            err(format!("node {id} needs a \"label\""));
+        match n.get("label").and_then(Value::as_str) {
+            Some(label) => {
+                let what = format!("node {id}: \"label\"");
+                wordy(&what, label, limits::LABEL_WORDS)
+                    .into_iter()
+                    .for_each(&mut err);
+            }
+            None => err(format!("node {id} needs a \"label\"")),
+        }
+        if n.get("sym").is_some_and(|sym| !sym.is_string()) {
+            err(format!("node {id}: \"sym\" must be a string"));
         }
         for k in n
             .get("kind")
@@ -1165,11 +1291,18 @@ fn check_flow(text: &str, line: usize, errs: &mut Vec<String>) -> Option<Value> 
             err(format!("node {id} is in no lane"));
         }
     }
-    let edges = spec.get("edges").and_then(Value::as_array);
-    for e in edges.map(Vec::as_slice).unwrap_or_default() {
+    for e in edges {
         let end = |i: usize| e.get(i).and_then(Value::as_str);
         match (end(0), end(1)) {
             (Some(a), Some(b)) if placed.contains(&a) && placed.contains(&b) => {
+                let label = end(2).unwrap_or_default();
+                wordy(
+                    &format!("edge {a} → {b}: the label"),
+                    label,
+                    limits::ARROW_WORDS,
+                )
+                .into_iter()
+                .for_each(&mut err);
                 if let Some(style) = e.get(3).filter(|s| !s.is_null())
                     && !style.as_str().is_some_and(|s| EDGE_STYLES.contains(&s))
                 {
@@ -1488,6 +1621,7 @@ mod tests {
             &Value::Null,
             &serde_json::json!({"a.rs": "</script>"}),
             &serde_json::json!({"N1": {"caption": "</script>"}}),
+            &serde_json::json!({"a.png": "</script>"}),
             ":root[data-palette=\"mine\"] { --bg: red; }\n",
         );
         assert!(page.contains("<title>a&lt;b</title>"));
@@ -1495,6 +1629,7 @@ mod tests {
         assert!(!page.contains("{{CODE}}"));
         assert!(page.contains("{\"N1\":{\"caption\":\"\\u003c/script>\"}}"));
         assert!(!page.contains("{{DIFFS}}"));
+        assert!(page.contains(r#"{"a.png":"\u003c/script>"}"#));
         assert!(page.contains("<\\/SCRIPT> <\\!-- x {{CONFIG}}"));
         assert!(page.contains(r#""forge":"https://h/o/r""#));
         assert!(!page.contains("{{MD}}") && !page.contains("{{TITLE}}"));
@@ -1959,6 +2094,110 @@ mod tests {
         ] {
             assert!(errs.contains(want), "missing {want:?} in\n{errs}");
         }
+    }
+
+    #[test]
+    fn a_diagram_keeps_to_few_boxes_and_short_labels() {
+        let flow = |boxes: usize, arrows: usize, label: &str, arrow: &str| {
+            let ids: Vec<String> = (0..boxes).map(|i| format!("b{i}")).collect();
+            let nodes: serde_json::Map<String, Value> = ids
+                .iter()
+                .map(|id| {
+                    (
+                        id.clone(),
+                        serde_json::json!({ "label": label, "sym": "a::b" }),
+                    )
+                })
+                .collect();
+            let spec = serde_json::json!({
+                "nodes": nodes,
+                "tiers": [[{ "name": "code", "ids": ids }]],
+                "edges": vec![serde_json::json!(["b0", "b1", arrow]); arrows]
+            });
+            check_flows(&format!("```flow\n{spec}\n```"))
+        };
+        assert_eq!(
+            flow(9, 10, "one two three four five", "one two three"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            flow(10, 11, "A", "calls"),
+            [
+                "flow block at line 1: the diagram has 10 boxes, the limit is 9",
+                "flow block at line 1: the diagram has 11 arrows, the limit is 10",
+            ]
+        );
+        assert_eq!(
+            flow(2, 1, "one two three four five six", "one two three four"),
+            [
+                "flow block at line 1: node b0: \"label\" has 6 words, the limit is 5",
+                "flow block at line 1: node b1: \"label\" has 6 words, the limit is 5",
+                "flow block at line 1: edge b0 → b1: the label has 4 words, the limit is 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_opening_sentence_is_short_and_in_everyday_words() {
+        let page = |text: &str| format!("# T\n\n## In one sentence\n{text}\n\n## Example\n`a.rs`");
+        let words = vec!["word"; 25].join(" ");
+        assert_eq!(check_sentence(&page(&words), 25), Vec::<String>::new());
+        assert_eq!(
+            check_sentence(&page(&format!("{words}\nmore")), 25),
+            ["\"In one sentence\" has 26 words, the limit is 25"]
+        );
+        assert_eq!(
+            check_sentence(&page("Runs `x` in src/page.rs, (N2) and light/dark."), 25),
+            [
+                "\"In one sentence\" has code: say it in everyday words",
+                "\"In one sentence\" names src/page.rs: say it in everyday words",
+                "\"In one sentence\" names N2: say it in everyday words",
+            ]
+        );
+    }
+
+    #[test]
+    fn example_cards_are_checked_at_their_side_and_carry_their_picture() {
+        let repo = TempRepo::new("example-cards");
+        let md = pr_fixture(&repo);
+        let base = repo.git(&["rev-parse", "HEAD~1"]);
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        repo.write("shot.png", "picture");
+        let with_picture = repo.commit("add a picture");
+        let page = |sha: &str, before: &str, image: &str| {
+            format!(
+                "# T\nmain · sha {sha}\n\n## Example\n```example\n{}\n```\n",
+                serde_json::json!([
+                    { "tag": "Before", "side": "before", "code": "old", "at": before },
+                    { "tag": "After", "side": "after", "image": image, "alt": "The page", "at": "src/app.rs:2" }
+                ])
+            )
+        };
+        let git = Git::new(repo.path());
+        std::fs::write(&md, page(&head, "src/app.rs:9", "shot.png")).expect("write overview");
+        let err = render_page(&git, &md, false)
+            .expect_err("no such line at the base, no such picture at the head")
+            .to_string();
+        assert_eq!(
+            err.lines().skip(1).collect::<Vec<_>>(),
+            [
+                format!(
+                    "  example block at line 5: card 1: `src/app.rs:9`: the file has 2 lines at {}",
+                    &base[..10]
+                ),
+                format!(
+                    "  example block at line 5: card 2: `shot.png`: no such file at {}",
+                    &head[..10]
+                ),
+            ]
+        );
+        let codebase = repo.path().join("codebase.md");
+        std::fs::write(&codebase, page(&with_picture, "src/app.rs:1", "shot.png"))
+            .expect("write overview");
+        let html = render_page(&git, &codebase, false).expect("a valid example renders");
+        let html = std::fs::read_to_string(html).expect("read page");
+        let picture = format!(r#""{with_picture}:shot.png":"data:image/png;base64,cGljdHVyZQ==""#);
+        assert!(html.contains(&picture), "the page holds the picture");
     }
 
     #[test]

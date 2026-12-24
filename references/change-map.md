@@ -4,7 +4,7 @@ The map follows `<root>/schema/change-map.schema.json`. You write it; `overview-
 
 ## Nodes
 
-- **caption**: one line per node, under 120 characters, in simple technical English with no marketing words. Say what changed and why. Do not start it with the symbol name.
+- **caption**: one line per node, at most 120 characters (`validate` checks this), in simple technical English with no marketing words. Say what changed and why. Do not start it with the symbol name.
 - Group nodes by reason to change. Put a type-only change with the function it serves and use one node for the same edit at several places. Aim for 8–15 nodes on a PR of about 20 files. On a change too large to read stop by stop, make one node per module or folder.
 - **lane**: the part of the system the node belongs to, named for what it is (not `src`). Use at most 5 lanes, each 1–24 characters, the same name for every node in that part, and the module names of the codebase overview when one exists. Use the same lane names in the page's flow diagrams.
 - **risk**: `read` (holds logic a reviewer must read) or `skim` (mechanical: renames, formatting, generated code, docs). When in doubt, `read`; always `read` for auth, permissions, money, migrations and data deletion.

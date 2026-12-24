@@ -1,5 +1,7 @@
-// Section bar: a link per section; the last section whose top has passed the bar is current.
-const sections = [...out.querySelectorAll('section')];
+// Section bar: a link per section below the opening sentence and example; the last section whose top
+// has passed the bar is current. A link to a closed section opens it.
+const allSections = [...out.querySelectorAll('section')];
+const sections = allSections.filter((sec) => !['in one sentence', 'example'].includes(sec.dataset.name));
 if (sections.length > 1) {
   const toc = el('nav', 'toc');
   toc.setAttribute('aria-label', 'Sections');
@@ -8,13 +10,15 @@ if (sections.length > 1) {
     sec.id = sec.dataset.name.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     const a = el('a', null, sec.querySelector('h2').textContent.trim());
     a.href = `#${sec.id}`;
+    const details = sec.querySelector(':scope > details');
+    if (details) a.addEventListener('click', () => { details.open = true; });
     track.append(a);
     return a;
   });
   toc.append(el('p', 'toc-title', 'On this page'), track);
   // After the header: the bar, then the sections. On a wide screen the bar becomes the left rail.
   const content = el('div', 'content');
-  content.append(...sections);
+  content.append(...allSections);
   out.append(toc, content);
   let current = -1;
   const rail = matchMedia('(min-width: 1200px)');

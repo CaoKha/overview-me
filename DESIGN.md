@@ -14,6 +14,24 @@ code highlighting and mermaid diagrams included, follows it.
   `--card` and their own `-bg`; `--on-hl` on `--hl`; and `--hl` on `--card` and `--bg`.
   `builtin_palettes_meet_text_contrast` in `src/page.rs` checks Plain and every built-in palette.
 
+## Page layout
+
+A page opens short, for a reader who does not know the code. From top to bottom:
+
+1. **Opening sentence**: the largest text after the title. Its heading and the example's are only
+   for screen readers.
+2. **Example**: two or three cards in a row, stacked on a phone. A Before card has a `--bad` border,
+   an After card an `--ok` one.
+3. **Walk**: a `--popover` card that sticks to the top while its diagram scrolls. It shows one step
+   at a time. In the diagram the current box is filled with `--hl`, the boxes and arrows walked so
+   far have an `--hl` line, and the rest is dimmed. Before and After share the place: only the
+   chosen one shows.
+4. **Look up**: every section after the walk is a `details` card that starts closed. A link to it
+   from the section bar opens it.
+
+A box says what it does in `--font-sans`, with its symbol in small `--font-mono` below.
+`src/limits.rs` holds how much each part may say; `references/page-layout.md` tells the agent.
+
 ## Color tokens
 
 | Token | Use |

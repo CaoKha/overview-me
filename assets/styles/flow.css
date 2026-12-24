@@ -28,6 +28,7 @@
 .box.removed .label { text-decoration: line-through; }
 .box.store { border-radius: 14px; font-family: var(--font-mono); font-size: 13.5px; }
 .box .n { margin-right: 6px; }
+.box .sym { display: block; font-family: var(--font-mono); font-size: 12px; font-weight: 400; color: var(--accent); overflow-wrap: anywhere; }
 .arch.focus .box:not(.near) { opacity: 0.35; }
 .box.near { border-color: var(--hl); }
 .box:focus-visible { outline: 2px solid var(--hl); outline-offset: 2px; }

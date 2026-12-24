@@ -1,0 +1,12 @@
+/* Example: one real input and what comes out, a card each. */
+.example { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; }
+.example-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px 16px; background: var(--card); border: 1px solid var(--border); border-radius: var(--r-block); }
+.example-card.before { border-color: var(--bad); }
+.example-card.after { border-color: var(--ok); }
+.example-tag { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 13px; font-weight: 500; color: var(--accent); }
+.example-card.before .example-tag { color: var(--bad); }
+.example-card.after .example-tag { color: var(--ok); }
+/* The source is there to check, not to read first. */
+.example-tag code { font-size: 11.5px; font-weight: 400; color: var(--muted); background: none; padding: 0; }
+.example-card pre { padding: 8px 10px; border: 0; background: var(--popover); font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.example-card img { display: block; width: 100%; max-height: 210px; object-fit: cover; object-position: top left; border: 1px solid var(--border); border-radius: 6px; }

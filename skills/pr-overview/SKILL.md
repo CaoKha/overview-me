@@ -14,17 +14,17 @@ You read the code and write the map and page text. The CLI checks your work agai
 ## The two files
 
 - **Change map** `<store>/<head>.json`, where `<store>` is `$(dirname "$(overview-me path --head <head>)")`. JSON per `<root>/schema/change-map.schema.json`; field rules in `<root>/references/change-map.md`. Every changed line, deleted file and move belongs to exactly one **stop** (node). `overview-me validate <map>` checks it against git and prints what is missing or wrong. Iterate until it prints `ok`.
-- **Page** `<store>/<head>.review.md`, in the format below. `overview-me page <md>` renders it and rejects a `path:line` that points at no line or, outside flow box paths, at a single blank or punctuation-only line (at `<base>` under `### Before`, else at `<head>`), a node id the map lacks, or an invalid `flow` block.
+- **Page** `<store>/<head>.review.md`, in the format below. `overview-me page <md>` renders it and rejects a `path:line` that points at no line or, outside flow box paths, at a single blank or punctuation-only line (at `<base>` under `### Before`, else at `<head>`), a node id the map lacks, an invalid block, or a part over its limit.
 
 ## Steps
 
 1. **Find the change.** `overview-me base [<pr>]` prints `base`, `head`, `mode`, `pr`. Pass a PR only when the user names one; use the base and head the user gives if they give them. `local`/`stale`: see `cli.md`.
 2. **Understand it.** Read the PR description (`gh pr view <pr> --json title,body`), `<store>/codebase.md` if it exists (reuse its module names), the diff, and enough surrounding code to know how the feature is reached and what it calls.
 3. **Write the map.** Use one stop per reason to change. Aim for 8–15 stops on a ~20-file PR, fewer on small ones, and module-level stops on huge ones. Edges only for a call or import you saw, with `at` citing it. Run `validate` until `ok`.
-4. **Write the page,** including both flow diagrams, as `<root>/references/flow-blocks.md` says for a PR overview. Leave Read order to the CLI. Every Before box must exist at `<base>`; every After box at `<head>`; every arrow is a call, import, event or request you read, with `at`. For each After box with a node that has sites and a box kind other than `removed`, at least one path must overlap a site of that node. If the flow is new, write `### Before: none` and one line instead of a Before diagram. When the change branches on conditions a reviewer would ask about, add a Path explorer as `<root>/references/explorer-blocks.md` says, with a `side` input.
-5. **Prove it.** Before rendering, re-open the code behind each arrow. Drop what you cannot confirm.
+4. **Write the page** as `<root>/references/page-layout.md` says: the sentence, one input before and after, both flow diagrams (`<root>/references/flow-blocks.md`) and the walk through them (`<root>/references/explorer-blocks.md`). Leave Read order to the CLI. Every Before box must exist at `<base>`; every After box at `<head>`; every arrow is a call, import, event or request you read, with `at`. For each After box with a node that has sites and a box kind other than `removed`, at least one path must overlap a site of that node. If the flow is new, write `### Before: none` and one line instead of a Before diagram. The walk's first input is `side`; add the condition the change is about when the code tests one.
+5. **Prove it.** Before rendering, re-open the code behind each arrow. Drop what you cannot confirm. Then reread the page as a newcomer (`page-layout.md`).
 6. **Render** with `overview-me page <md>` and fix what it reports. Then show it as `<root>/references/show-page.md` says.
-7. **Hand off:** the link (or HTML path), map and page paths, stop count and the summary paragraph.
+7. **Hand off:** the link (or HTML path), map and page paths, stop count and the opening sentence.
 
 Save the map and page with these commands, using the full head sha in `$head` and replacing each example body with the full file.
 
@@ -58,30 +58,30 @@ Write these sections in the markdown. The CLI adds Read order from the map at th
 
 <base 10>...<head 10> · <n> stops
 
-## In one paragraph
-What the change does for its user and the approach the code takes, 3 to 5 sentences.
+## In one sentence
+<what the change does for its user>
 
-## Flow
-### Before: <how it worked at base, in one line>
+## Example
+```example
+<one input, its result before and its result after, see page-layout.md>
+```
+
+## How it works
+### Before: <how it worked at base, in a few words>
 ```flow
 { … boxes at base … }
 ```
-1. <what this step did> `path:line` (base, N3)
 
-### After: <how it works now, in one line>
+### After: <how it works now, in a few words>
 ```flow
 { … boxes at head … }
 ```
-1. <what this step does> `path:line` (N1)
 
-## Path explorer
-Optional: see step 4.
 ```explorer
-{ … inputs and one path per combination … }
+{ … a `side` input, and one path per combination … }
 ```
 ````
 
 ## Writing rules
 
-- Simple technical English. State only what the code shows; cite `path:line` for every claim and node ids for changed code.
-- Small beats complete: at most ~15 arrows per flow.
+- Simple technical English. State only what the code shows; cite `path:line` for every step and put node ids on changed boxes and steps.
