@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.1](https://github.com/CaoKha/overview-me/compare/v0.44.0...v0.44.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **deps:** bump the cargo group with 2 updates ([#188](https://github.com/CaoKha/overview-me/issues/188)) ([b6e789b](https://github.com/CaoKha/overview-me/commit/b6e789b55272693b85cf470e8722f55300b2bb74))
+
 ## [0.44.0](https://github.com/CaoKha/overview-me/compare/v0.43.0...v0.44.0) (2026-12-24)
 
 
