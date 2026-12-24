@@ -10,6 +10,7 @@ mod highlight;
 mod limits;
 mod map;
 mod page;
+mod picture;
 mod reference;
 mod rules;
 mod scope;

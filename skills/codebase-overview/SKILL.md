@@ -16,10 +16,10 @@ The overview lives at `<store>/codebase.md`, where `<store>` is `$(dirname "$(ov
 1. **Pick the ref.** Run `overview-me ref --file <store>/codebase.md`. Use its `ref` and `sha` as `$REF` and `$SHA`. Ask if the CLI finds no default branch.
    - Read everything at `$REF` without checking it out: `git ls-tree -r --name-only $REF`, `git show $REF:<path>`, `git grep -n <pattern> $REF`.
 2. **Decide: new or update.**
-   - `status current`: unless the user asked to rebuild, the overview is current. If it has every section the Format lists and no others, tell the user and stop. Otherwise add the missing sections, remove the ones the Format does not list, and go to step 6.
+   - `status current`: unless the user asked to rebuild, the overview is current. If it has every section and block the Format lists and no others, tell the user and stop. Otherwise add the missing ones, remove the ones the Format does not list, and go to step 6.
    - `status update`: use the `changed` lines and update only the sections those files touch, then bump the sha. If more than about a third of the modules changed, rebuild.
    - `status new` or `status rebuild`: build it new.
-   - When updating, also add any section the Format lists that the file lacks, and remove any section it does not list. Each Features Entry points cell must hold `name` `path:line` pairs: fill in any bare names. When updating or rebuilding, keep the feature slugs: feature-overview names its pages after them. Add or retire rows when a capability is added or removed.
+   - When updating, also add any section or block the Format lists that the file lacks, and remove any it does not list. Each Features Entry points cell must hold `name` `path:line` pairs: fill in any bare names. When updating or rebuilding, keep the feature slugs: feature-overview names its pages after them. Add or retire rows when a capability is added or removed.
 3. **Survey** (new build). Breadth first. Do not read every file.
    - The README, docs index, and contributor or agent notes (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, `docs/`).
    - The manifests and workspace files (`package.json`, `pnpm-workspace.yaml`, `Cargo.toml`, `go.mod`, `pyproject.toml`, …) for the module list, the scripts and the main dependencies.
@@ -54,6 +54,10 @@ The overview lives at `<store>/codebase.md`, where `<store>` is `$(dirname "$(ov
 
 ## In one sentence
 <what a user of the system gets>
+
+```picture
+<from what a user asks for to what they get, see page-layout.md>
+```
 
 ## Example
 ```example

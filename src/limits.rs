@@ -5,6 +5,9 @@
 pub(crate) const SENTENCE_WORDS: usize = 25;
 /// The same in a PR overview, which may need a second sentence for a second, separate change.
 pub(crate) const PR_SENTENCE_WORDS: usize = 30;
+/// Scenes in the picture under the opening sentence.
+pub(crate) const SCENES: std::ops::RangeInclusive<usize> = 3..=5;
+pub(crate) const SCENE_WORDS: usize = 6;
 pub(crate) const BOXES: usize = 9;
 pub(crate) const ARROWS: usize = 10;
 /// A flow box's label, or an example card's tag.

@@ -18,7 +18,7 @@ h3 { font-size: 15px; font-weight: 600; margin: 8px 0 0; display: flex; align-it
 p { margin: 0; }
 /* Sections share the flow's width; running text keeps a readable line length. */
 :is(section, .details-body) > p { max-width: 80ch; }
-:is(section, .details-body) > :is(ul, ol:not(.read)) { max-width: 100ch; }
+:is(section, .details-body) > :is(ul:not(.picture), ol:not(.read)) { max-width: 100ch; }
 /* The page opens with these two; their headings are only for screen readers. */
 section:is([data-name="in one sentence"], [data-name="example"]) > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 section[data-name="in one sentence"] > p { font-size: 21px; line-height: 1.45; max-width: 46ch; text-wrap: pretty; }

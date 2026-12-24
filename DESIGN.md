@@ -24,13 +24,16 @@ A page opens short, for a reader who does not know the code. From top to bottom:
 
 1. **Opening sentence**: the largest text after the title. Its heading and the example's are only
    for screen readers.
-2. **Example**: two or three cards in a row, stacked on a phone. A Before card has a `--bad` border,
+2. **Picture**: the sentence as a row of 3 to 5 icons with an arrow between each, a column on a
+   phone. Each icon sits in a circle tinted with `--hl`, or with `--ok` or `--bad` where the story
+   goes right or wrong. The icons are Lucide's, by plain names, in `assets/icons.json`.
+3. **Example**: two or three cards in a row, stacked on a phone. A Before card has a `--bad` border,
    an After card an `--ok` one.
-3. **Walk**: a `--popover` card that sticks to the top while its diagram scrolls. It shows one step
+4. **Walk**: a `--popover` card that sticks to the top while its diagram scrolls. It shows one step
    at a time. In the diagram the current box is filled with `--hl`, the boxes and arrows walked so
    far have an `--hl` line, and the rest is dimmed. Before and After share the place: only the
    chosen one shows.
-4. **Look up**: every section after the walk is a `details` card that starts closed. A link to it
+5. **Look up**: every section after the walk is a `details` card that starts closed. A link to it
    from the section bar opens it.
 
 A box says what it does in `--font-sans`, with its symbol in small `--font-mono` below.
@@ -47,12 +50,12 @@ A box says what it does in `--font-sans`, with its symbol in small `--font-mono`
 | `--fg` | Body text |
 | `--accent` | Secondary text, icons; attributes in code |
 | `--muted` | Hints, comments, line numbers |
-| `--edge` | Flow diagram edges, resize handles |
-| `--hl` | Highlight: focus rings, active controls, highlighted edges, the current step of the walk |
+| `--edge` | Arrows in the flow diagram and the picture, resize handles |
+| `--hl` | Highlight: focus rings, active controls, highlighted edges, the current step of the walk, the picture's icons |
 | `--on-hl` | Text and icons on `--hl` |
-| `--ok`, `--ok-bg` | Added, passing; strings in code |
+| `--ok`, `--ok-bg` | Added, passing, a good end in the picture; strings in code |
 | `--warn`, `--warn-bg` | Warnings, located flow boxes; functions and titles in code |
-| `--bad`, `--bad-bg` | Removed, failing |
+| `--bad`, `--bad-bg` | Removed, failing, a bad turn in the picture |
 | `--id`, `--id-bg` | Node ids; numbers, constants and types in code |
 | `--link` | Links; keywords in code, keys in data files |
 | `--secondary` | Button fill, hovered and current tree rows |

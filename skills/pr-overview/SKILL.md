@@ -18,10 +18,10 @@ You read the code and write the map and page text. The CLI checks your work agai
 
 ## Steps
 
-1. **Find the change.** `overview-me base [<pr>]` prints `base`, `head`, `mode`, `pr`. Pass a PR only when the user names one; use the base and head the user gives if they give them. `local`/`stale`: see `cli.md`.
+1. **Find the change.** `overview-me base [<pr>]` prints `base`, `head`, `mode`, `pr`. Pass a PR only when the user names one; when the user gives a base and a head, use those and skip this command. `local`/`stale`: see `cli.md`.
 2. **Understand it.** Read the PR description (`gh pr view <pr> --json title,body`), `<store>/codebase.md` if it exists (reuse its module names), the diff, and enough surrounding code to know how the feature is reached and what it calls.
-3. **Write the map.** Use one stop per reason to change. Aim for 8–15 stops on a ~20-file PR, fewer on small ones, and module-level stops on huge ones. Edges only for a call or import you saw, with `at` citing it. Run `validate` until `ok`.
-4. **Write the page** as `<root>/references/page-layout.md` says: the sentence, one input before and after, both flow diagrams (`<root>/references/flow-blocks.md`) and the walk through them (`<root>/references/explorer-blocks.md`). Leave Read order to the CLI. Every Before box must exist at `<base>`; every After box at `<head>`; every arrow is a call, import, event or request you read, with `at`. For each After box with a node that has sites and a box kind other than `removed`, at least one path must overlap a site of that node. If the flow is new, write `### Before: none` and one line instead of a Before diagram. The walk's first input is `side`; add the condition the change is about when the code tests one.
+3. **Write the map.** Use one stop per reason to change. Aim for 8–15 stops on a ~20-file PR, fewer on small ones, and module-level stops on huge ones. Edges only for a call, import, event or request you saw, with `at` citing it. Run `validate` until `ok`.
+4. **Write the page** as `<root>/references/page-layout.md` says: the sentence, its picture, one input before and after, both flow diagrams (`<root>/references/flow-blocks.md`) and the walk through them (`<root>/references/explorer-blocks.md`). Leave Read order to the CLI. Every Before box must exist at `<base>`; every After box at `<head>`; every arrow is a call, import, event or request you read, with `at`. For each After box with a node that has sites and a box kind other than `removed`, at least one path must overlap a site of that node. If the flow is new, write `### Before: none` and one line instead of a Before diagram. The walk's first input is `side`; add the condition the change is about when the code tests one.
 5. **Prove it.** Before rendering, re-open the code behind each arrow. Drop what you cannot confirm. Then reread the page as a newcomer (`page-layout.md`).
 6. **Render** with `overview-me page <md>` and fix what it reports. Then show it as `<root>/references/show-page.md` says.
 7. **Hand off:** the link (or HTML path), map and page paths, stop count and the opening sentence.
@@ -60,6 +60,10 @@ Write these sections in the markdown. The CLI adds Read order from the map at th
 
 ## In one sentence
 <what the change does for its user>
+
+```picture
+<the new story, start to end, see page-layout.md>
+```
 
 ## Example
 ```example

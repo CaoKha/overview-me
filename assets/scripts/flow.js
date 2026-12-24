@@ -185,18 +185,6 @@ function drawFlow(arch, spec, before) {
         pos[`${p.i}:${p.self}`] = { x, y, side };
       });
     }
-    // Turn around a title just above a top port, then enter or leave the box vertically.
-    const aroundTitle = (x, y) => {
-      const crossed = titles.filter((r) => x >= r.x - 3 && x <= r.x + r.w + 3
-        && y >= r.y + r.h && y - r.y - r.h < 38);
-      if (!crossed.length) return [];
-      const left = Math.min(...crossed.map((r) => r.x)) - 6;
-      const right = Math.max(...crossed.map((r) => r.x + r.w)) + 6;
-      const top = Math.min(...crossed.map((r) => r.y)) - 4;
-      const turn = (Math.max(...crossed.map((r) => r.y + r.h)) + y) / 2;
-      const side = x - left <= right - x ? left : right;
-      return [[x, turn], [side, turn], [side, top]];
-    };
     let extra = 0;
     edges.forEach((e, i) => {
       const s = pos[`${i}:0`], t = pos[`${i}:1`];
@@ -204,14 +192,8 @@ function drawFlow(arch, spec, before) {
       if (t.side === 'top') ey -= 4; else if (t.side === 'bottom') ey += 4; else if (t.side === 'left') ex -= 4; else ex += 4;
       let d;
       if (s.side === 'top' || s.side === 'bottom') {
-        const from = s.side === 'top' ? aroundTitle(s.x, s.y) : [];
-        const to = t.side === 'top' ? aroundTitle(ex, ey) : [];
-        const [sx, sy] = from.at(-1) || [s.x, s.y];
-        const [tx, ty] = to.at(-1) || [ex, ey];
-        const dy = Math.abs(ty - sy) / 2, sg = s.side === 'bottom' ? 1 : -1;
-        const legs = (points) => points.map(([x, y]) => ` L${x},${y}`).join('');
-        d = `M${s.x},${s.y}${legs(from)} C${sx},${sy + sg * dy} ${tx},${ty - sg * dy} ${tx},${ty}`;
-        if (to.length) d += legs([...to.reverse().slice(1), [ex, ey]]);
+        const dy = Math.abs(ey - s.y) / 2, sg = s.side === 'bottom' ? 1 : -1;
+        d = `M${s.x},${s.y} C${s.x},${s.y + sg * dy} ${ex},${ey - sg * dy} ${ex},${ey}`;
       } else {
         const dx = Math.max(30, Math.abs(ex - s.x) / 2), sx = s.side === 'right' ? 1 : -1;
         d = `M${s.x},${s.y} C${s.x + sx * dx},${s.y} ${ex - sx * dx},${ey} ${ex},${ey}`;

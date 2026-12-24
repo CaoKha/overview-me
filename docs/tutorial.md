@@ -12,17 +12,17 @@ In Claude Code, on the branch you want to understand, name the skill ("use pr-ov
 
 The same command maps uncommitted work. Use `/overview-me:codebase-overview` for a map of the whole repo, or `/overview-me:feature-overview` to trace one feature. In pi, the commands are `/skill:pr-overview`, `/skill:codebase-overview` and `/skill:feature-overview`.
 
-Claude reads the diff and the code, then writes the change map, the example, the flow diagrams and the walk through them. The overview-me CLI checks the map and citations against git and renders the page. In Claude Code the page opens as a private Claude artifact; in pi and other agents it opens as an HTML file in your browser.
+Claude reads the diff and the code, then writes the change map, the picture, the example, the flow diagrams and the walk through them. The overview-me CLI checks the map and citations against git and renders the page. In Claude Code the page opens as a private Claude artifact; in pi and other agents it opens as an HTML file in your browser.
 
 ## 2. Find your way
 
-The page opens with one sentence on what the change does and one real example: an input, what came out before, and what comes out now. The header shows what the page covers: the commits it compares and the number of stops (pieces of changed code).
+The page opens with one sentence on what the change does, the same story as a row of icons, and one real example: an input, what came out before, and what comes out now. The header shows what the page covers: the commits it compares and the number of stops (pieces of changed code).
 
 The parts to look things up in, such as Read order, start closed. Click a title to open one.
 
 On a wide screen, **On this page** on the left lists the sections and marks the one you are reading. Click a name to jump to it; a closed section opens. On a narrow screen the same list is a bar at the top.
 
-![The top of a PR overview: the header facts, the opening sentence, the example cards and the start of the walk](images/page-dark.png)
+![The top of a PR overview: the header facts, the opening sentence, its picture and the example cards](images/page-dark.png)
 
 ## 3. Walk through the flow
 
@@ -54,9 +54,9 @@ In a Before box changed by the branch, the code is a unified diff of the base co
 
 Under the files, **Arrows come from these references** lists each arrow of the box with the files and lines of the imports or calls behind it. Click a line number to open that line's code under the reference, without leaving the file above; click it again to close it.
 
-![PR #85 in dark mode with both panels open: the diff of codeDiffPre in the Before panel, and the folder tree with panel.css in the After panel](images/before-after-panels.png)
+![PR #169's overview with both panels open: the diff of the changed citation_problem in the Before panel, and the new nameless_line in the After panel](images/before-after-panels.png)
 
-![A close-up of PR #85's Before diff, with red removed lines and green added lines](images/preview-diff.png)
+![A close-up of the Before diff, with red removed lines and green added lines](images/preview-diff.png)
 
 The wrap icon in the panel's title bar wraps long lines in every preview. The page remembers this choice.
 

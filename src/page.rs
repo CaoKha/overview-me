@@ -4,9 +4,9 @@
 //! The page itself is `assets/overview.html` with `assets/styles/` and `assets/scripts/` inlined,
 //! compiled in (see `assets/README.md`). It styles the markdown as a review
 //! sheet, links `path:line` code spans to the forge with embedded code previews, draws
-//! ```` ```example ```` blocks as cards and ```` ```flow ```` blocks as lane diagrams (hovering a box
-//! traces its edges, clicking it shows its file paths), and walks the reader through a diagram
-//! with an ```` ```explorer ```` block.
+//! ```` ```picture ```` blocks as a row of icons, ```` ```example ```` blocks as cards and
+//! ```` ```flow ```` blocks as lane diagrams (hovering a box traces its edges, clicking it shows
+//! its file paths), and walks the reader through a diagram with an ```` ```explorer ```` block.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -27,6 +27,7 @@ use crate::facts::{self, Changes};
 use crate::git::Git;
 use crate::limits::{self, over, wordy};
 use crate::map::{ChangeMap, Risk, Site, read_json};
+use crate::picture;
 use crate::rules::Rules;
 use crate::stop_line::{Source, has_name, stop_line};
 use crate::validate::{is_numbered, is_sha};
@@ -60,6 +61,7 @@ const STYLE: &str = concat!(
     include_str!("../assets/styles/lists.css"),
     include_str!("../assets/styles/tables.css"),
     include_str!("../assets/styles/compare.css"),
+    include_str!("../assets/styles/picture.css"),
     include_str!("../assets/styles/example.css"),
     include_str!("../assets/styles/flow.css"),
     include_str!("../assets/styles/explorer.css"),
@@ -71,6 +73,12 @@ const STYLE: &str = concat!(
 /// The page script: parts of one module scope, in run order.
 const SCRIPT: &str = concat!(
     include_str!("../assets/scripts/core.js"),
+    "/* The icons in ICONS are from Lucide.\n",
+    include_str!("../assets/icons.LICENSE"),
+    "*/\nconst ICONS = ",
+    include_str!("../assets/icons.json"),
+    ";\n",
+    include_str!("../assets/scripts/picture.js"),
     include_str!("../assets/scripts/example.js"),
     include_str!("../assets/scripts/explorer.js"),
     include_str!("../assets/scripts/header.js"),
@@ -126,9 +134,9 @@ pub(crate) fn open(html: &Path) -> bool {
 /// map's base) link to the forge.
 ///
 /// # Errors
-/// When the page says more than `limits` allows or a ```` ```flow ````, ```` ```example ```` or
-/// ```` ```explorer ```` block is invalid (every problem is listed), a theme holds `</style`, or a
-/// file cannot be read or written.
+/// When the page says more than `limits` allows or a ```` ```flow ````, ```` ```picture ````,
+/// ```` ```example ```` or ```` ```explorer ```` block is invalid (every problem is listed), a theme
+/// holds `</style`, or a file cannot be read or written.
 pub fn run(
     git: &Git,
     rules: &Rules,
@@ -241,6 +249,7 @@ pub fn run(
     let mut flow_errs = Vec::new();
     let mut flows_above: Vec<(FlowSide, Value)> = Vec::new();
     let mut walk_line = None;
+    let mut has_picture = false;
     let has_sentence = !opening_sentence(&text).trim().is_empty();
     let mut errs = walk_blocks(&text, &mut |side, block| {
         let mut cite = |side: FlowSide, span: &str| {
@@ -330,13 +339,32 @@ pub fn run(
                 }
                 flows_above.push((side, spec.clone()));
             }
+            Block::Picture { line, text: scenes } => {
+                let above = text.lines().take(line - 1).filter(|l| is_heading(l)).last();
+                if has_picture || !above.is_some_and(is_sentence_heading) {
+                    flow_errs.push(format!(
+                        "picture block at line {line}: a page has one, under `## In one sentence`"
+                    ));
+                }
+                has_picture = true;
+                flow_errs.extend(picture::check(scenes, line));
+            }
             Block::Example { line, text } => {
                 let mut embed = |side: FlowSide, path: &str| {
-                    embed_image(git, commit(side), path, &mut images).err()
+                    let problem = embed_image(git, commit(side), path, &mut images).err()?;
+                    // A PR often adds the picture of how things looked before it.
+                    let added = side == FlowSide::Before
+                        && embed_image(git, commit(FlowSide::After), path, &mut images).is_ok();
+                    (!added).then_some(problem)
                 };
                 if !has_sentence {
                     flow_errs.push(format!(
                         "example block at line {line}: the page has no text under `## In one sentence`"
+                    ));
+                }
+                if !has_picture {
+                    flow_errs.push(format!(
+                        "example block at line {line}: the page has no `picture` block above it"
                     ));
                 }
                 flow_errs.extend(example::check(text, line, &mut cite, &mut embed));
@@ -1152,15 +1180,16 @@ pub(crate) enum FlowSide {
     Neither,
 }
 
-/// A fenced block the page draws: a flow diagram, or an example or explorer with the line it
-/// starts on.
+/// A fenced block the page draws: a flow diagram, or a picture, example or explorer with the line
+/// it starts on.
 enum Block<'a> {
     Flow(&'a Value),
+    Picture { line: usize, text: &'a str },
     Example { line: usize, text: &'a str },
     Explorer { line: usize, text: &'a str },
 }
 
-/// Calls `on_block` with each valid flow block and each example and explorer block, in page order.
+/// Calls `on_block` with each valid flow block and each other block, in page order.
 fn walk_blocks(md: &str, on_block: &mut dyn FnMut(FlowSide, Block)) -> Vec<String> {
     let (mut side, mut fences) = (FlowSide::Neither, Fences::default());
     let mut errs = Vec::new();
@@ -1177,6 +1206,7 @@ fn walk_blocks(md: &str, on_block: &mut dyn FnMut(FlowSide, Block)) -> Vec<Strin
             let text = lines.join("\n");
             let (line, text) = (*start, text.as_str());
             match *lang {
+                "picture" => on_block(side, Block::Picture { line, text }),
                 "example" => on_block(side, Block::Example { line, text }),
                 "explorer" => on_block(side, Block::Explorer { line, text }),
                 _ => {
@@ -1189,7 +1219,9 @@ fn walk_blocks(md: &str, on_block: &mut dyn FnMut(FlowSide, Block)) -> Vec<Strin
         } else if fenced && !was_open {
             // The page takes a block's language from the first word of its info string.
             let info = line.trim_start().trim_start_matches(['`', '~']);
-            if let Some(lang @ ("flow" | "example" | "explorer")) = info.split_whitespace().next() {
+            if let Some(lang @ ("flow" | "picture" | "example" | "explorer")) =
+                info.split_whitespace().next()
+            {
                 block = Some((lang, i + 1, Vec::new()));
             }
         } else if !fenced {
@@ -1398,6 +1430,7 @@ mod tests {
             "app.test.js",
             "test('adds a line', () => {});\ntest('direct check', () => app());\n",
         );
+        repo.write("was.gif", "GIF89a");
         let head = repo.commit("head");
         repo.write(
             &format!("{head}.json"),
@@ -2242,9 +2275,10 @@ mod tests {
         repo.write("shot.gif", "GIF89a");
         repo.write("shot.svg", "\u{FEFF}\n<svg/>");
         let with_picture = repo.commit("add a picture");
+        let scene = r#"{"icon":"page","text":"You get a page"}"#;
         let page = |sha: &str, before: &str, image: &str| {
             format!(
-                "# T\nmain · sha {sha}\n## In one sentence\nIt works.\n## Example\n```example\n{}\n```\n",
+                "# T\nmain · sha {sha}\n## In one sentence\nIt works.\n```picture\n[{scene},{scene},{scene}]\n```\n## Example\n```example\n{}\n```\n",
                 serde_json::json!([
                     { "tag": "Before", "side": "before", "code": "old", "at": before },
                     { "tag": "After", "side": "after", "image": image, "alt": "The page", "at": "src/app.rs:2" }
@@ -2260,15 +2294,22 @@ mod tests {
             err.lines().skip(1).collect::<Vec<_>>(),
             [
                 format!(
-                    "  example block at line 6: card 1: `src/app.rs:9`: the file has 2 lines at {}",
+                    "  example block at line 9: card 1: `src/app.rs:9`: the file has 2 lines at {}",
                     &base[..10]
                 ),
                 format!(
-                    "  example block at line 6: card 2: `shot.gif`: no such file at {}",
+                    "  example block at line 9: card 2: `shot.gif`: no such file at {}",
                     &head[..10]
                 ),
             ]
         );
+        let before_picture = page(&head, "src/app.rs:1", "was.gif")
+            .replace(r#""side":"after""#, r#""side":"before""#);
+        std::fs::write(&md, before_picture).expect("write overview");
+        let html = render_page(&git, &md, false).expect("a PR can add a Before picture");
+        let html = std::fs::read_to_string(html).expect("read page");
+        let picture = format!(r#""{head}:was.gif":"data:image/gif"#);
+        assert!(html.contains(&picture), "it is read at the head");
         let codebase = repo.path().join("codebase.md");
         repo.write("lfs.png", "version https://git-lfs.github.com/spec/v1\n");
         let with_pointer = repo.commit("add a picture kept in Git LFS");
@@ -2280,15 +2321,17 @@ mod tests {
         assert_eq!(
             err.lines().skip(1).collect::<Vec<_>>(),
             [
-                "  example block at line 6: card 1: `src/app.rs:1`: no base commit to read it at",
-                "  example block at line 6: card 2: `lfs.png` holds no png picture (a file kept in Git LFS is only a pointer)",
+                "  example block at line 9: card 1: `src/app.rs:1`: no base commit to read it at",
+                "  example block at line 9: card 2: `lfs.png` holds no png picture (a file kept in Git LFS is only a pointer)",
             ]
         );
         let valid =
             page(&with_picture, "src/app.rs:1", "shot.gif").replace(r#""side":"before","#, "");
         std::fs::write(
             &codebase,
-            valid.replace("## In one sentence", "## In one sentense"),
+            valid
+                .replace("## In one sentence", "## In one sentense")
+                .replace("```picture", "```text"),
         )
         .expect("write overview");
         let err = render_page(&git, &codebase, false)
@@ -2296,7 +2339,22 @@ mod tests {
             .to_string();
         assert_eq!(
             err.lines().skip(1).collect::<Vec<_>>(),
-            ["  example block at line 6: the page has no text under `## In one sentence`"]
+            [
+                "  example block at line 9: the page has no text under `## In one sentence`",
+                "  example block at line 9: the page has no `picture` block above it",
+            ]
+        );
+        let pictures = valid.replace(
+            "## Example",
+            &format!("## Other\n```picture\n[{scene},{scene},{scene}]\n```\n## Example"),
+        );
+        std::fs::write(&codebase, pictures).expect("write overview");
+        let err = render_page(&git, &codebase, false)
+            .expect_err("a second picture, away from the sentence")
+            .to_string();
+        assert_eq!(
+            err.lines().skip(1).collect::<Vec<_>>(),
+            ["  picture block at line 9: a page has one, under `## In one sentence`"]
         );
         std::fs::write(&codebase, &valid).expect("write overview");
         let html = render_page(&git, &codebase, false).expect("a valid example renders");

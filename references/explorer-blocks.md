@@ -23,11 +23,11 @@ A ```` ```explorer ```` block is the walk: the page shows one step of a path at 
 
 ## Method
 
-1. Take the inputs from real branch conditions: the `if`, `match` or guard the code tests. Each option is a value the code treats differently. In a codebase overview, use one input whose options are the main flows. Keep to the one or two conditions a newcomer would ask about, such as account type, input shape, a feature flag or an error. When one path tells the story, leave `inputs` out and write one path without `when`.
+1. Take the inputs from real branch conditions: the `if`, `match` or guard the code tests. Each option is a value the code treats differently, or an event that starts a different path, such as a click or a message. In a codebase overview, use one input whose options are the main flows. Keep to the one or two conditions a newcomer would ask about, such as account type, input shape, a feature flag or an error. When one path tells the story, leave `inputs` out and write one path without `when`.
 2. Trace each path in the code before writing it, at the commit its diagram shows.
 3. Give each step the box it runs in, one short sentence in everyday words on what it does or decides, and the `path:line` that does or decides it.
 4. List the steps in the order the code runs them. The page lights the arrow from the step before; else that arrow reversed, when a call returns to its caller; else the arrow from the latest earlier step that has one. A step with none of these lights only its box: if the code does have that call, event or request, add the arrow to the flow block. Never add one only to fill the diagram.
-5. End a path with `"stop": true` only where the code ends it: a refusal, an error, a hidden control. Mark a combination `unreachable` only when the code makes it impossible, and say why.
+5. End a path with `"stop": true` only where the code ends it: a refusal, an error, a hidden control. A path that runs to its end with no effect is not a stop: say so in its `outcome`. Mark a combination `unreachable` only when the code makes it impossible, and say why.
 6. Share a path between combinations by leaving an input out of `when`: it then matches every option of that input.
 7. The first option of each input is selected when the page opens: put the case the reader should see first.
 

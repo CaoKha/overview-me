@@ -88,6 +88,8 @@ html:not(.tree-all) .file-split.single > :is(.file-tree, .tree-resize) { display
 .detail:has(pre.code, .file-split) { width: min(var(--panel-width, 760px), calc(100vw - 32px)); }
 
 @media (max-width: 640px) {
+  /* Room to scroll the end of the page above the open sheet. */
+  body:has(.detail:not([hidden])) { padding-bottom: 60vh; }
   .panel-resize { display: none; }
   .file-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
   .tree-resize { display: none; }

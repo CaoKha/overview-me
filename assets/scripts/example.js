@@ -20,7 +20,8 @@ function exampleCard(spec) {
   card.append(tag);
   if (spec.image) {
     const img = el('img');
-    img.src = images[`${spec.side === 'before' ? cfg.base : cfg.head}:${spec.image}`];
+    // A Before picture that the PR adds is only at the head.
+    img.src = (spec.side === 'before' && images[`${cfg.base}:${spec.image}`]) || images[`${cfg.head}:${spec.image}`];
     img.alt = spec.alt;
     card.append(img);
   } else {
