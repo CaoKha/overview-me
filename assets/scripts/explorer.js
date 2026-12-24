@@ -98,8 +98,9 @@ function buildExplorer({ inputs = [], paths }, index) {
       outcome.textContent = !path ? 'No path for these options.' : path.unreachable ? 'Not reachable.' : last ? path.outcome || '' : '';
       dots.replaceChildren(...steps.map((_, j) => el('i', j <= at ? 'done' : null)));
       nav.hidden = steps.length < 2;
-      back.disabled = at === 0;
-      next.disabled = last;
+      // Not `disabled`: that drops the keyboard focus at the first and last step.
+      back.setAttribute('aria-disabled', String(at === 0));
+      next.setAttribute('aria-disabled', String(last));
       explorer.onShow?.(steps.slice(0, at + 1).map((s) => s.box));
     },
   };

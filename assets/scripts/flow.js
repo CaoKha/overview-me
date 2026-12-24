@@ -410,7 +410,7 @@ function drawFlow(arch, spec, before) {
       }
       body.append(list);
     }
-    const close = showPanel({ before, label: `${n.label} files`, title, tree: others.length ? 'Show all changed files' : many && 'Show folder tree', wrap: previews || found.some((f) => f.start), live: true, body: [body], onClose: unpinned });
+    const close = showPanel({ before, label: `${n.label} files`, title, tree: others.length ? 'Show all changed files' : many && 'Show folder tree', wrap: previews || linked.some((e) => sites(e).some((s) => codePreview(s, at))), live: true, body: [body], onClose: unpinned });
     const pre = pane.querySelector('pre.code');
     if (pre) scrollCode(pre);
     return close;
@@ -457,9 +457,9 @@ function drawFlow(arch, spec, before) {
   if (window.ResizeObserver) new ResizeObserver(draw).observe(arch);
   else window.addEventListener('resize', draw);
 
-  // The boxes a reader has walked so far, per explorer, and for each step the arrow that led
-  // there: from the box before it, else back to that box, else from an earlier box. The last box is the current one;
-  // boxes not reached yet are dimmed. An empty path clears that explorer's.
+  // The boxes a reader has walked so far, per explorer, and for each step the arrow that led there:
+  // from the box before it, else back to that box, else from an earlier box. The last box is the
+  // current one; boxes not reached yet are dimmed. An empty path clears that explorer's.
   const traces = new Map();
   function trace(owner, keys) {
     if (keys.length) traces.set(owner, keys);
@@ -507,6 +507,7 @@ function drawFlow(arch, spec, before) {
       boxes[k].classList.add('located');
       const reveal = () => {
         showSide(before);
+        openSection(boxes[k].closest('section'));
         const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
         // On phones the preview is a bottom sheet, so the box goes to the top of the screen.
         boxes[k].scrollIntoView({ block: innerWidth <= 640 ? 'start' : 'center', behavior: smooth ? 'smooth' : 'auto' });

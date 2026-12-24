@@ -1,6 +1,6 @@
 # Explorer blocks
 
-A ```` ```explorer ```` block is the walk: the page shows one step of a path at a time above the flow diagram, with Back and Next, and lights up the step's box and the arrows behind it. When the code branches, the reader picks the conditions and walks the path that choice takes. Every overview has one, under `## How it works`, after its flow diagrams.
+A ```` ```explorer ```` block is the walk: the page shows one step of a path at a time above the flow diagram, with Back and Next, and lights up the step's box and the arrows behind it. When the code branches, the reader picks the conditions and walks the path that choice takes. Every overview has exactly one, under `## How it works`, after its flow diagrams.
 
 ```json
 {
@@ -46,6 +46,7 @@ A ```` ```explorer ```` block is the walk: the page shows one step of a path at 
 `overview-me page` fails when:
 
 - the JSON is not valid or has an unknown field;
+- the page has another `explorer` block;
 - a path has more than 7 steps, or a step `text`, `outcome` or `unreachable` more than 15 words;
 - an input has no options, a duplicate name, an empty label or a number as an option key, or `side` has options other than `before` and `after`;
 - a `when` names an input or option that does not exist, or a path with steps in an explorer with `side` does not name its side;

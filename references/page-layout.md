@@ -1,6 +1,6 @@
 # Page layout
 
-A newcomer reads little of a long page and learns more from a picture and one real case than from text. So every overview has the same four parts, in this order, and `overview-me page` refuses a page that says more than the limits below.
+A newcomer reads little of a long page and learns more from a picture and one real case than from text. So every overview has the same four parts, in this order, and the CLI refuses a page that says more than the limits below (`page` checks the page, `validate` the map's captions).
 
 1. **`## In one sentence`**: what the user of the software gets. Use everyday words: no code, path, symbol or node id. A PR overview may add a second sentence when the PR makes a second, separate change.
 2. **`## Example`**: one real case, as an `example` block.

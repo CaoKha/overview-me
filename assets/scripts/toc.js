@@ -2,6 +2,10 @@
 // has passed the bar is current. A link to a closed section opens it.
 const allSections = [...out.querySelectorAll('section')];
 const sections = allSections.filter((sec) => !['in one sentence', 'example'].includes(sec.dataset.name));
+// After the header: the bar, then the sections. On a wide screen the bar becomes the left rail.
+const content = el('div', 'content');
+content.append(...allSections);
+out.append(content);
 if (sections.length > 1) {
   const toc = el('nav', 'toc');
   toc.setAttribute('aria-label', 'Sections');
@@ -10,16 +14,15 @@ if (sections.length > 1) {
     sec.id = sec.dataset.name.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     const a = el('a', null, sec.querySelector('h2').textContent.trim());
     a.href = `#${sec.id}`;
-    const details = sec.querySelector(':scope > details');
-    if (details) a.addEventListener('click', () => { details.open = true; });
+    a.addEventListener('click', () => openSection(sec));
     track.append(a);
     return a;
   });
   toc.append(el('p', 'toc-title', 'On this page'), track);
-  // After the header: the bar, then the sections. On a wide screen the bar becomes the left rail.
-  const content = el('div', 'content');
-  content.append(...allSections);
-  out.append(toc, content);
+  content.before(toc);
+  const openLinked = () => openSection(sections.find((sec) => `#${sec.id}` === location.hash));
+  addEventListener('hashchange', openLinked);
+  openLinked();
   let current = -1;
   const rail = matchMedia('(min-width: 1200px)');
   const spy = () => {
@@ -37,4 +40,9 @@ if (sections.length > 1) {
   addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; spy(); }); } }, { passive: true });
   addEventListener('resize', spy);
   spy();
+}
+
+function openSection(sec) {
+  const details = sec?.querySelector(':scope > details');
+  if (details) details.open = true;
 }

@@ -40,7 +40,7 @@ Every diagram in an overview is a ```` ```flow ```` block holding JSON that you 
 | `kind` | `existing`, `added`, `removed`, each with or without `store` | `store` only |
 | `n` | on changed code | never |
 | `paths` | for changed code, the node's sites; in Before, at the base | codebase: the module's folder, then its entry points; feature: the stop's site, `path:start-end` |
-| Boxes | at most 9, 4 per lane | at most 9, 4 per lane |
+| Boxes | at most 9; aim for 4 per lane | at most 9; aim for 4 per lane |
 | Edges | in runtime order, at most 10 | at most 10; codebase: imports or runtime calls between modules; feature: in runtime order |
 | Edge `style` | `added`, `removed`, `dashed` | `dashed` only |
 

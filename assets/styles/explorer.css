@@ -7,7 +7,7 @@
 .explorer-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .explorer .btn { padding: 5px 12px; font-size: 13px; }
 .explorer .btn[aria-pressed="true"], .explorer .btn.next { background: var(--hl); color: var(--on-hl); }
-.explorer .btn:disabled { opacity: 0.4; cursor: default; }
+.explorer .btn[aria-disabled="true"] { opacity: 0.4; cursor: default; }
 .explorer-reading { display: flex; flex-direction: column; gap: 6px; }
 ol.explorer-steps > li { grid-template-columns: 30px minmax(0, 1fr); font-size: 18px; line-height: 1.45; }
 ol.explorer-steps > li::before { content: attr(data-step); width: 28px; height: 28px; font-size: 14px; background: var(--hl); color: var(--on-hl); border-color: var(--hl); }

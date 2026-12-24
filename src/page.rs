@@ -35,6 +35,8 @@ const PREVIEW_BUDGET: usize = 8 * 1024 * 1024;
 const DIFF_BUDGET: usize = 4 * 1024 * 1024;
 /// With `PREVIEW_BUDGET` and `DIFF_BUDGET`, keeps a page under the 16 MiB a Claude artifact holds.
 const IMAGE_BUDGET: usize = 2 * 1024 * 1024;
+/// Git holds this text in place of a file kept in Git LFS.
+const LFS_POINTER: &[u8] = b"version https://git-lfs";
 /// Picture files an example card can show.
 const IMAGE_TYPES: [(&str, &str); 6] = [
     ("gif", "image/gif"),
@@ -205,6 +207,12 @@ pub fn run(
         } else {
             limits::SENTENCE_WORDS
         },
+        &|word| {
+            node_ids.as_ref().is_some_and(|ids| ids.contains(word))
+                || cited_at
+                    .as_deref()
+                    .is_some_and(|at| file_at(at, word).is_some())
+        },
     ));
     let sections = if let Some((map, at)) = pr_map.as_ref().zip(head) {
         let changes = facts::changes_in(git, rules, &map.base, at, map.path.as_deref())?;
@@ -234,12 +242,16 @@ pub fn run(
     let mut images = serde_json::Map::new();
     let mut flow_errs = Vec::new();
     let mut flows_above: Vec<(FlowSide, Value)> = Vec::new();
+    let mut walk_line = None;
     let mut errs = walk_blocks(&text, &mut |side, block| {
         let mut cite = |side: FlowSide, span: &str| {
             if path_lines(span).is_none() {
                 return Some(format!("`{span}` is not a `path:line`"));
             }
-            let at = commit(side)?;
+            let Some(at) = commit(side) else {
+                return (side == FlowSide::Before)
+                    .then(|| format!("`{span}`: no base commit to read it at"));
+            };
             let problem =
                 citation_problem(span, at, &file_at).or_else(|| nameless_line(span, at, &file_at));
             if problem.is_none() {
@@ -325,13 +337,21 @@ pub fn run(
                 };
                 flow_errs.extend(example::check(text, line, &mut cite, &mut embed));
             }
-            Block::Explorer { line, text } => flow_errs.extend(explorer::check(
-                text,
-                line,
-                &flows_above,
-                node_ids.as_ref(),
-                &mut cite,
-            )),
+            Block::Explorer { line, text } => {
+                match walk_line {
+                    Some(first) => flow_errs.push(format!(
+                        "explorer block at line {line}: a page has one walk, and it is at line {first}"
+                    )),
+                    None => walk_line = Some(line),
+                }
+                flow_errs.extend(explorer::check(
+                    text,
+                    line,
+                    &flows_above,
+                    node_ids.as_ref(),
+                    &mut cite,
+                ));
+            }
         }
     });
     errs.extend(flow_errs);
@@ -1028,15 +1048,15 @@ pub fn check_page(
 }
 
 /// Problems in `## In one sentence`: over `max` words, or a word only someone who knows the code
-/// can read (code, a path, a node id).
-fn check_sentence(md: &str, max: usize) -> Vec<String> {
+/// can read: code, a `path:line`, or a word `in_repo` knows as a file or node id.
+fn check_sentence(md: &str, max: usize, in_repo: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut fences = Fences::default();
     let text = md
         .lines()
         .filter(|line| !fences.fenced(line))
         .skip_while(|line| !is_sentence_heading(line))
         .skip(1)
-        .take_while(|line| !line.starts_with('#'))
+        .take_while(|line| !is_heading(line))
         .collect::<Vec<_>>()
         .join("\n");
     let what = "\"In one sentence\"";
@@ -1046,12 +1066,17 @@ fn check_sentence(md: &str, max: usize) -> Vec<String> {
     }
     for word in text.split_whitespace() {
         let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-        let is_file = word.contains('/') && Path::new(word).extension().is_some();
-        if is_numbered(word, "N") || is_file || cited(word).is_some() {
+        // A time or a ratio such as 10.30:45 has the shape of a citation too.
+        let is_citation = cited(word).is_some_and(|(path, ..)| path.contains(char::is_alphabetic));
+        if word.contains("::") || is_citation || in_repo(word) {
             errs.push(format!("{what} names {word}: say it in everyday words"));
         }
     }
     errs
+}
+
+fn is_heading(line: &str) -> bool {
+    line.trim_start_matches('#').starts_with(' ') && line.starts_with('#')
 }
 
 fn is_sentence_heading(line: &str) -> bool {
@@ -1081,6 +1106,9 @@ fn embed_image(
     let bytes = git
         .run_bytes(&["cat-file", "blob", &key])
         .map_err(|_| format!("`{path}`: no such file at {}", short(at)))?;
+    if bytes.starts_with(LFS_POINTER) {
+        return Err(format!("`{path}` is a Git LFS pointer, not the picture"));
+    }
     let url = format!("data:{mime};base64,{}", BASE64_STANDARD.encode(bytes));
     images.insert(key, Value::String(url));
     let used: usize = images
@@ -1999,6 +2027,30 @@ mod tests {
     }
 
     #[test]
+    fn a_page_has_one_walk() {
+        let repo = TempRepo::new("two-walks");
+        repo.write("a.rs", "fn a() {}\n");
+        let head = repo.commit("head");
+        let md = repo.path().join("codebase.md");
+        let flow = r#"{"nodes":{"a":{"label":"A"}},"tiers":[[{"name":"m","ids":["a"]}]]}"#;
+        let walk = r#"{"paths":[{"steps":[{"box":"a","text":"reads","at":"a.rs:1"}]}]}"#;
+        std::fs::write(
+            &md,
+            format!(
+                "# T\nmain · sha {head}\n\n```flow\n{flow}\n```\n```explorer\n{walk}\n```\n```explorer\n{walk}\n```\n"
+            ),
+        )
+        .expect("write overview");
+        let err = render_page(&Git::new(repo.path()), &md, true)
+            .expect_err("two walks would share one diagram")
+            .to_string();
+        assert_eq!(
+            err.lines().skip(1).collect::<Vec<_>>(),
+            ["  explorer block at line 10: a page has one walk, and it is at line 7"]
+        );
+    }
+
+    #[test]
     fn a_line_citation_must_point_at_code() {
         let repo = crate::testutil::TempRepo::new("blank-line");
         repo.write("a.rs", "fn a() {}\n\nfn b() {\n}\n");
@@ -2141,17 +2193,28 @@ mod tests {
     fn the_opening_sentence_is_short_and_in_everyday_words() {
         let page = |text: &str| format!("# T\n\n## In one sentence\n{text}\n\n## Example\n`a.rs`");
         let words = vec!["word"; 25].join(" ");
-        assert_eq!(check_sentence(&page(&words), 25), Vec::<String>::new());
+        let check = |text: &str| {
+            check_sentence(&page(text), 25, &|word| {
+                ["src/page.rs", "N2"].contains(&word)
+            })
+        };
+        assert_eq!(check(&words), Vec::<String>::new());
         assert_eq!(
-            check_sentence(&page(&format!("{words}\nmore")), 25),
+            check("Runs on Deno/Node.js at https://acme.com, in N26 or light/dark, by 10.30:45."),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check(&format!("{words}\n#more")),
             ["\"In one sentence\" has 26 words, the limit is 25"]
         );
         assert_eq!(
-            check_sentence(&page("Runs `x` in src/page.rs, (N2) and light/dark."), 25),
+            check("Runs `x` in src/page.rs, (N2), a.rs:3 and page::run."),
             [
                 "\"In one sentence\" has code: say it in everyday words",
                 "\"In one sentence\" names src/page.rs: say it in everyday words",
                 "\"In one sentence\" names N2: say it in everyday words",
+                "\"In one sentence\" names a.rs:3: say it in everyday words",
+                "\"In one sentence\" names page::run: say it in everyday words",
             ]
         );
     }
@@ -2192,8 +2255,23 @@ mod tests {
             ]
         );
         let codebase = repo.path().join("codebase.md");
-        std::fs::write(&codebase, page(&with_picture, "src/app.rs:1", "shot.png"))
+        repo.write("lfs.png", "version https://git-lfs.github.com/spec/v1\n");
+        let with_pointer = repo.commit("add a picture kept in Git LFS");
+        std::fs::write(&codebase, page(&with_pointer, "src/app.rs:1", "lfs.png"))
             .expect("write overview");
+        let err = render_page(&git, &codebase, false)
+            .expect_err("a codebase page has no base, and a pointer is no picture")
+            .to_string();
+        assert_eq!(
+            err.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "  example block at line 5: card 1: `src/app.rs:1`: no base commit to read it at",
+                "  example block at line 5: card 2: `lfs.png` is a Git LFS pointer, not the picture",
+            ]
+        );
+        let valid =
+            page(&with_picture, "src/app.rs:1", "shot.png").replace(r#""side":"before","#, "");
+        std::fs::write(&codebase, valid).expect("write overview");
         let html = render_page(&git, &codebase, false).expect("a valid example renders");
         let html = std::fs::read_to_string(html).expect("read page");
         let picture = format!(r#""{with_picture}:shot.png":"data:image/png;base64,cGljdHVyZQ==""#);
